@@ -215,6 +215,21 @@ class SafeSynthesizerParameters(Parameters):
         return self
 
     @model_validator(mode="after")
+    def check_condition_mode(self) -> Self:
+        """Reject conditional generation in time-series mode.
+
+        Raises:
+            ParameterError: If ``generation.condition`` is set while
+                ``time_series.is_timeseries`` is True.
+        """
+        if self.generation.condition is not None and self.time_series.is_timeseries:
+            raise ParameterError(
+                "generation.condition is not supported in time-series mode. "
+                "Set time_series.is_timeseries=False or omit generation.condition."
+            )
+        return self
+
+    @model_validator(mode="after")
     def check_timeseries_group_column(self) -> Self:
         if self.time_series is not None and self.time_series.is_timeseries:
             if self.data.group_training_examples_by is None:

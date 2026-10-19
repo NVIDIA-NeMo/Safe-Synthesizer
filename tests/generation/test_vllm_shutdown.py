@@ -38,6 +38,7 @@ def backend(_mock_vllm_cleanup, fixture_session_cache_dir):
     # Pin to a valid literal so StructuredOutputsConfig Pydantic validation passes in initialize().
     mock_config.generation.structured_generation.backend = "xgrammar"
     mock_config.generation.attention_backend = None
+    mock_config.generation.condition = None
 
     mock_workdir = MagicMock()
     mock_workdir.schema_file = fixture_session_cache_dir / "schema.json"

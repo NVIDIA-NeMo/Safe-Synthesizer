@@ -5,6 +5,7 @@
 
 import os
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,9 +20,11 @@ from nemo_safe_synthesizer.config import (
 from nemo_safe_synthesizer.config.generate import ValidationParameters
 from nemo_safe_synthesizer.defaults import DEFAULT_SAMPLING_PARAMETERS
 from nemo_safe_synthesizer.errors import ParameterError
-from nemo_safe_synthesizer.generation.processors import TabularDataProcessor
+from nemo_safe_synthesizer.generation.batch import Batch
+from nemo_safe_synthesizer.generation.processors import GroupedDataProcessor, TabularDataProcessor
+from nemo_safe_synthesizer.generation.results import NUM_PROMPT_BUFFER
 from nemo_safe_synthesizer.generation.vllm_observability import GenerationObservability
-from nemo_safe_synthesizer.llm.metadata import ModelMetadata, RopeScaling
+from nemo_safe_synthesizer.llm.metadata import LLMPromptConfig, ModelMetadata, RopeScaling
 
 
 @pytest.fixture
@@ -1087,3 +1090,124 @@ class TestGenerationMaxTokensPlumbing:
         # Cached: a second access does not retokenize.
         assert backend._get_prompt_token_count() == 37
         fake_tokenizer.encode.assert_called_once_with(backend.prompt)
+
+
+@pytest.fixture
+def condition_params(base_params):
+    """Params with ``generation.condition`` fixing the leading ``name`` column of ``mock_schema``."""
+    base_params.generation.condition = {"name": "Ada"}
+    return base_params
+
+
+def _capture_generation_setup(backend) -> tuple[dict, dict]:
+    """Run ``generate()`` until ``GenerationBatches`` is built; return sampling and batches kwargs."""
+    sampling: dict = {}
+    batches: dict = {}
+
+    def capture_batches(**kwargs):
+        batches.update(kwargs)
+        raise StopIteration("short-circuit")
+
+    backend.prepare_params = lambda **kwargs: sampling.update(kwargs)
+    with patch("nemo_safe_synthesizer.generation.vllm_backend.GenerationBatches", side_effect=capture_batches):
+        with pytest.raises(StopIteration):
+            backend.generate()
+    return sampling, batches
+
+
+class TestConditionalGeneration:
+    """``generation.condition`` prompts with a partial first record."""
+
+    def test_no_condition_keeps_text_prompt_path(self, base_params, mock_model_metadata, mock_schema, mock_workdir):
+        backend = create_backend(base_params, mock_model_metadata, mock_schema, mock_workdir)
+
+        sampling, batches = _capture_generation_setup(backend)
+
+        assert backend._condition_completion_prefix == ""
+        assert backend._build_condition_prompt_token_ids(MagicMock()) is None
+        assert "stop" not in sampling
+        assert batches["max_num_prompts_per_batch"] is None
+
+    def test_tabular_condition_stops_after_one_record(
+        self, condition_params, mock_model_metadata, mock_schema, mock_workdir
+    ):
+        backend = create_backend(condition_params, mock_model_metadata, mock_schema, mock_workdir)
+        backend.processor = TabularDataProcessor(schema=mock_schema, config=ValidationParameters())
+
+        sampling, batches = _capture_generation_setup(backend)
+
+        assert backend._condition_completion_prefix == '{"name":"Ada","'
+        assert sampling["stop"] == ["\n"]
+        assert batches["max_num_prompts_per_batch"] == condition_params.generation.num_records + NUM_PROMPT_BUFFER
+
+    def test_grouped_condition_stops_at_group_eos(
+        self, condition_params, mock_model_metadata, mock_schema, mock_workdir
+    ):
+        backend = create_backend(condition_params, mock_model_metadata, mock_schema, mock_workdir)
+
+        sampling, batches = _capture_generation_setup(backend)
+
+        assert backend._condition_completion_prefix == '<s>{"name":"Ada","'
+        assert sampling["stop"] == ["</s>"]
+        assert batches["max_num_prompts_per_batch"] is None
+
+    def test_prompt_token_ids_end_with_sequence_bos_and_prefix(
+        self, condition_params, mock_model_metadata, mock_schema, mock_workdir
+    ):
+        mock_model_metadata.prompt_config = LLMPromptConfig(
+            template="{instruction} {schema} {prefill}",
+            add_bos_token_to_prompt=False,
+            add_eos_token_to_prompt=False,
+            bos_token="<s>",
+            bos_token_id=1,
+            eos_token="</s>",
+            eos_token_id=2,
+        )
+        backend = create_backend(condition_params, mock_model_metadata, mock_schema, mock_workdir)
+        tokenizer = MagicMock()
+        tokenizer.encode.side_effect = lambda text, add_special_tokens: [len(text)]
+
+        ids = backend._build_condition_prompt_token_ids(tokenizer)
+
+        assert ids == [len("test prompt"), 1, len('{"name":"Ada","')]
+
+    def test_prompt_token_count_uses_condition_prompt(
+        self, condition_params, mock_model_metadata, mock_schema, mock_workdir
+    ):
+        backend = create_backend(condition_params, mock_model_metadata, mock_schema, mock_workdir)
+        backend._condition_prompt_token_ids = [5, 6, 7, 8]
+        assert backend._get_prompt_token_count() == 4
+
+    def test_generate_batch_sends_token_prompts_and_restores_prefix(
+        self, condition_params, mock_model_metadata, mock_schema, mock_workdir
+    ):
+        backend = create_backend(condition_params, mock_model_metadata, mock_schema, mock_workdir)
+        backend.processor = TabularDataProcessor(schema=mock_schema, config=ValidationParameters())
+        backend._condition_prompt_token_ids = [11, 12]
+        completion = SimpleNamespace(text='age":36}', token_ids=[1, 2, 3], finish_reason="stop", stop_reason="\n")
+        backend._generate = MagicMock(return_value=[SimpleNamespace(outputs=[completion])] * 3)
+
+        batch = backend._generate_batch(num_prompts_per_batch=3, batch=Batch(processor=backend.processor))
+
+        assert backend._generate.call_args.kwargs["input_ids"] == [[11, 12]] * 3
+        assert "prompts" not in backend._generate.call_args.kwargs
+        df = batch.to_dataframe()
+        assert df is not None
+        assert df.to_dict(orient="records") == [{"name": "Ada", "age": 36}] * 3
+
+    def test_grouped_completion_with_restored_prefix_parses_as_one_group(self, mock_schema):
+        processor = GroupedDataProcessor(
+            schema=mock_schema,
+            config=ValidationParameters(),
+            bos_token="<s>",
+            eos_token="</s>",
+            group_by="name",
+        )
+        text = '<s>{"name":"Ada","' + 'age":36}\n{"name":"Ada","age":37}\n</s>'
+
+        response = processor(0, text)
+
+        assert [record.parsed for record in response.records] == [
+            {"name": "Ada", "age": 36},
+            {"name": "Ada", "age": 37},
+        ]

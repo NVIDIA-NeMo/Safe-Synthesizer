@@ -236,3 +236,42 @@ class TestMaxTokensMultiplier:
         """Non-positive and non-finite multipliers are rejected by the validator."""
         with pytest.raises(ValidationError):
             GenerateParameters(max_tokens_multiplier=value)
+
+
+@pytest.mark.unit
+class TestCondition:
+    def test_defaults_to_none(self) -> None:
+        assert GenerateParameters().condition is None
+
+    def test_accepts_mapping(self) -> None:
+        params = GenerateParameters(condition={"state": "CA", "tier": 2})
+        assert params.condition == {"state": "CA", "tier": 2}
+
+    def test_parses_json_object_string(self) -> None:
+        """The CLI passes ``--generation__condition`` as a JSON string."""
+        params = GenerateParameters.model_validate({"condition": '{"state": "CA"}'})
+        assert params.condition == {"state": "CA"}
+
+    def test_rejects_invalid_json_string(self) -> None:
+        with pytest.raises(ValidationError, match="JSON object"):
+            GenerateParameters.model_validate({"condition": "state=CA"})
+
+    def test_rejects_empty_mapping(self) -> None:
+        with pytest.raises(ValidationError, match="at least one column"):
+            GenerateParameters(condition={})
+
+    def test_rejects_structured_generation(self) -> None:
+        with pytest.raises(ValidationError, match="not compatible with structured generation"):
+            GenerateParameters.model_validate(
+                {"condition": {"state": "CA"}, "structured_generation": {"enabled": True}}
+            )
+
+    def test_rejects_time_series_mode(self) -> None:
+        with pytest.raises(ValidationError, match="not supported in time-series mode"):
+            SafeSynthesizerParameters.model_validate(
+                {
+                    "data": {"group_training_examples_by": "acct"},
+                    "time_series": {"is_timeseries": True, "timestamp_column": "ts"},
+                    "generation": {"condition": {"state": "CA"}},
+                }
+            )

@@ -36,9 +36,17 @@ from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
 from ..generation.batch import Batch
+from ..generation.conditional_prompting import build_condition_prefix
 from ..generation.processors import EncodeOnlyTokenizer, Processor, TabularDataProcessor, create_processor
 from ..generation.regex_manager import build_json_based_regex, build_json_structural_tag
-from ..generation.results import GenerateJobResults, GenerationBatches, GenerationStatus
+from ..generation.results import (
+    ADAPTIVE_MAX_PROMPTS_CEILING,
+    NUM_PROMPT_BUFFER,
+    GenerateJobResults,
+    GenerationBatches,
+    GenerationStatus,
+)
+from ..generation.timeseries_prompting import build_training_compatible_prompt_token_ids
 from ..generation.vllm_observability import (
     GenerationObservability,
     NvmlPeakSampler,
@@ -263,6 +271,15 @@ class VllmBackend(GeneratorBackend):
         )
         self.llm: vLLM | None = None
         self._prompt_token_count: int | None = None
+        condition = self.config.generation.condition
+        self._condition_prefix: str | None = (
+            build_condition_prefix(columns=self.columns, schema=self.schema, condition=condition)
+            if condition is not None
+            else None
+        )
+        # Token prompt ending with the sequence BOS and the condition prefix;
+        # built in ``initialize()`` once the engine tokenizer exists.
+        self._condition_prompt_token_ids: list[int] | None = None
         # Populated in ``initialize()`` after engine build; pre-declared
         # here so ``generate()`` can always read it (tests that mock the
         # backend without calling ``initialize()`` see the empty dict).
@@ -364,6 +381,43 @@ class VllmBackend(GeneratorBackend):
             self.config,
             tokenizer=tokenizer,
         )
+        self._condition_prompt_token_ids = self._build_condition_prompt_token_ids(tokenizer)
+
+    def _build_condition_prompt_token_ids(self, tokenizer: EncodeOnlyTokenizer) -> list[int] | None:
+        """Return the training-compatible token prompt ending with the condition prefix.
+
+        Mirrors training: the schema prompt with its configured special
+        tokens, the sequence BOS, then the partial first record.
+
+        Returns:
+            Prompt token IDs, or ``None`` when no condition is configured.
+        """
+        if self._condition_prefix is None:
+            return None
+        return build_training_compatible_prompt_token_ids(
+            tokenizer=tokenizer,
+            prompt_config=self.model_metadata.prompt_config,
+            prompt=self.prompt,
+            record_context=self._condition_prefix,
+        )
+
+    @property
+    def _is_tabular_condition(self) -> bool:
+        """Whether conditional generation emits one tabular record per completion."""
+        return self._condition_prefix is not None and isinstance(self.processor, TabularDataProcessor)
+
+    @property
+    def _condition_completion_prefix(self) -> str:
+        """Text the prompt supplied before the completion, prepended before parsing.
+
+        Grouped processors find groups by their BOS/EOS delimiters, so the
+        sequence BOS that the prompt already holds is restored as well.
+        """
+        if self._condition_prefix is None:
+            return ""
+        if self._is_tabular_condition:
+            return self._condition_prefix
+        return f"{self.model_metadata.prompt_config.bos_token}{self._condition_prefix}"
 
     def _get_prompt_token_count(self) -> int:
         """Return the templated prompt's tokenized length, cached after first call.
@@ -374,6 +428,9 @@ class VllmBackend(GeneratorBackend):
         that case.
         """
         if self._prompt_token_count is not None:
+            return self._prompt_token_count
+        if self._condition_prompt_token_ids is not None:
+            self._prompt_token_count = len(self._condition_prompt_token_ids)
             return self._prompt_token_count
         if self.llm is None:
             return 0
@@ -626,14 +683,20 @@ class VllmBackend(GeneratorBackend):
             Batch object that contains the generated records and associated statistics.
         """
         logger.debug(f"generation prompt ({len(self.prompt)} chars):\n{self.prompt}")
-        prompt_list = [self.prompt] * num_prompts_per_batch
 
         # `n` is the number of output sequences per prompt.
         # Subsequent processing assumes `n=1`, so we hardcode it here.
         sampling_kwargs.update({"n": 1})
 
-        outputs = self._generate(prompts=prompt_list, **sampling_kwargs)
+        if self._condition_prompt_token_ids is not None:
+            prompt_ids = self._condition_prompt_token_ids
+            outputs = self._generate(
+                input_ids=[list(prompt_ids) for _ in range(num_prompts_per_batch)], **sampling_kwargs
+            )
+        else:
+            outputs = self._generate(prompts=[self.prompt] * num_prompts_per_batch, **sampling_kwargs)
 
+        completion_prefix = self._condition_completion_prefix
         for idx, output in enumerate(outputs):
             out = output.outputs[0]
             batch.finish_reasons[str(out.finish_reason or "unknown")] += 1
@@ -643,7 +706,7 @@ class VllmBackend(GeneratorBackend):
                     f"finish_reason={out.finish_reason}, "
                     f"stop_reason={out.stop_reason}"
                 )
-            batch.process(idx, out.text, completion_tokens=len(out.token_ids))
+            batch.process(idx, f"{completion_prefix}{out.text}", completion_tokens=len(out.token_ids))
 
         return batch
 
@@ -740,7 +803,7 @@ class VllmBackend(GeneratorBackend):
         """
         generation_start = time.monotonic()
         need_special_token_outputs = not isinstance(self.processor, TabularDataProcessor)
-        sampling_kwargs = dict(
+        sampling_kwargs: dict[str, Any] = dict(
             temperature=self.config.generation.temperature,
             repetition_penalty=self.config.generation.repetition_penalty,
             top_p=self.config.generation.top_p,
@@ -754,6 +817,17 @@ class VllmBackend(GeneratorBackend):
             include_stop_str_in_output=need_special_token_outputs,
             ignore_eos=False,
         )
+        max_num_prompts_per_batch = None
+        if self._is_tabular_condition:
+            # Only the prompted first record carries the condition, so each
+            # completion stops after it and a batch needs one prompt per record.
+            sampling_kwargs["stop"] = ["\n"]
+            max_num_prompts_per_batch = min(
+                ADAPTIVE_MAX_PROMPTS_CEILING, self.config.generation.num_records + NUM_PROMPT_BUFFER
+            )
+        elif self._condition_prefix is not None:
+            # A second group in the same completion would start unconditioned.
+            sampling_kwargs["stop"] = [self.model_metadata.prompt_config.eos_token]
 
         self.prepare_params(**sampling_kwargs)
 
@@ -763,6 +837,7 @@ class VllmBackend(GeneratorBackend):
             invalid_fraction_threshold=self.config.generation.invalid_fraction_threshold,
             patience=self.config.generation.patience,
             data_actions_fn=data_actions_fn,
+            max_num_prompts_per_batch=max_num_prompts_per_batch,
         )
 
         with heartbeat(

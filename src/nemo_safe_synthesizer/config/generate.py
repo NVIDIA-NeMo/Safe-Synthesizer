@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import warnings
 from collections.abc import Mapping
@@ -11,6 +12,7 @@ from typing import Annotated, Any, ClassVar, Literal, Self
 from pydantic import (
     BaseModel,
     Field,
+    field_validator,
     model_validator,
 )
 
@@ -27,10 +29,12 @@ from ..errors import ParameterError
 StructuredGenerationSchemaMethod = Literal["auto", "regex", "json_schema", "structural_tag"]
 ResolvedStructuredGenerationSchemaMethod = Literal["regex", "json_schema", "structural_tag"]
 StructuredGenerationBackend = Literal["auto", "xgrammar", "guidance", "outlines", "lm-format-enforcer"]
+ConditionValue = str | int | float | bool
 
 STRUCTURAL_TAG_COMPATIBLE_BACKENDS = frozenset({"auto", "xgrammar"})
 
 __all__ = [
+    "ConditionValue",
     "GenerateParameters",
     "ResolvedStructuredGenerationSchemaMethod",
     "StructuredGenerationParameters",
@@ -282,6 +286,20 @@ class GenerateParameters(Parameters, BaseModel):
         default_factory=StructuredGenerationParameters,
     )
 
+    condition: Annotated[
+        dict[str, ConditionValue] | None,
+        Field(
+            title="condition",
+            description=(
+                "Column values every generated record must start with, as a mapping or JSON object "
+                '(for example ``{"state": "CA"}``). The columns must be the leading training '
+                "columns, in order. Tabular generation emits one record per completion; grouped "
+                "generation prefixes the first record of each group. Not compatible with structured "
+                "generation or time-series mode."
+            ),
+        ),
+    ] = None
+
     # TODO: We will merge this with `timestamp_validation_mode` described in the MR !5153
     enforce_timeseries_fidelity: Annotated[
         bool,
@@ -321,6 +339,29 @@ class GenerateParameters(Parameters, BaseModel):
         if not isinstance(data, Mapping):
             return data
         return ParameterSchema.from_model(cls).normalize_aliases(data)
+
+    @field_validator("condition", mode="before")
+    @classmethod
+    def _parse_condition_json(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"generation.condition must be a JSON object, got {value!r}") from exc
+
+    @model_validator(mode="after")
+    def _validate_condition(self) -> Self:
+        if self.condition is None:
+            return self
+        if not self.condition:
+            raise ParameterError("generation.condition must name at least one column, or be omitted.")
+        if self.structured_generation.enabled:
+            raise ParameterError(
+                "generation.condition is not compatible with structured generation. "
+                "Set generation.structured_generation.enabled=False."
+            )
+        return self
 
     @property
     def use_structured_generation(self) -> bool:
