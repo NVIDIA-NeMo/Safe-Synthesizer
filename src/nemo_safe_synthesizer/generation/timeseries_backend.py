@@ -319,7 +319,9 @@ class TimeseriesBackend(VllmBackend):
 
     Attributes:
         _samples_per_prompt (int): Minimum number of completion samples per
-            prompt. One sample per group is kept per batch.
+            prompt (exact in per-step trajectory mode, from
+            ``generation.trajectory.samples_per_step``). One sample per group is
+            kept per batch.
         _max_prompts_per_batch (int): Maximum number of prompts to include in a
             single LLM generation call. Controls parallelism. Default: 100.
         _history_window_size (int): Number of recent records to include in the
@@ -438,6 +440,7 @@ class TimeseriesBackend(VllmBackend):
                     f"{too_long} trajectories are longer than the longest trained sequence ({max_records} records)."
                 )
             # Every round advances each group by one record, so keep every group active at once.
+            self._samples_per_prompt = trajectory.samples_per_step
             self._max_prompts_per_batch = max(self._max_prompts_per_batch, len(steps) * self._samples_per_prompt)
         window = trajectory.history_window
         self._history_window_size = window if window is not None else max(len(rows) for rows in steps.values())
@@ -1258,10 +1261,15 @@ class TimeseriesBackend(VllmBackend):
             GenerationError: If the rolling prompt leaves no context for
                 generation.
         """
-        effective_samples_per_prompt = min(
-            10,
-            max(self._samples_per_prompt, self._max_prompts_per_batch // num_active),
-        )
+        if self._every_step:
+            # Each sample beyond the kept one is discarded, so per-step mode does
+            # not scale sampling up as groups finish.
+            effective_samples_per_prompt = self._samples_per_prompt
+        else:
+            effective_samples_per_prompt = min(
+                10,
+                max(self._samples_per_prompt, self._max_prompts_per_batch // num_active),
+            )
         max_tokens = sampling_params.max_tokens
         if max_prompt_tokens is not None:
             remaining_context = self.model_metadata.max_seq_length - max_prompt_tokens

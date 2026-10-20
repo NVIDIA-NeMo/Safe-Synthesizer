@@ -258,6 +258,19 @@ class TrajectoryParameters(Parameters, BaseModel):
         ),
     ] = 3
 
+    samples_per_step: Annotated[
+        int,
+        ValueValidator(value_func=lambda v: 1 <= v <= 10),
+        Field(
+            title="samples_per_step",
+            description=(
+                "Per-step mode: completions sampled for each record; the first acceptable one is kept "
+                "and the rest are discarded. A round with no acceptable sample is retried, up to "
+                "generation.patience consecutive times. Must be in [1, 10]."
+            ),
+        ),
+    ] = 1
+
 
 class GenerateParameters(Parameters, BaseModel):
     """Configuration parameters for synthetic data generation.

@@ -2006,11 +2006,26 @@ class TestTrajectoryConditioning:
         pd.DataFrame(rows, columns=["group_id", "speaker"]).to_csv(path, index=False)
         return path
 
-    def _backend(self, params, metadata, workdir, tmp_path, *, every_step=True, history_window=3, max_records=4):
+    def _backend(
+        self,
+        params,
+        metadata,
+        workdir,
+        tmp_path,
+        *,
+        every_step=True,
+        history_window=3,
+        max_records=4,
+        samples_per_step=1,
+    ):
         _enable_flexible_timeseries(params, metadata, max_records=max_records)
         path = self._write_trajectory(tmp_path, [("g1", "agent"), ("g1", "customer"), ("g2", "customer")])
         params.generation.trajectory = TrajectoryParameters(
-            path=str(path), columns=["speaker"], every_step=every_step, history_window=history_window
+            path=str(path),
+            columns=["speaker"],
+            every_step=every_step,
+            history_window=history_window,
+            samples_per_step=samples_per_step,
         )
         backend = create_timeseries_backend(params, metadata, workdir, self._schema())
         backend._raw_generations_path = tmp_path / "raw_generations.jsonl"
@@ -2091,6 +2106,33 @@ class TestTrajectoryConditioning:
             timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, history_window=None
         )
         assert backend._history_window_size == 2
+
+    @pytest.mark.parametrize("samples_per_step", [1, 3])
+    def test_every_step_samples_exactly_samples_per_step_as_groups_finish(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, samples_per_step
+    ):
+        backend = self._backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            tmp_path,
+            samples_per_step=samples_per_step,
+        )
+
+        for num_active in (2, 1):
+            params, effective = backend._build_modified_sampling_params(SamplingParams(max_tokens=10), num_active)
+            assert effective == params.n == samples_per_step
+
+    def test_static_trajectory_keeps_adaptive_sampling(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, every_step=False
+        )
+
+        _, effective = backend._build_modified_sampling_params(SamplingParams(max_tokens=10), 1)
+
+        assert effective == 10
 
     @pytest.mark.parametrize(("cap", "expected"), [(True, 24), (False, None)])
     def test_every_step_completions_stop_at_newline_with_optional_record_cap(

@@ -291,12 +291,16 @@ class TestTrajectory:
         assert trajectory is not None
         assert trajectory.every_step is True
         assert trajectory.history_window == 3
+        assert trajectory.samples_per_step == 1
 
     def test_accepts_full_history(self) -> None:
         params = GenerateParameters.model_validate({"trajectory": self._trajectory(history_window=None)})
         assert params.trajectory is not None and params.trajectory.history_window is None
 
-    @pytest.mark.parametrize("overrides", [{"columns": []}, {"history_window": 0}])
+    @pytest.mark.parametrize(
+        "overrides",
+        [{"columns": []}, {"history_window": 0}, {"samples_per_step": 0}, {"samples_per_step": 11}],
+    )
     def test_rejects_invalid_fields(self, overrides: dict[str, Any]) -> None:
         with pytest.raises(ValidationError):
             GenerateParameters.model_validate({"trajectory": self._trajectory(**overrides)})
