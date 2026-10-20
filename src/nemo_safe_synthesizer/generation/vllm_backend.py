@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
+import pandas as pd
 import torch
 from vllm import LLM as vLLM
 from vllm import RequestOutput
@@ -38,7 +39,12 @@ from ..generation.backend import GeneratorBackend
 from ..generation.batch import Batch
 from ..generation.conditional_prompting import build_condition_prefix
 from ..generation.processors import EncodeOnlyTokenizer, Processor, TabularDataProcessor, create_processor
-from ..generation.regex_manager import build_json_based_regex, build_json_structural_tag
+from ..generation.regex_manager import (
+    build_json_based_regex,
+    build_json_structural_tag,
+    build_record_continuation_regex,
+)
+from ..generation.requests import PreparedRequest, RequestRejected, prepare_request
 from ..generation.results import (
     ADAPTIVE_MAX_PROMPTS_CEILING,
     NUM_PROMPT_BUFFER,
@@ -277,9 +283,13 @@ class VllmBackend(GeneratorBackend):
             if condition is not None
             else None
         )
+        self._condition_columns: list[str] = list(condition or {})
         # Token prompt ending with the sequence BOS and the condition prefix;
         # built in ``initialize()`` once the engine tokenizer exists.
         self._condition_prompt_token_ids: list[int] | None = None
+        # Per-request structured-generation switch used by ``generation.requests``;
+        # ``None`` defers to ``generation.structured_generation.enabled``.
+        self._structured_override: bool | None = None
         # Populated in ``initialize()`` after engine build; pre-declared
         # here so ``generate()`` can always read it (tests that mock the
         # backend without calling ``initialize()`` see the empty dict).
@@ -353,6 +363,10 @@ class VllmBackend(GeneratorBackend):
         )
         model_ref = ModelRef.parse(self.config.training.pretrained_model)
         hf_overrides = _build_rope_hf_overrides(self.model_metadata)
+        # An engine-level seed gives reproducible but distinct samples across
+        # prompts; a per-request SamplingParams seed would repeat identical
+        # completions for the identical prompts NSS sends. vLLM's own default is 0.
+        engine_seed = 0 if self.config.generation.seed is None else self.config.generation.seed
 
         with heartbeat("Model loading", logger_name=__name__, model=self.config.training.pretrained_model):
             self.llm = vLLM(
@@ -365,6 +379,7 @@ class VllmBackend(GeneratorBackend):
                 attention_config=attention_config,
                 trust_remote_code=model_ref.trust_remote_code,
                 hf_overrides=hf_overrides,
+                seed=engine_seed,
             )
 
         # Cache the engine's *effective* runtime config once at init. Read by
@@ -441,11 +456,31 @@ class VllmBackend(GeneratorBackend):
     def _build_structured_output_params(self) -> StructuredOutputsParams | None:
         """Build structured output parameters based on generation config.
 
+        With a condition prefix, the grammar covers only the rest of the
+        prefixed record (a continuation regex), so it composes with option 2.
+
         Returns:
             StructuredOutputsParams if structured generation is enabled, None otherwise.
+
+        Raises:
+            ParameterError: If a grammar must follow a grouped-mode prefix, which
+                is not supported.
         """
-        if not self.config.generation.structured_generation.enabled:
+        enabled = (
+            self.config.generation.structured_generation.enabled
+            if self._structured_override is None
+            else self._structured_override
+        )
+        if not enabled:
             return None
+
+        if self._condition_prefix is not None:
+            if not self._is_tabular_condition:
+                raise ParameterError("A structured-generation grammar after a grouped-mode prefix is not supported.")
+            logger.info("Structured generation after a condition prefix, using a continuation regex")
+            return StructuredOutputsParams(
+                regex=build_record_continuation_regex(self.schema, len(self._condition_columns))
+            )
 
         params: dict[str, Any] = {}
         schema_method = resolve_structured_generation_schema_method(
@@ -784,7 +819,10 @@ class VllmBackend(GeneratorBackend):
         sampler = NvmlPeakSampler()
         try:
             with sampler:
-                self._run_generation(data_actions_fn)
+                if self.config.generation.requests:
+                    self._run_requests(data_actions_fn)
+                else:
+                    self._run_generation(data_actions_fn)
         finally:
             # Emit regardless of success: the sampler thread has been joined
             # by ``with`` exit, so ``sampler.peak_gb`` is the final peak, and
@@ -794,13 +832,30 @@ class VllmBackend(GeneratorBackend):
 
         return self.gen_results
 
-    def _run_generation(self, data_actions_fn: utils.DataActionsFn | None) -> None:
+    def _run_generation(
+        self,
+        data_actions_fn: utils.DataActionsFn | None,
+        *,
+        num_records: int | None = None,
+        max_attempts: int | None = None,
+        rejection_sampling: bool = False,
+    ) -> None:
         """Run the batch-generation loop until the target or a stop condition fires.
 
         Populates ``self.gen_results`` and ``self.elapsed_time``. Extracted
         from :meth:`generate` so that method stays a thin observability
         bracket around the loop.
+
+        Args:
+            data_actions_fn: Optional post-processing function.
+            num_records: Target valid records; defaults to ``generation.num_records``.
+            max_attempts: Stop once this many records (valid or not) were attempted.
+            rejection_sampling: Invalid records are the expected outcome, so batches
+                without valid records do not stop the loop; only ``max_attempts`` does.
         """
+        target = self.config.generation.num_records if num_records is None else num_records
+        if rejection_sampling and max_attempts is None:
+            raise ParameterError("Rejection sampling needs max_attempts to bound generation.")
         generation_start = time.monotonic()
         need_special_token_outputs = not isinstance(self.processor, TabularDataProcessor)
         sampling_kwargs: dict[str, Any] = dict(
@@ -822,9 +877,7 @@ class VllmBackend(GeneratorBackend):
             # Only the prompted first record carries the condition, so each
             # completion stops after it and a batch needs one prompt per record.
             sampling_kwargs["stop"] = ["\n"]
-            max_num_prompts_per_batch = min(
-                ADAPTIVE_MAX_PROMPTS_CEILING, self.config.generation.num_records + NUM_PROMPT_BUFFER
-            )
+            max_num_prompts_per_batch = min(ADAPTIVE_MAX_PROMPTS_CEILING, target + NUM_PROMPT_BUFFER)
             if self.config.generation.cap_record_tokens:
                 record_cap = self.model_metadata.record_max_tokens(self.config.generation.max_tokens_multiplier)
                 if record_cap is not None:
@@ -837,9 +890,11 @@ class VllmBackend(GeneratorBackend):
 
         # The batches object collects batches and keeps track of the stopping condition.
         batches = GenerationBatches(
-            target_num_records=self.config.generation.num_records,
-            invalid_fraction_threshold=self.config.generation.invalid_fraction_threshold,
-            patience=self.config.generation.patience,
+            target_num_records=target,
+            invalid_fraction_threshold=None
+            if rejection_sampling
+            else self.config.generation.invalid_fraction_threshold,
+            patience=None if rejection_sampling else self.config.generation.patience,
             data_actions_fn=data_actions_fn,
             max_num_prompts_per_batch=max_num_prompts_per_batch,
         )
@@ -847,10 +902,10 @@ class VllmBackend(GeneratorBackend):
         with heartbeat(
             "Generation",
             logger_name=__name__,
-            target_records=self.config.generation.num_records,
+            target_records=target,
             progress_note=("Long stretches with no new records are normal."),
         ):
-            while batches.num_valid_records < self.config.generation.num_records:
+            while batches.num_valid_records < target:
                 # Generate a batch from prompts and process the responses.
                 num_prompts = batches.get_next_num_prompts()
                 start_time = time.perf_counter()
@@ -867,22 +922,27 @@ class VllmBackend(GeneratorBackend):
                 self._log_batch_timing_and_progress(
                     batch=batch,
                     duration=duration,
-                    num_records=self.config.generation.num_records,
+                    num_records=target,
                     num_valid_records=batches.num_valid_records,
                     batches=batches,
                 )
                 # Check if the generation job should stop.
+                if rejection_sampling and batches.status == GenerationStatus.STOP_NO_RECORDS:
+                    batches.status = GenerationStatus.IN_PROGRESS
                 if batches.status in [
                     GenerationStatus.STOP_NO_RECORDS,
                     GenerationStatus.STOP_METRIC_REACHED,
                 ]:
+                    break
+                if max_attempts is not None and batches.num_valid_records + batches.num_invalid_records >= max_attempts:
+                    logger.info("Generation stopped at the attempted-record cap.", extra={"max_attempts": max_attempts})
                     break
 
         batches.job_complete()
         batches.log_status()
 
         max_num_records = (
-            self.config.generation.num_records
+            target
             if self.config.data.group_training_examples_by is None and batches.status == GenerationStatus.COMPLETE
             else None
         )
@@ -894,6 +954,107 @@ class VllmBackend(GeneratorBackend):
             max_num_records=max_num_records,
             elapsed_time=self.elapsed_time,
         )
+
+    def _activate_request(self, prepared: PreparedRequest, tokenizer: EncodeOnlyTokenizer | None) -> None:
+        """Point the generation loop at one request's schema, processor, prefix, and grammar switch."""
+        self.schema = prepared.schema
+        self.processor = create_processor(prepared.schema, self.model_metadata, self.config, tokenizer=tokenizer)
+        self._condition_prefix = prepared.prefix
+        self._condition_columns = list(prepared.request.prefix)
+        self._condition_prompt_token_ids = (
+            self._build_condition_prompt_token_ids(tokenizer) if tokenizer is not None else None
+        )
+        self._structured_override = prepared.uses_grammar
+        self._prompt_token_count = None
+
+    def _run_requests(self, data_actions_fn: utils.DataActionsFn | None) -> None:
+        """Run every ``generation.requests`` entry in this engine session.
+
+        Each request runs the normal generation loop with its own constrained
+        schema (used for validation, and for the grammar when enforced),
+        prefix, and target count. Requests the artifact cannot serve are
+        skipped with a reason. Results are concatenated with a ``request_id``
+        column, and per-request statistics go to ``request_results.json`` in
+        the generate directory.
+        """
+        requests = self.config.generation.requests or []
+        tokenizer: EncodeOnlyTokenizer | None = self.llm.get_tokenizer() if self.llm is not None else None
+        base = (self.schema, self.processor, self._condition_prefix, list(self._condition_columns))
+        frames: list[pd.DataFrame] = []
+        summaries: list[dict[str, Any]] = []
+        served: list[GenerateJobResults] = []
+        start = time.monotonic()
+        try:
+            for request in requests:
+                summary: dict[str, Any] = {"id": request.id, "count": request.count, "enforce": request.enforce}
+                try:
+                    prepared = prepare_request(request, base[0], self.columns)
+                    if prepared.prefix and prepared.uses_grammar and not isinstance(base[1], TabularDataProcessor):
+                        raise RequestRejected("grammar constraints after a grouped-mode prefix are not supported")
+                except RequestRejected as exc:
+                    logger.warning("Generation request rejected.", extra={"request_id": request.id, "reason": str(exc)})
+                    summaries.append(summary | {"status": "rejected", "reason": str(exc)})
+                    continue
+                self._activate_request(prepared, tokenizer)
+                self._run_generation(
+                    data_actions_fn,
+                    num_records=request.count,
+                    max_attempts=request.max_attempts,
+                    rejection_sampling=request.enforce == "reject" and bool(request.constraints),
+                )
+                results = self.gen_results
+                served.append(results)
+                df = results.df.copy()
+                df["request_id"] = request.id
+                frames.append(df)
+                summaries.append(
+                    summary
+                    | {
+                        "status": str(results.status),
+                        "rows_returned": len(df),
+                        "num_valid_records": results.num_valid_records,
+                        "num_invalid_records": results.num_invalid_records,
+                        "num_prompts": results.num_prompts,
+                        "num_completion_tokens": results.num_completion_tokens,
+                        "elapsed_sec": results.elapsed_time,
+                        "uses_grammar": prepared.uses_grammar,
+                        "prefix": prepared.prefix is not None,
+                        "notes": prepared.notes,
+                    }
+                )
+        finally:
+            self.schema, self.processor, self._condition_prefix, self._condition_columns = base
+            self._condition_prompt_token_ids = (
+                self._build_condition_prompt_token_ids(tokenizer) if tokenizer is not None else None
+            )
+            self._structured_override = None
+            self._prompt_token_count = None
+
+        self.elapsed_time = time.monotonic() - start
+        combined = (
+            pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=[*self.columns, "request_id"])
+        )
+        valid = sum(r.num_valid_records for r in served)
+        invalid = sum(r.num_invalid_records for r in served)
+        prompts = sum(r.num_prompts for r in served)
+        tokens = sum(r.num_completion_tokens or 0 for r in served)
+        all_served = len(served) == len(requests) and all(r.status == GenerationStatus.COMPLETE for r in served)
+        self.gen_results = GenerateJobResults(
+            df=combined,
+            status=GenerationStatus.COMPLETE if all_served else GenerationStatus.INCOMPLETE,
+            num_valid_records=valid,
+            num_invalid_records=invalid,
+            num_prompts=prompts,
+            valid_record_fraction=valid / (valid + invalid) if valid + invalid else 0.0,
+            batch_valid_record_fractions=[f for r in served for f in r.batch_valid_record_fractions],
+            elapsed_time=self.elapsed_time,
+            num_completion_tokens=tokens or None,
+            tokens_per_prompt=tokens / prompts if tokens and prompts else None,
+            tokens_per_second=tokens / self.elapsed_time if tokens and self.elapsed_time > 0 else None,
+        )
+        results_path = self.workdir.generate.path / "request_results.json"
+        results_path.parent.mkdir(parents=True, exist_ok=True)
+        utils.write_json({"requests": summaries}, results_path, indent=2)
 
     def _emit_generation_observability(
         self, sampler: NvmlPeakSampler, loadavg_pre: tuple[float, float, float] | None

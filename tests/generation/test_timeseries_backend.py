@@ -2149,13 +2149,81 @@ class TestTrajectoryConditioning:
         assert stop == ["\n"]
         assert max_tokens == (expected if expected is not None else uncapped)
 
-    def test_every_step_requires_flexible_training(
+    @staticmethod
+    def _deterministic_backend(params, metadata, workdir, tmp_path, rows):
+        timestamp_type = "integer" if params.time_series.timestamp_format == "elapsed_seconds" else "string"
+        timestamp_column = params.time_series.timestamp_column
+        properties = {
+            "group_id": {"type": "string"},
+            timestamp_column: {"type": timestamp_type},
+            "speaker": {"enum": ["agent", "customer"]},
+            "value": {"type": "integer"},
+        }
+        schema = {"type": "object", "properties": properties, "required": list(properties)}
+        path = tmp_path / "trajectory.csv"
+        pd.DataFrame(rows, columns=["group_id", "speaker"]).to_csv(path, index=False)
+        params.generation.trajectory = TrajectoryParameters(path=str(path), columns=["speaker"])
+        backend = create_timeseries_backend(params, metadata, workdir, schema)
+        backend._raw_generations_path = tmp_path / "raw_generations.jsonl"
+        return backend
+
+    def test_deterministic_step_timestamps_follow_the_interval(
+        self, timeseries_base_params, timeseries_elapsed_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        rows = [("g1", "agent"), ("g1", "customer")]
+        dated = self._deterministic_backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, rows
+        )
+        elapsed = self._deterministic_backend(
+            timeseries_elapsed_params, timeseries_model_metadata, mock_workdir, tmp_path, rows
+        )
+
+        assert [dated._step_timestamp(k) for k in range(3)] == [
+            "2024-01-01 00:00:00",
+            "2024-01-01 01:00:00",
+            "2024-01-01 02:00:00",
+        ]
+        assert [elapsed._step_timestamp(k) for k in range(3)] == [0, 3600, 7200]
+        assert dated._group_prefixes["g1"] == '{"group_id":"g1","timestamp":"2024-01-01 00:00:00","speaker":"agent","'
+
+    def test_deterministic_every_step_generation_prefixes_each_record(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, fixture_tokenizer
+    ):
+        rows = [("g1", "agent"), ("g1", "customer"), ("g1", "agent"), ("g2", "customer")]
+        backend = self._deterministic_backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, rows
+        )
+        backend.llm = MagicMock()
+        backend.llm.get_tokenizer.return_value = fixture_tokenizer
+        completion = SimpleNamespace(finish_reason="stop", text='value":7}', token_ids=[1, 2])
+        backend.llm.generate.side_effect = lambda prompts, **_: [SimpleNamespace(outputs=[completion]) for _ in prompts]
+        batches = GenerationBatches(target_num_records=100)
+
+        assert backend._generate_parallel_groups(
+            batches=batches,
+            sampling_params=SamplingParams(max_tokens=10, stop=["\n"]),
+            progress_snapshots=[],
+        )
+
+        states = backend._sequence_group_states
+        assert {group: state.termination_reason for group, state in states.items()} == {
+            "g1": "trajectory",
+            "g2": "trajectory",
+        }
+        df = batches.to_dataframe(backend.columns).sort_values(["group_id", "timestamp"])
+        assert df[["group_id", "timestamp", "speaker"]].values.tolist() == [
+            ["g1", "2024-01-01 00:00:00", "agent"],
+            ["g1", "2024-01-01 01:00:00", "customer"],
+            ["g1", "2024-01-01 02:00:00", "agent"],
+            ["g2", "2024-01-01 00:00:00", "customer"],
+        ]
+
+    def test_deterministic_rejects_trajectories_longer_than_the_time_range(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
     ):
-        path = self._write_trajectory(tmp_path, [("g1", "agent")])
-        timeseries_base_params.generation.trajectory = TrajectoryParameters(path=str(path), columns=["speaker"])
-        with pytest.raises(GenerationError, match="flexible"):
-            create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+        rows = [("g1", "agent")] * 5
+        with pytest.raises(GenerationError, match=r"longer than the start-to-stop timestamp range \(4 records\)"):
+            self._deterministic_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, rows)
 
     def test_rejects_trajectories_longer_than_the_trained_maximum(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path

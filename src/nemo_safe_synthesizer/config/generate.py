@@ -36,6 +36,8 @@ STRUCTURAL_TAG_COMPATIBLE_BACKENDS = frozenset({"auto", "xgrammar"})
 __all__ = [
     "ConditionValue",
     "GenerateParameters",
+    "GenerationRequest",
+    "RequestConstraint",
     "ResolvedStructuredGenerationSchemaMethod",
     "StructuredGenerationParameters",
     "StructuredGenerationBackend",
@@ -202,6 +204,71 @@ class StructuredGenerationParameters(Parameters, BaseModel):
             return self
         if message := structural_tag_backend_error_message(self.backend):
             raise ParameterError(message)
+        return self
+
+
+class RequestConstraint(BaseModel):
+    """Allowed values for one column of a generation request: an enum set or an inclusive range."""
+
+    enum: list[ConditionValue] | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+
+    @model_validator(mode="after")
+    def _validate_shape(self) -> Self:
+        has_range = self.minimum is not None or self.maximum is not None
+        if (self.enum is None) == (not has_range):
+            raise ParameterError("A request constraint sets either enum or minimum/maximum, not both or neither.")
+        if self.enum is not None and not self.enum:
+            raise ParameterError("A request constraint enum must not be empty.")
+        if has_range and (self.minimum is None or self.maximum is None or self.minimum > self.maximum):
+            raise ParameterError("A request range constraint needs minimum <= maximum.")
+        return self
+
+
+class GenerationRequest(Parameters, BaseModel):
+    """One conditional generation request in ``generation.requests``.
+
+    ``prefix`` fixes exact values of the leading training columns, prompted as a
+    partial first record (option 2). ``constraints`` restrict other columns; with
+    ``enforce="grammar"`` they are compiled into the structured-output grammar
+    (option 1, or a continuation grammar after the prefix), and with
+    ``enforce="reject"`` generation is unconstrained and records outside them are
+    rejected (rejection sampling). Every output record carries ``request_id``.
+    """
+
+    id: Annotated[str, Field(title="id", min_length=1, description="Identifier copied to the request_id column.")]
+    count: Annotated[
+        int, ValueValidator(value_func=lambda v: v >= 1), Field(title="count", description="Records to generate.")
+    ]
+    prefix: Annotated[
+        dict[str, ConditionValue],
+        Field(title="prefix", description="Exact values for the leading training columns, in order."),
+    ] = {}
+    constraints: Annotated[
+        dict[str, RequestConstraint],
+        Field(title="constraints", description="Per-column enum sets or inclusive ranges."),
+    ] = {}
+    enforce: Annotated[
+        Literal["grammar", "reject"],
+        Field(title="enforce", description="Apply constraints by grammar, or by rejecting non-matching records."),
+    ] = "grammar"
+    max_attempts: Annotated[
+        int | None,
+        ValueValidator(value_func=lambda v: v is None or v >= 1),
+        Field(
+            title="max_attempts",
+            description="Stop after this many attempted records, valid or not. Required for rejection sampling.",
+        ),
+    ] = None
+
+    @model_validator(mode="after")
+    def _validate_columns(self) -> Self:
+        overlap = sorted(set(self.prefix) & set(self.constraints))
+        if overlap:
+            raise ParameterError(f"Request {self.id!r} sets both a prefix and a constraint for {overlap}.")
+        if self.enforce == "reject" and self.constraints and self.max_attempts is None:
+            raise ParameterError(f"Request {self.id!r} uses rejection sampling, which needs max_attempts.")
         return self
 
 
@@ -373,6 +440,22 @@ class GenerateParameters(Parameters, BaseModel):
         description="Per-group, optionally per-step, condition values for time-series generation.",
     )
 
+    requests: list[GenerationRequest] | None = Field(
+        default=None,
+        description=(
+            "Conditional generation requests run in one engine session, each with its own prefix, "
+            "constraints, and count. Output records carry a request_id column. Tabular and grouped modes only."
+        ),
+    )
+
+    seed: Annotated[
+        int | None,
+        Field(
+            title="seed",
+            description="Seed for the vLLM engine's sampling random number generator. None keeps vLLM's default.",
+        ),
+    ] = None
+
     cap_record_tokens: Annotated[
         bool,
         Field(
@@ -454,6 +537,23 @@ class GenerateParameters(Parameters, BaseModel):
                 "generation.trajectory and generation.condition cannot both be set. "
                 "Put static condition columns in the trajectory file instead."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_requests(self) -> Self:
+        if self.requests is None:
+            return self
+        if not self.requests:
+            raise ParameterError("generation.requests must contain at least one request, or be omitted.")
+        if self.condition is not None or self.trajectory is not None:
+            raise ParameterError("generation.requests cannot be combined with generation.condition or trajectory.")
+        if self.structured_generation.enabled:
+            raise ParameterError(
+                "generation.requests sets enforcement per request; leave structured_generation.enabled=False."
+            )
+        ids = [request.id for request in self.requests]
+        if len(ids) != len(set(ids)):
+            raise ParameterError("generation.requests ids must be unique.")
         return self
 
     @property

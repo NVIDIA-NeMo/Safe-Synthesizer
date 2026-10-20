@@ -3,6 +3,7 @@
 
 """Unit tests for the VllmBackend class private methods and module-level side effects."""
 
+import json
 import os
 from functools import partial
 from types import SimpleNamespace
@@ -17,12 +18,13 @@ from nemo_safe_synthesizer.config import (
     SafeSynthesizerParameters,
     TrainingHyperparams,
 )
-from nemo_safe_synthesizer.config.generate import ValidationParameters
+from nemo_safe_synthesizer.config.generate import GenerationRequest, ValidationParameters
 from nemo_safe_synthesizer.defaults import DEFAULT_SAMPLING_PARAMETERS
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.batch import Batch
 from nemo_safe_synthesizer.generation.processors import GroupedDataProcessor, TabularDataProcessor
 from nemo_safe_synthesizer.generation.results import NUM_PROMPT_BUFFER
+from nemo_safe_synthesizer.generation.utils import GenerationStatus
 from nemo_safe_synthesizer.generation.vllm_observability import GenerationObservability
 from nemo_safe_synthesizer.llm.metadata import LLMPromptConfig, ModelMetadata, RopeScaling
 
@@ -408,6 +410,33 @@ class TestInitializeModelRef:
         assert mock_vllm.call_args.kwargs["max_model_len"] == mock_model_metadata.max_seq_length
         assert mock_vllm.call_args.kwargs["hf_overrides"] is None
         assert mock_vllm.call_args.kwargs["trust_remote_code"] is True
+        assert mock_vllm.call_args.kwargs["seed"] == 0
+
+    def test_initialize_passes_generation_seed_to_the_engine(
+        self,
+        base_params,
+        mock_model_metadata,
+        mock_schema,
+        mock_workdir,
+        fixture_cached_nvidia_snapshot,
+    ):
+        cache_root, _ = fixture_cached_nvidia_snapshot
+        base_params.training.pretrained_model = "nvidia/Nemotron-Mini-4B-Instruct"
+        base_params.generation.seed = 101
+        backend = create_backend(base_params, mock_model_metadata, mock_schema, mock_workdir)
+
+        with (
+            patch(
+                "nemo_safe_synthesizer.generation.vllm_backend.ModelRef._default_hf_cache_root",
+                return_value=cache_root,
+            ),
+            patch("nemo_safe_synthesizer.generation.vllm_backend.vLLM", return_value=MagicMock()) as mock_vllm,
+            patch("nemo_safe_synthesizer.generation.vllm_backend.get_max_vram", return_value={0: 0.8}),
+            patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", return_value=MagicMock()),
+        ):
+            backend.initialize()
+
+        assert mock_vllm.call_args.kwargs["seed"] == 101
 
     def test_initialize_passes_rope_hf_overrides_for_extended_context(
         self,
@@ -1226,3 +1255,119 @@ class TestConditionalGeneration:
             {"name": "Ada", "age": 36},
             {"name": "Ada", "age": 37},
         ]
+
+
+def _tabular_processor(schema, *_args, **_kwargs):
+    return TabularDataProcessor(schema=schema, config=ValidationParameters())
+
+
+class TestGenerationRequests:
+    """``generation.requests`` runs each request with its own schema, prefix, and grammar switch."""
+
+    @staticmethod
+    def _backend(base_params, mock_model_metadata, mock_workdir, requests):
+        base_params.generation.requests = [GenerationRequest.model_validate(request) for request in requests]
+        base_params.generation.patience = 2
+        mock_model_metadata.prompt_config = LLMPromptConfig(
+            template="{instruction} {schema} {prefill}",
+            add_bos_token_to_prompt=False,
+            add_eos_token_to_prompt=False,
+            bos_token="<s>",
+            bos_token_id=1,
+            eos_token="</s>",
+            eos_token_id=2,
+        )
+        schema = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "age": {"type": "integer", "minimum": 0, "maximum": 99}},
+            "required": ["name", "age"],
+        }
+        backend = create_backend(base_params, mock_model_metadata, schema, mock_workdir)
+        backend.processor = TabularDataProcessor(schema=schema, config=ValidationParameters())
+        tokenizer = MagicMock()
+        tokenizer.encode.side_effect = lambda text, add_special_tokens=True: [len(text)]
+        backend.llm = MagicMock()
+        backend.llm.get_tokenizer.return_value = tokenizer
+        return backend
+
+    @staticmethod
+    def _completion(text):
+        return SimpleNamespace(text=text, token_ids=[1, 2, 3], finish_reason="stop", stop_reason="\n")
+
+    def test_requests_get_their_own_grammar_prefix_and_request_id(self, base_params, mock_model_metadata, mock_workdir):
+        requests = [
+            {"id": "pinned", "count": 2, "constraints": {"age": {"enum": [36]}}},
+            {"id": "prefixed", "count": 2, "prefix": {"name": "Ada"}, "constraints": {"age": {"enum": [36]}}},
+            {"id": "unseen", "count": 2, "constraints": {"race": {"enum": ["x"]}}},
+        ]
+        backend = self._backend(base_params, mock_model_metadata, mock_workdir, requests)
+        calls = []
+
+        def generate(prompts, sampling_params, **_kwargs):
+            token_prompts = isinstance(prompts[0], dict)
+            calls.append((token_prompts, sampling_params))
+            text = 'age":36}' if token_prompts else '{"name":"Bob","age":36}\n'
+            return [SimpleNamespace(outputs=[self._completion(text)]) for _ in prompts]
+
+        backend.llm.generate.side_effect = generate
+        with patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", side_effect=_tabular_processor):
+            backend._run_requests(None)
+
+        df = backend.gen_results.df
+        assert df.to_dict(orient="records") == [
+            {"name": "Bob", "age": 36, "request_id": "pinned"},
+            {"name": "Bob", "age": 36, "request_id": "pinned"},
+            {"name": "Ada", "age": 36, "request_id": "prefixed"},
+            {"name": "Ada", "age": 36, "request_id": "prefixed"},
+        ]
+        text_params = next(params for token_prompts, params in calls if not token_prompts)
+        token_params = next(params for token_prompts, params in calls if token_prompts)
+        assert text_params.structured_outputs is not None
+        assert token_params.structured_outputs.regex.startswith('age"')
+        assert token_params.stop == ["\n"]
+        # A rejected request makes the combined job incomplete.
+        assert backend.gen_results.status == GenerationStatus.INCOMPLETE
+        summary = json.loads((mock_workdir.generate.path / "request_results.json").read_text())["requests"]
+        assert [(item["id"], item["status"]) for item in summary] == [
+            ("pinned", "complete"),
+            ("prefixed", "complete"),
+            ("unseen", "rejected"),
+        ]
+        assert "not in the trained schema" in summary[2]["reason"]
+        # Base state is restored after the requests.
+        assert backend._condition_prefix is None
+        assert backend._structured_override is None
+        assert backend.schema["properties"]["age"] == {"type": "integer", "minimum": 0, "maximum": 99}
+
+    def test_rejection_sampling_keeps_going_through_empty_batches_until_max_attempts(
+        self, base_params, mock_model_metadata, mock_workdir
+    ):
+        requests = [
+            {
+                "id": "rare",
+                "count": 5,
+                "constraints": {"age": {"minimum": 30, "maximum": 40}},
+                "enforce": "reject",
+                "max_attempts": 12,
+            },
+        ]
+        backend = self._backend(base_params, mock_model_metadata, mock_workdir, requests)
+        seen_params = []
+
+        def generate(prompts, sampling_params, **_kwargs):
+            seen_params.append(sampling_params)
+            return [SimpleNamespace(outputs=[self._completion('{"name":"Bob","age":20}\n')]) for _ in prompts]
+
+        backend.llm.generate.side_effect = generate
+        with patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", side_effect=_tabular_processor):
+            backend._run_requests(None)
+
+        results = backend.gen_results
+        assert results.df.empty
+        assert results.num_valid_records == 0
+        assert results.num_invalid_records >= 12
+        # Without rejection sampling, the first batch with no valid record stops generation.
+        assert len(seen_params) >= 2
+        assert all(params.structured_outputs is None for params in seen_params)
+        summary = json.loads((mock_workdir.generate.path / "request_results.json").read_text())["requests"]
+        assert summary[0]["status"] == "incomplete"

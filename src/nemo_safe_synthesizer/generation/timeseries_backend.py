@@ -11,7 +11,7 @@ import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum, auto
 from pathlib import Path
 from typing import NamedTuple, Self, cast
@@ -210,6 +210,9 @@ class GroupState:
 
     trajectory: list[dict[str, object]] | None = None
     """Per-step trajectory mode: condition values of each record, which also fix the group length."""
+
+    trajectory_step: int = 0
+    """Per-step trajectory mode: number of records accepted so far, which is the next step to prefix."""
 
 
 class _ResponseOutcome(NamedTuple):
@@ -411,6 +414,19 @@ class TimeseriesBackend(VllmBackend):
             condition=condition,
         )
 
+    def _step_timestamp(self, step: int) -> str | int:
+        """Timestamp of trajectory step ``step``: the sequence index, or ``start + step * interval``."""
+        if self._flexible_metadata is not None:
+            return step
+        interval = self._timestamp_interval_seconds
+        if interval is None:
+            raise GenerationError("Per-step trajectories need a fixed timestamp interval.")
+        start = self._start_timestamp_value
+        if self._is_elapsed_time:
+            return int(float(start)) + step * interval
+        moment = datetime.strptime(str(start), self._time_format) + timedelta(seconds=step * interval)
+        return moment.strftime(self._time_format)
+
     def _load_trajectory_groups(self, trajectory: TrajectoryParameters) -> list[TimeSeriesGroupValue]:
         """Load the groups to generate and their condition values from the trajectory file.
 
@@ -421,10 +437,10 @@ class TimeseriesBackend(VllmBackend):
             raise GenerationError(
                 "generation.trajectory needs grouped time-series training, because the trajectory file names groups."
             )
-        if trajectory.every_step and self._flexible_metadata is None:
+        if trajectory.every_step and self._flexible_metadata is None and self._timestamp_interval_seconds is None:
             raise GenerationError(
-                "Per-step trajectories need automatically routed (flexible) time-series training, "
-                "whose records carry a sequence index. Set generation.trajectory.every_step=False."
+                "Per-step trajectories need flexible time series or a fixed timestamp interval, so that each "
+                "step's timestamp is known. Set generation.trajectory.every_step=False."
             )
         raw_steps = load_trajectories(trajectory.path, group_column=self._group_column, columns=trajectory.columns)
         steps = {
@@ -432,13 +448,15 @@ class TimeseriesBackend(VllmBackend):
             for group_id, rows in raw_steps.items()
         }
         if trajectory.every_step:
-            assert self._flexible_metadata is not None
-            max_records = self._flexible_metadata.max_records
+            if self._flexible_metadata is not None:
+                max_records = self._flexible_metadata.max_records
+                limit = "the longest trained sequence"
+            else:
+                max_records = self._compute_expected_records_per_group()
+                limit = "the start-to-stop timestamp range"
             too_long = sum(len(rows) > max_records for rows in steps.values())
             if too_long:
-                raise GenerationError(
-                    f"{too_long} trajectories are longer than the longest trained sequence ({max_records} records)."
-                )
+                raise GenerationError(f"{too_long} trajectories are longer than {limit} ({max_records} records).")
             # Every round advances each group by one record, so keep every group active at once.
             self._samples_per_prompt = trajectory.samples_per_step
             self._max_prompts_per_batch = max(self._max_prompts_per_batch, len(steps) * self._samples_per_prompt)
@@ -1160,12 +1178,11 @@ class TimeseriesBackend(VllmBackend):
             group_state.last_timestamp_seconds = timestamp_seconds
 
         trajectory = group_state.trajectory
-        if trajectory is not None and group_state.last_timestamp_seconds is not None:
-            # Flexible records use the sequence index as their timestamp, so the
-            # next step is one past the last accepted index.
-            next_step = group_state.last_timestamp_seconds + 1
+        if trajectory is not None:
+            group_state.trajectory_step += len(records)
+            next_step = group_state.trajectory_step
             group_state.prompt_state.next_prefix = (
-                self._record_prefix(group_state.group_id, next_step, trajectory[next_step])
+                self._record_prefix(group_state.group_id, self._step_timestamp(next_step), trajectory[next_step])
                 if next_step < len(trajectory)
                 else ""
             )
@@ -1340,7 +1357,7 @@ class TimeseriesBackend(VllmBackend):
             state.termination_reason = termination_reason
             return GroupProcessingResult.COMPLETED
 
-        if state.trajectory is not None and state.last_timestamp_seconds == len(state.trajectory) - 1:
+        if state.trajectory is not None and state.trajectory_step >= len(state.trajectory):
             state.completed = True
             state.termination_reason = "trajectory"
             return GroupProcessingResult.COMPLETED

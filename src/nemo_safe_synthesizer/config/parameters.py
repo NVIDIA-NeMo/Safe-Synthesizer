@@ -232,6 +232,8 @@ class SafeSynthesizerParameters(Parameters):
                 "generation.trajectory requires time-series mode. "
                 "Set time_series.is_timeseries=True, or use generation.condition."
             )
+        if self.generation.requests is not None and self.time_series.is_timeseries:
+            raise ParameterError("generation.requests is not supported in time-series mode. Use generation.trajectory.")
         return self
 
     @model_validator(mode="after")

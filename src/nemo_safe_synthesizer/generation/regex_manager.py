@@ -395,6 +395,44 @@ def build_json_based_regex(
     return regex
 
 
+def build_record_continuation_regex(schema: dict[str, Any], num_prefix_columns: int) -> str:
+    """Regex for the rest of one record after a partial-record prefix.
+
+    The prefix (see ``build_condition_prefix``) ends with the opening quote of
+    the next field name, so the completion starts inside that name and runs
+    to the record's closing brace. Only compact JSON (no whitespace) is
+    matched, as produced by the training serialization.
+
+    Args:
+        schema: JSON schema of one record, columns in record order.
+        num_prefix_columns: Number of leading columns already in the prefix.
+
+    Raises:
+        ParameterError: If no column is left, or the first remaining column
+            is optional (an optional first field cannot follow a fixed comma).
+    """
+    from ..errors import ParameterError
+
+    columns = list(schema["properties"])
+    remaining = columns[num_prefix_columns:]
+    if not remaining:
+        raise ParameterError("A prefix that covers every column leaves nothing to generate.")
+    required = set(schema.get("required", columns))
+    if remaining[0] not in required:
+        raise ParameterError(
+            f"Column {remaining[0]!r} follows the prefix but is optional, so a continuation grammar cannot start with it."
+        )
+    sub_schema = {
+        "properties": {column: schema["properties"][column] for column in remaining},
+        "required": [column for column in remaining if column in required],
+    }
+    regex = _properties_regex(sub_schema, whitespace_pattern="")
+    opening = r"\{" + '"'
+    if not regex.startswith(opening):
+        raise ParameterError("Unexpected record regex shape; cannot build a continuation grammar.")
+    return regex[len(opening) :]
+
+
 def _const_string_format(value: str) -> dict[str, str]:
     """Return a Structural Tag constant-string format."""
     return {"type": "const_string", "value": value}
