@@ -2029,6 +2029,8 @@ class TestTrajectoryConditioning:
     def test_every_step_generation_prefixes_each_record_and_ignores_the_end_marker(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, fixture_tokenizer
     ):
+        # A longer trajectory than the patience limit catches retained-sample bookkeeping that fails groups.
+        timeseries_base_params.generation.patience = 1
         backend = self._backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path)
         backend.llm = MagicMock()
         backend.llm.get_tokenizer.return_value = fixture_tokenizer
@@ -2038,7 +2040,8 @@ class TestTrajectoryConditioning:
             prompts_seen.extend(prompt["prompt_token_ids"] for prompt in prompts)
             # The model marks the first record as the end; the trajectory still continues.
             completion = SimpleNamespace(finish_reason="stop", text='value":7,"_is_last_row":true}', token_ids=[1, 2])
-            return [SimpleNamespace(outputs=[completion]) for _ in prompts]
+            # Several samples per prompt: only one is kept, and the rest must not count as failures.
+            return [SimpleNamespace(outputs=[completion] * 5) for _ in prompts]
 
         backend.llm.generate.side_effect = generate
         batches = GenerationBatches(target_num_records=100)

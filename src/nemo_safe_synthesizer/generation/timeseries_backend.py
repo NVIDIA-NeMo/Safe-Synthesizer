@@ -1343,8 +1343,13 @@ class TimeseriesBackend(VllmBackend):
 
         patience = self.config.generation.patience
 
-        # Check if batch has high invalid fraction
-        invalid_fraction = 1.0 - batch.valid_record_fraction
+        # Check if batch has high invalid fraction. A per-step round keeps one
+        # of several one-record samples, so the discarded samples are not
+        # failures: the round is invalid only when no sample was accepted.
+        if state.trajectory is not None:
+            invalid_fraction = 0.0 if accepted_records else 1.0
+        else:
+            invalid_fraction = 1.0 - batch.valid_record_fraction
         if invalid_fraction >= invalid_fraction_threshold:
             state.low_valid_fraction_count += 1
 
