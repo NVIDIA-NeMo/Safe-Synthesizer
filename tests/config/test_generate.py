@@ -266,6 +266,9 @@ class TestCondition:
                 {"condition": {"state": "CA"}, "structured_generation": {"enabled": True}}
             )
 
+    def test_cap_record_tokens_defaults_on(self) -> None:
+        assert GenerateParameters().cap_record_tokens is True
+
     def test_rejects_time_series_mode(self) -> None:
         with pytest.raises(ValidationError, match="not supported in time-series mode"):
             SafeSynthesizerParameters.model_validate(
@@ -275,3 +278,43 @@ class TestCondition:
                     "generation": {"condition": {"state": "CA"}},
                 }
             )
+
+
+@pytest.mark.unit
+class TestTrajectory:
+    @staticmethod
+    def _trajectory(**overrides: Any) -> dict[str, Any]:
+        return {"path": "trajectory.csv", "columns": ["speaker"], **overrides}
+
+    def test_defaults(self) -> None:
+        trajectory = GenerateParameters(trajectory=self._trajectory()).trajectory  # ty: ignore[invalid-argument-type]
+        assert trajectory is not None
+        assert trajectory.every_step is True
+        assert trajectory.history_window == 3
+
+    def test_accepts_full_history(self) -> None:
+        params = GenerateParameters.model_validate({"trajectory": self._trajectory(history_window=None)})
+        assert params.trajectory is not None and params.trajectory.history_window is None
+
+    @pytest.mark.parametrize("overrides", [{"columns": []}, {"history_window": 0}])
+    def test_rejects_invalid_fields(self, overrides: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError):
+            GenerateParameters.model_validate({"trajectory": self._trajectory(**overrides)})
+
+    def test_rejects_combination_with_condition(self) -> None:
+        with pytest.raises(ValidationError, match="cannot both be set"):
+            GenerateParameters.model_validate({"trajectory": self._trajectory(), "condition": {"state": "CA"}})
+
+    def test_requires_time_series_mode(self) -> None:
+        with pytest.raises(ValidationError, match="requires time-series mode"):
+            SafeSynthesizerParameters.model_validate({"generation": {"trajectory": self._trajectory()}})
+
+    def test_accepted_in_time_series_mode(self) -> None:
+        params = SafeSynthesizerParameters.model_validate(
+            {
+                "data": {"group_training_examples_by": "conv"},
+                "time_series": {"is_timeseries": True, "timestamp_column": "t"},
+                "generation": {"trajectory": self._trajectory()},
+            }
+        )
+        assert params.generation.trajectory is not None

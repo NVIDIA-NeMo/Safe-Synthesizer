@@ -825,6 +825,10 @@ class VllmBackend(GeneratorBackend):
             max_num_prompts_per_batch = min(
                 ADAPTIVE_MAX_PROMPTS_CEILING, self.config.generation.num_records + NUM_PROMPT_BUFFER
             )
+            if self.config.generation.cap_record_tokens:
+                record_cap = self.model_metadata.record_max_tokens(self.config.generation.max_tokens_multiplier)
+                if record_cap is not None:
+                    sampling_kwargs["max_tokens"] = min(sampling_kwargs["max_tokens"], record_cap)
         elif self._condition_prefix is not None:
             # A second group in the same completion would start unconditioned.
             sampling_kwargs["stop"] = [self.model_metadata.prompt_config.eos_token]

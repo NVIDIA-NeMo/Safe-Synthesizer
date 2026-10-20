@@ -20,11 +20,12 @@ from nemo_safe_synthesizer.config import (
     TimeSeriesParameters,
     TrainingHyperparams,
 )
+from nemo_safe_synthesizer.config.generate import TrajectoryParameters
 from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
 from nemo_safe_synthesizer.data_processing.assembler import Example
 from nemo_safe_synthesizer.data_processing.record_utils import ParsedRecord, ParsedResponse
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
-from nemo_safe_synthesizer.errors import GenerationError
+from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.generation.batch import Batch
 from nemo_safe_synthesizer.generation.processors import TimeSeriesDataProcessor
 from nemo_safe_synthesizer.generation.results import GenerationBatches, GenerationStatus
@@ -1983,3 +1984,162 @@ class TestGenerationMaxTokensPlumbing:
         assert timeseries_model_metadata.generation_max_tokens_for(prompt_len) > 0
         assert tokenizer.encoded_text
         assert all(saved_prefill not in encoded_text for encoded_text in tokenizer.encoded_text)
+
+
+class TestTrajectoryConditioning:
+    """``generation.trajectory`` names the groups to generate and prefixes their records."""
+
+    @staticmethod
+    def _schema() -> dict:
+        properties = {
+            "group_id": {"type": "string"},
+            "_time_idx": {"type": "integer"},
+            "speaker": {"enum": ["agent", "customer"]},
+            "value": {"type": "integer"},
+            "_is_last_row": {"type": "boolean"},
+        }
+        return {"type": "object", "properties": properties, "required": list(properties)}
+
+    @staticmethod
+    def _write_trajectory(tmp_path, rows: list[tuple[str, str]]):
+        path = tmp_path / "trajectory.csv"
+        pd.DataFrame(rows, columns=["group_id", "speaker"]).to_csv(path, index=False)
+        return path
+
+    def _backend(self, params, metadata, workdir, tmp_path, *, every_step=True, history_window=3, max_records=4):
+        _enable_flexible_timeseries(params, metadata, max_records=max_records)
+        path = self._write_trajectory(tmp_path, [("g1", "agent"), ("g1", "customer"), ("g2", "customer")])
+        params.generation.trajectory = TrajectoryParameters(
+            path=str(path), columns=["speaker"], every_step=every_step, history_window=history_window
+        )
+        backend = create_timeseries_backend(params, metadata, workdir, self._schema())
+        backend._raw_generations_path = tmp_path / "raw_generations.jsonl"
+        return backend
+
+    def test_groups_and_first_prefix_come_from_the_trajectory(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        backend = self._backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path)
+
+        assert backend._groups == ["g1", "g2"]
+        assert backend._group_prefixes["g1"] == '{"group_id":"g1","_time_idx":0,"speaker":"agent","'
+        assert backend._init_group_state("g1").expected_records == 2
+        assert backend._compute_total_expected_records() == 3
+
+    def test_every_step_generation_prefixes_each_record_and_ignores_the_end_marker(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, fixture_tokenizer
+    ):
+        backend = self._backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path)
+        backend.llm = MagicMock()
+        backend.llm.get_tokenizer.return_value = fixture_tokenizer
+        prompts_seen: list[list[int]] = []
+
+        def generate(prompts, **_kwargs):
+            prompts_seen.extend(prompt["prompt_token_ids"] for prompt in prompts)
+            # The model marks the first record as the end; the trajectory still continues.
+            completion = SimpleNamespace(finish_reason="stop", text='value":7,"_is_last_row":true}', token_ids=[1, 2])
+            return [SimpleNamespace(outputs=[completion]) for _ in prompts]
+
+        backend.llm.generate.side_effect = generate
+        batches = GenerationBatches(target_num_records=100)
+
+        assert backend._generate_parallel_groups(
+            batches=batches,
+            sampling_params=SamplingParams(max_tokens=10, stop=["\n"]),
+            progress_snapshots=[],
+        )
+
+        states = backend._sequence_group_states
+        assert {group: state.termination_reason for group, state in states.items()} == {
+            "g1": "trajectory",
+            "g2": "trajectory",
+        }
+        df = batches.to_dataframe(backend.columns)
+        assert df.sort_values(["group_id", "_time_idx"])[["group_id", "_time_idx", "speaker"]].values.tolist() == [
+            ["g1", 0, "agent"],
+            ["g1", 1, "customer"],
+            ["g2", 0, "customer"],
+        ]
+        second_prompt = backend._build_prompt_token_ids(
+            [
+                '{"group_id":"g1","_time_idx":0,"speaker":"agent","value":7,"_is_last_row":true}\n',
+                '{"group_id":"g1","_time_idx":1,"speaker":"customer","',
+            ]
+        )
+        assert prompts_seen[-1] == second_prompt
+
+    def test_static_trajectory_prefixes_only_the_first_record(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, every_step=False
+        )
+
+        state = backend._init_group_state("g1")
+
+        assert state.trajectory is None
+        assert state.prompt_state.prefix == '{"group_id":"g1","_time_idx":0,"speaker":"agent","'
+        assert backend._resolve_completion_limits()[1] is None
+
+    def test_full_history_window_keeps_the_longest_trajectory(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, history_window=None
+        )
+        assert backend._history_window_size == 2
+
+    @pytest.mark.parametrize(("cap", "expected"), [(True, 24), (False, None)])
+    def test_every_step_completions_stop_at_newline_with_optional_record_cap(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, cap, expected
+    ):
+        timeseries_model_metadata.max_tokens_per_record = 20
+        timeseries_base_params.generation.cap_record_tokens = cap
+        timeseries_base_params.generation.max_tokens_multiplier = 1.2
+        backend = self._backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path)
+
+        max_tokens, stop = backend._resolve_completion_limits()
+
+        uncapped = timeseries_model_metadata.generation_max_tokens_for(0, multiplier=1.2)
+        assert stop == ["\n"]
+        assert max_tokens == (expected if expected is not None else uncapped)
+
+    def test_every_step_requires_flexible_training(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        path = self._write_trajectory(tmp_path, [("g1", "agent")])
+        timeseries_base_params.generation.trajectory = TrajectoryParameters(path=str(path), columns=["speaker"])
+        with pytest.raises(GenerationError, match="flexible"):
+            create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+
+    def test_rejects_trajectories_longer_than_the_trained_maximum(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        with pytest.raises(GenerationError, match="longer than the longest trained sequence"):
+            self._backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, max_records=1)
+
+    def test_rejects_condition_values_unseen_in_training(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
+    ):
+        _enable_flexible_timeseries(timeseries_base_params, timeseries_model_metadata)
+        path = self._write_trajectory(tmp_path, [("g1", "supervisor")])
+        timeseries_base_params.generation.trajectory = TrajectoryParameters(path=str(path), columns=["speaker"])
+        with pytest.raises(ParameterError, match="not seen in training"):
+            create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir, self._schema())
+
+
+class TestRecordPromptStateNextPrefix:
+    def test_next_prefix_follows_history_and_prefixes_the_completion(self):
+        state = RecordPromptState(prefix='{"g":1,"')
+        state.add_history([ParsedRecord(text='{"g":1,"v":2}', parsed={"g": 1, "v": 2})], max_records=3)
+        state.next_prefix = '{"g":1,"i":1,"'
+
+        assert state.prompt_segments == ['{"g":1,"v":2}\n', '{"g":1,"i":1,"']
+        assert state.completion_prefix == '{"g":1,"i":1,"'
+
+    def test_without_next_prefix_history_continues_as_before(self):
+        state = RecordPromptState(prefix='{"g":1,"')
+        state.add_history([ParsedRecord(text='{"g":1,"v":2}', parsed={"g": 1, "v": 2})], max_records=3)
+
+        assert state.prompt_segments == ['{"g":1,"v":2}\n']
+        assert state.completion_prefix == ""

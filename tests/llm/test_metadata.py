@@ -849,6 +849,28 @@ class TestGenerationMaxTokensFor:
         # prompt_len=0 reproduces the old prompt-agnostic budget for round-trip parity.
         assert reloaded.generation_max_tokens_for(0) == int(1500 * GENERATION_MAX_TOKENS_SAFETY_MULTIPLIER)
 
+    @pytest.mark.parametrize(("value", "expected"), [(None, None), (0, None), (80, 96)])
+    def test_record_max_tokens_scales_the_longest_record(self, sample_model_metadata, value, expected):
+        sample_model_metadata.max_tokens_per_record = value
+        assert sample_model_metadata.record_max_tokens(1.2) == expected
+
+    def test_record_max_tokens_defaults_to_the_safety_multiplier(self, sample_model_metadata):
+        sample_model_metadata.max_tokens_per_record = 100
+        assert sample_model_metadata.record_max_tokens() == int(100 * GENERATION_MAX_TOKENS_SAFETY_MULTIPLIER)
+
+    def test_max_tokens_per_record_round_trips_through_metadata_json(self, sample_model_metadata):
+        sample_model_metadata.max_tokens_per_record = 87
+        sample_model_metadata.save_metadata()
+
+        with patch("nemo_safe_synthesizer.llm.metadata.AutoConfig") as mock_ac:
+            mock_ac.from_pretrained.return_value = sample_model_metadata.autoconfig
+            reloaded = ModelMetadata.from_metadata_json(
+                sample_model_metadata.workdir.train.adapter.metadata,  # ty: ignore[unresolved-attribute]
+                workdir=sample_model_metadata.workdir,
+            )
+
+        assert reloaded.max_tokens_per_record == 87
+
     def test_timeseries_metadata_round_trips_through_json(self, sample_model_metadata):
         """Typed group values and flexible metadata survive artifact persistence."""
         sample_model_metadata.timeseries_group_values = [7, "group-A", 2.5]

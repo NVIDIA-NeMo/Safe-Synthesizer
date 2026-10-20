@@ -41,6 +41,7 @@ __all__ = [
     "StructuredGenerationBackend",
     "StructuredGenerationSchemaMethod",
     "STRUCTURAL_TAG_COMPATIBLE_BACKENDS",
+    "TrajectoryParameters",
     "ValidationParameters",
     "resolve_structured_generation_schema_method",
     "structural_tag_backend_error_message",
@@ -204,6 +205,60 @@ class StructuredGenerationParameters(Parameters, BaseModel):
         return self
 
 
+class TrajectoryParameters(Parameters, BaseModel):
+    """Per-group condition values for time-series generation.
+
+    Each group listed in the trajectory file is generated once. With
+    ``every_step`` the condition values of step ``k`` prefix the group's
+    ``k``-th record, so the file also fixes the group's length. Otherwise only
+    the first row's values prefix the first record and generation continues
+    freely, like ``generation.condition``.
+    """
+
+    path: Annotated[
+        str,
+        Field(
+            title="path",
+            description=(
+                "CSV with the training group column and the condition columns, one row per step, "
+                "rows of a group in step order."
+            ),
+        ),
+    ]
+
+    columns: Annotated[
+        list[str],
+        Field(
+            title="columns",
+            min_length=1,
+            description=(
+                "Condition columns to prefix. They must follow the group and sequence-index columns in "
+                "the trained record layout, in order."
+            ),
+        ),
+    ]
+
+    every_step: Annotated[
+        bool,
+        Field(
+            title="every_step",
+            description=(
+                "Prefix every record with its step's values and stop each completion after one record. "
+                "Requires automatically routed (flexible) time-series training."
+            ),
+        ),
+    ] = True
+
+    history_window: Annotated[
+        int | None,
+        ValueValidator(value_func=lambda v: v is None or v >= 1),
+        Field(
+            title="history_window",
+            description="Accepted records kept in the rolling prompt history. None keeps the whole group so far.",
+        ),
+    ] = 3
+
+
 class GenerateParameters(Parameters, BaseModel):
     """Configuration parameters for synthetic data generation.
 
@@ -300,6 +355,22 @@ class GenerateParameters(Parameters, BaseModel):
         ),
     ] = None
 
+    trajectory: TrajectoryParameters | None = Field(
+        default=None,
+        description="Per-group, optionally per-step, condition values for time-series generation.",
+    )
+
+    cap_record_tokens: Annotated[
+        bool,
+        Field(
+            title="cap_record_tokens",
+            description=(
+                "Cap completions that hold a single record (tabular ``condition`` and per-step "
+                "``trajectory`` generation) at the longest training record times ``max_tokens_multiplier``."
+            ),
+        ),
+    ] = True
+
     # TODO: We will merge this with `timestamp_validation_mode` described in the MR !5153
     enforce_timeseries_fidelity: Annotated[
         bool,
@@ -360,6 +431,15 @@ class GenerateParameters(Parameters, BaseModel):
             raise ParameterError(
                 "generation.condition is not compatible with structured generation. "
                 "Set generation.structured_generation.enabled=False."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_trajectory(self) -> Self:
+        if self.trajectory is not None and self.condition is not None:
+            raise ParameterError(
+                "generation.trajectory and generation.condition cannot both be set. "
+                "Put static condition columns in the trajectory file instead."
             )
         return self
 

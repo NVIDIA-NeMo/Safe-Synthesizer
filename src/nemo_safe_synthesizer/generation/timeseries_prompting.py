@@ -11,7 +11,7 @@ from typing import cast
 from ..data_processing.prompt_tokens import EncodeOnlyTokenizer, encode_prompt_token_ids, wrap_sequence_token_ids
 from ..data_processing.record_utils import ParsedRecord, records_to_jsonl
 from ..defaults import PSEUDO_GROUP_COLUMN
-from ..errors import GenerationError
+from ..errors import GenerationError, ParameterError
 from ..llm.metadata import LLMPromptConfig
 
 __all__ = [
@@ -89,6 +89,55 @@ def _coerce_prefix_value(schema: Mapping[str, object], column: str, value: objec
     return value
 
 
+def _check_enum_membership(schema: Mapping[str, object], column: str, value: object) -> None:
+    """Reject a prefix value that the saved enum for ``column`` never contained.
+
+    Raises:
+        ParameterError: If ``column`` is an enum column and ``value`` is not one
+            of its training values.
+    """
+    properties = cast(Mapping[str, Mapping[str, object]], schema["properties"])
+    enum_values = properties[column].get("enum")
+    if isinstance(enum_values, list) and value not in enum_values:
+        raise ParameterError(
+            f"Condition value {value!r} for column {column!r} was not seen in training. "
+            f"Choose one of the training values for this column."
+        )
+
+
+def _ordered_condition_values(
+    *,
+    columns: Sequence[str],
+    schema: Mapping[str, object],
+    condition: Mapping[str, object],
+    start: int,
+) -> dict[str, object]:
+    """Validate and coerce condition values that must occupy ``columns[start:]`` in order.
+
+    Raises:
+        ParameterError: If the condition columns are not the columns that follow
+            ``start``, cover every remaining column, or use values unseen in training.
+    """
+    condition_columns = list(condition)
+    if not condition_columns:
+        raise ParameterError("A condition must name at least one column.")
+    expected = list(columns[start : start + len(condition_columns)])
+    if expected != condition_columns:
+        raise ParameterError(
+            f"Condition columns {condition_columns} must be the training columns that follow the "
+            f"{start} leading key column(s), in order; the trained schema has {expected} there. "
+            "Move the condition columns to the front of the training data and retrain."
+        )
+    if start + len(condition_columns) >= len(columns):
+        raise ParameterError("A condition must leave at least one column for the model to generate.")
+    ordered: dict[str, object] = {}
+    for column in condition_columns:
+        value = _coerce_prefix_value(schema, column, condition[column])
+        _check_enum_membership(schema, column, value)
+        ordered[column] = value
+    return ordered
+
+
 def build_partial_record_prefix(
     *,
     columns: Sequence[str],
@@ -97,8 +146,9 @@ def build_partial_record_prefix(
     group_id: object,
     timestamp_column: str,
     start_timestamp: str | int,
+    condition: Mapping[str, object] | None = None,
 ) -> str:
-    """Build an incomplete first record matching the training serialization.
+    """Build an incomplete record matching the training serialization.
 
     Args:
         columns: Saved JSON schema columns in generation order.
@@ -106,7 +156,9 @@ def build_partial_record_prefix(
         group_column: Configured group column, including the pseudo-group value.
         group_id: Group value for this generation stream.
         timestamp_column: Configured timestamp column.
-        start_timestamp: First timestamp to generate.
+        start_timestamp: Timestamp (or sequence index) of the record to generate.
+        condition: Optional values for the columns that follow the group and
+            timestamp columns, in schema order.
 
     Returns:
         An incomplete JSON record ending with the opening quote of the next
@@ -124,8 +176,15 @@ def build_partial_record_prefix(
 
         The model completes the next field name and the rest of the record.
 
+        With ``condition={"cardholder": "Ada"}`` the prefix continues with
+        that column::
+
+            {"acct_id":"ACCT-001","txn_index":1,"cardholder":"Ada","
+
     Raises:
         GenerationError: If the saved artifact cannot support a partial prefix.
+        ParameterError: If ``condition`` does not fit the trained column order
+            or uses values unseen in training.
     """
     seed_values: dict[str, object] = {}
     # The pseudo-group is internal bookkeeping for an originally ungrouped
@@ -148,6 +207,10 @@ def build_partial_record_prefix(
         )
 
     ordered_values = {column: _coerce_prefix_value(schema, column, seed_values[column]) for column in prefix_columns}
+    if condition is not None:
+        ordered_values |= _ordered_condition_values(
+            columns=columns, schema=schema, condition=condition, start=len(expected_prefix_columns)
+        )
     serialized = records_to_jsonl([ordered_values]).rstrip("\n")
     if not serialized.endswith("}"):
         raise GenerationError("Could not serialize the initial time-series partial record.")

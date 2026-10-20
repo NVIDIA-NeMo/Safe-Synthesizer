@@ -775,6 +775,7 @@ class HuggingFaceBackend(TrainingBackend):
             )
 
         self._propagate_max_tokens_per_example()
+        self._propagate_max_tokens_per_record()
         self._propagate_max_records_per_group()
 
     def _propagate_max_tokens_per_example(self) -> None:
@@ -791,6 +792,18 @@ class HuggingFaceBackend(TrainingBackend):
         tokens_per_example = self.training_examples.stats.get("tokens_per_example")
         if tokens_per_example is not None and tokens_per_example.count > 0:
             self.model_metadata.max_tokens_per_example = int(math.ceil(tokens_per_example.max))
+
+    def _propagate_max_tokens_per_record(self) -> None:
+        """Copy the assembler's ``tokens_per_record.max`` onto ``ModelMetadata``.
+
+        Bounds completions that should hold exactly one record, so a sample
+        that never emits the record-ending newline retires at the longest
+        trained record instead of the whole-example budget. No-op when the
+        stat is absent or unpopulated.
+        """
+        tokens_per_record = self.training_examples.stats.get("tokens_per_record")
+        if tokens_per_record is not None and tokens_per_record.count > 0:
+            self.model_metadata.max_tokens_per_record = int(math.ceil(tokens_per_record.max))
 
     def _propagate_max_records_per_group(self) -> None:
         """Copy the grouped assembler's ``records_per_group.max`` onto ``ModelMetadata``.

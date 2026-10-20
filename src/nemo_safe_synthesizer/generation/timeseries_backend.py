@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
 from pathlib import Path
-from typing import NamedTuple, Self
+from typing import NamedTuple, Self, cast
 
 import pandas as pd
 from vllm.inputs.llm import TokensPrompt
@@ -22,16 +22,19 @@ from vllm.sampling_params import SamplingParams
 
 from .. import utils
 from ..config import SafeSynthesizerParameters
+from ..config.generate import TrajectoryParameters
 from ..data_processing.record_utils import ParsedRecord, _parse_timestamp_to_seconds
 from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, LOG_DASHES, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
 from ..generation.batch import Batch
 from ..generation.results import GenerateJobResults, GenerationBatches, GenerationStatus
 from ..generation.timeseries_prompting import (
+    _coerce_prefix_value,
     build_partial_record_prefix,
     build_record_history,
     build_training_compatible_prompt_token_ids,
 )
+from ..generation.trajectory import load_trajectories
 from ..generation.vllm_backend import VllmBackend
 from ..llm.metadata import ModelMetadata, TimeSeriesGroupValue, TimeseriesMetadata
 from ..observability import get_logger
@@ -112,17 +115,23 @@ class RecordPromptState:
     using_prefix: bool = True
     """Whether generation is still completing the initial record prefix."""
 
+    next_prefix: str = ""
+    """Incomplete next record appended after the history in per-step trajectory mode."""
+
     @property
     def prompt_segments(self) -> str | Sequence[str]:
-        """Return the prefix or individually encoded history records."""
+        """Return the prefix, or individually encoded history records and any next-record prefix."""
         if self.using_prefix:
             return self.prefix
-        return [f"{record.text}\n" for record in self.history]
+        segments = [f"{record.text}\n" for record in self.history]
+        if self.next_prefix:
+            segments.append(self.next_prefix)
+        return segments
 
     @property
     def completion_prefix(self) -> str:
-        """Return bytes prepended to completions during the prefix phase."""
-        return self.prefix if self.using_prefix else ""
+        """Return bytes prepended to completions: the prompt's incomplete record, if any."""
+        return self.prefix if self.using_prefix else self.next_prefix
 
     @property
     def history_text(self) -> str:
@@ -188,7 +197,7 @@ class GroupState:
     """Consecutive batches that did not advance the accepted timestamp."""
 
     termination_reason: str | None = None
-    """Final flexible time-series outcome: ``terminal``, ``cap``, or ``failure``."""
+    """Final flexible time-series outcome: ``terminal``, ``cap``, ``trajectory``, or ``failure``."""
 
     total_prompts: int = 0
     """Number of generation prompts attempted for this group."""
@@ -198,6 +207,9 @@ class GroupState:
 
     total_completion_tokens: int = 0
     """Completion tokens attempted for this group, including discarded rows."""
+
+    trajectory: list[dict[str, object]] | None = None
+    """Per-step trajectory mode: condition values of each record, which also fix the group length."""
 
 
 class _ResponseOutcome(NamedTuple):
@@ -253,7 +265,12 @@ class TimeseriesBackend(VllmBackend):
           devices, customers) are processed in parallel batches for efficiency.
           Even single-sequence data uses this path (treated as 1 group via a
           pseudo-group column added during preprocessing). Groups are the same as
-          those seen during training (from ``model_metadata.timeseries_group_values``).
+          those seen during training (from ``model_metadata.timeseries_group_values``),
+          unless ``generation.trajectory`` names the groups to generate.
+        - Trajectory Conditioning: ``generation.trajectory`` prefixes each group's
+          first record, or with ``every_step`` every record, with condition values.
+          Per-step groups generate one record per round, stop each completion at
+          the record-ending newline, and complete at the trajectory's length.
         - Chronological Validation: Each generated record must continue from the
           previous timestamp at the expected interval. Out-of-order records are
           marked invalid.
@@ -353,23 +370,79 @@ class TimeseriesBackend(VllmBackend):
         self._internal_output_path = self.workdir.generate.path / "synthetic_data_internal.csv"
         self._sequence_group_states: dict[TimeSeriesGroupValue, GroupState] = {}
 
-        group_values = self.model_metadata.timeseries_group_values
-        if not group_values:
-            raise GenerationError("The saved artifact has no time-series group registry. Retrain it before generating.")
-
-        self._groups: list[TimeSeriesGroupValue] = list(group_values)
+        trajectory = config.generation.trajectory
+        self._every_step = trajectory is not None and trajectory.every_step
+        self._trajectory_steps: dict[TimeSeriesGroupValue, list[dict[str, object]]] = {}
+        if trajectory is not None:
+            self._groups: list[TimeSeriesGroupValue] = self._load_trajectory_groups(trajectory)
+        else:
+            group_values = self.model_metadata.timeseries_group_values
+            if not group_values:
+                raise GenerationError(
+                    "The saved artifact has no time-series group registry. Retrain it before generating."
+                )
+            self._groups = list(group_values)
         self._group_ordinals = {group_id: ordinal for ordinal, group_id in enumerate(self._groups, start=1)}
         self._group_prefixes: dict[TimeSeriesGroupValue, str] = {
-            group_id: build_partial_record_prefix(
-                columns=self.columns,
-                schema=self.schema,
-                group_column=self._group_column,
-                group_id=group_id,
-                timestamp_column=self._time_column,
-                start_timestamp=self._start_timestamp_value,
+            group_id: self._record_prefix(
+                group_id,
+                self._start_timestamp_value,
+                self._trajectory_steps[group_id][0] if trajectory is not None else None,
             )
             for group_id in self._groups
         }
+
+    def _record_prefix(
+        self,
+        group_id: TimeSeriesGroupValue,
+        timestamp_value: str | int,
+        condition: dict[str, object] | None,
+    ) -> str:
+        """Build the incomplete record that starts generation of one group record."""
+        return build_partial_record_prefix(
+            columns=self.columns,
+            schema=self.schema,
+            group_column=self._group_column,
+            group_id=group_id,
+            timestamp_column=self._time_column,
+            start_timestamp=timestamp_value,
+            condition=condition,
+        )
+
+    def _load_trajectory_groups(self, trajectory: TrajectoryParameters) -> list[TimeSeriesGroupValue]:
+        """Load the groups to generate and their condition values from the trajectory file.
+
+        Raises:
+            GenerationError: If the trained artifact cannot support the trajectory.
+        """
+        if self._group_column == PSEUDO_GROUP_COLUMN:
+            raise GenerationError(
+                "generation.trajectory needs grouped time-series training, because the trajectory file names groups."
+            )
+        if trajectory.every_step and self._flexible_metadata is None:
+            raise GenerationError(
+                "Per-step trajectories need automatically routed (flexible) time-series training, "
+                "whose records carry a sequence index. Set generation.trajectory.every_step=False."
+            )
+        raw_steps = load_trajectories(trajectory.path, group_column=self._group_column, columns=trajectory.columns)
+        steps = {
+            cast(TimeSeriesGroupValue, _coerce_prefix_value(self.schema, self._group_column, group_id)): rows
+            for group_id, rows in raw_steps.items()
+        }
+        if trajectory.every_step:
+            assert self._flexible_metadata is not None
+            max_records = self._flexible_metadata.max_records
+            too_long = sum(len(rows) > max_records for rows in steps.values())
+            if too_long:
+                raise GenerationError(
+                    f"{too_long} trajectories are longer than the longest trained sequence ({max_records} records)."
+                )
+            # Every round advances each group by one record, so keep every group active at once.
+            self._max_prompts_per_batch = max(self._max_prompts_per_batch, len(steps) * self._samples_per_prompt)
+        window = trajectory.history_window
+        self._history_window_size = window if window is not None else max(len(rows) for rows in steps.values())
+        self._trajectory_steps = steps
+        return list(steps)
 
     def _get_prompt_token_count(self) -> int:
         """Return the longest initial prompt length for ``SamplingParams``.
@@ -550,14 +623,16 @@ class TimeseriesBackend(VllmBackend):
         except KeyError as exc:
             raise GenerationError(f"No initial prefix was built for time-series group {group_ordinal}.") from exc
 
+        steps = self._trajectory_steps[group_id] if self._every_step else None
         # Calculate expected number of records: (stop - start) / interval + 1
-        expected_records = self._compute_expected_records_per_group()
+        expected_records = len(steps) if steps is not None else self._compute_expected_records_per_group()
 
         state = GroupState(
             group_id=group_id,
             group_ordinal=group_ordinal,
             prompt_state=RecordPromptState(prefix=prefix),
             expected_records=expected_records,
+            trajectory=steps,
         )
         return state
 
@@ -586,6 +661,8 @@ class TimeseriesBackend(VllmBackend):
         Returns:
             Total expected records (expected_per_group * num_groups).
         """
+        if self._every_step:
+            return sum(len(steps) for steps in self._trajectory_steps.values())
         expected_per_group = self._compute_expected_records_per_group()
         return expected_per_group * len(self._groups)
 
@@ -740,7 +817,10 @@ class TimeseriesBackend(VllmBackend):
             self._validate_postprocessed_group_identity(state, retained)
             self._validate_postprocessed_sequence_indices(state, retained)
             accepted = [record for record in retained if record.is_valid and record.parsed is not None]
-            outcomes.append(_ResponseOutcome(accepted, self._resolve_postprocessed_termination(accepted_row_stop)))
+            # A trajectory fixes the group length, so the model's own end marker
+            # is kept in the output for comparison but does not stop the group.
+            termination = None if self._every_step else self._resolve_postprocessed_termination(accepted_row_stop)
+            outcomes.append(_ResponseOutcome(accepted, termination))
         return outcomes
 
     def _select_response(self, outcomes: list[_ResponseOutcome]) -> int | None:
@@ -1029,7 +1109,8 @@ class TimeseriesBackend(VllmBackend):
             for state in self._sequence_group_states.values()
         ]
         reason_counts = {
-            reason: sum(group["reason"] == reason for group in groups) for reason in ("terminal", "cap", "failure")
+            reason: sum(group["reason"] == reason for group in groups)
+            for reason in ("terminal", "cap", "trajectory", "failure")
         }
         metrics = {
             "status": self._resolve_timeseries_status().value,
@@ -1074,6 +1155,17 @@ class TimeseriesBackend(VllmBackend):
         timestamp_seconds = self._parse_timestamp_seconds(timestamp_value)
         if timestamp_seconds is not None:
             group_state.last_timestamp_seconds = timestamp_seconds
+
+        trajectory = group_state.trajectory
+        if trajectory is not None and group_state.last_timestamp_seconds is not None:
+            # Flexible records use the sequence index as their timestamp, so the
+            # next step is one past the last accepted index.
+            next_step = group_state.last_timestamp_seconds + 1
+            group_state.prompt_state.next_prefix = (
+                self._record_prefix(group_state.group_id, next_step, trajectory[next_step])
+                if next_step < len(trajectory)
+                else ""
+            )
 
     def _sort_internal_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
         """Sort accepted rows while preserving flexible time-series control columns."""
@@ -1125,6 +1217,25 @@ class TimeseriesBackend(VllmBackend):
             df = df.loc[:, [*restored_columns, *extra_columns]]
 
         return df
+
+    def _resolve_completion_limits(self) -> tuple[int, list[str] | None]:
+        """Return the per-completion ``max_tokens`` and stop strings.
+
+        Per-step trajectory completions hold one record, so they stop at the
+        record-ending newline and, with ``generation.cap_record_tokens``, are
+        capped at the longest training record instead of a whole example.
+        """
+        max_tokens = self.model_metadata.generation_max_tokens_for(
+            self._get_prompt_token_count(),
+            multiplier=self.config.generation.max_tokens_multiplier,
+        )
+        if not self._every_step:
+            return max_tokens, None
+        if self.config.generation.cap_record_tokens:
+            record_cap = self.model_metadata.record_max_tokens(self.config.generation.max_tokens_multiplier)
+            if record_cap is not None:
+                max_tokens = min(max_tokens, record_cap)
+        return max_tokens, ["\n"]
 
     def _build_modified_sampling_params(
         self,
@@ -1219,6 +1330,11 @@ class TimeseriesBackend(VllmBackend):
         if termination_reason is not None:
             state.completed = True
             state.termination_reason = termination_reason
+            return GroupProcessingResult.COMPLETED
+
+        if state.trajectory is not None and state.last_timestamp_seconds == len(state.trajectory) - 1:
+            state.completed = True
+            state.termination_reason = "trajectory"
             return GroupProcessingResult.COMPLETED
 
         if reached_stop:
@@ -1590,7 +1706,8 @@ class TimeseriesBackend(VllmBackend):
             ``COMPLETE`` only when every group finishes; otherwise it is
             ``INCOMPLETE`` and rows from failed groups are discarded. Groups are
             the same as those seen during training in
-            ``model_metadata.timeseries_group_values``.
+            ``model_metadata.timeseries_group_values``, or the groups of
+            ``generation.trajectory`` when set.
 
         Args:
             data_actions_fn: Optional function that takes a DataFrame and returns a modified DataFrame.
@@ -1602,19 +1719,18 @@ class TimeseriesBackend(VllmBackend):
         generation_start = time.monotonic()
         num_records = self.config.generation.num_records
 
+        max_tokens, stop = self._resolve_completion_limits()
         sampling_params = SamplingParams(
             temperature=self.config.generation.temperature,
             repetition_penalty=self.config.generation.repetition_penalty,
             top_p=self.config.generation.top_p,
             top_k=FIXED_RUNTIME_GENERATE_ARGS["top_k"],
             min_p=FIXED_RUNTIME_GENERATE_ARGS["min_p"],
-            max_tokens=self.model_metadata.generation_max_tokens_for(
-                self._get_prompt_token_count(),
-                multiplier=self.config.generation.max_tokens_multiplier,
-            ),
+            max_tokens=max_tokens,
             skip_special_tokens=True,
             include_stop_str_in_output=False,
             ignore_eos=False,
+            stop=stop,
         )
 
         batches = GenerationBatches(

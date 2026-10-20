@@ -446,6 +446,14 @@ class ModelMetadata(BaseModel):
     fine-tuned LoRAs that fail to emit EOS on short structured outputs do
     not decode wasted tokens to the full context-window cap."""
 
+    max_tokens_per_record: int | None = Field(
+        default=None,
+        description="Maximum tokenized length of a single training record, including its newline.",
+    )
+    """Populated by the training backend from the assembler's
+    ``tokens_per_record`` running statistic. Consumed by
+    ``record_max_tokens`` to cap completions that hold one record."""
+
     max_records_per_group: int | None = Field(
         default=None,
         description="Maximum number of records in any single group observed during training.",
@@ -601,6 +609,23 @@ class ModelMetadata(BaseModel):
         else:
             sized = self.max_seq_length
         return max(0, min(sized, self.max_seq_length - prompt_len))
+
+    def record_max_tokens(self, multiplier: float | None = None) -> int | None:
+        """``max_tokens`` for a completion that holds a single record.
+
+        Args:
+            multiplier: Margin applied to ``max_tokens_per_record``. Defaults
+                to ``GENERATION_MAX_TOKENS_SAFETY_MULTIPLIER``.
+
+        Returns:
+            The scaled longest training record, or ``None`` for adapters
+            trained before the statistic was recorded.
+        """
+        if not self.max_tokens_per_record or self.max_tokens_per_record <= 0:
+            return None
+        if multiplier is None:
+            multiplier = GENERATION_MAX_TOKENS_SAFETY_MULTIPLIER
+        return max(1, int(self.max_tokens_per_record * multiplier))
 
     def save_metadata(self) -> None:
         """Save model metadata to JSON file.

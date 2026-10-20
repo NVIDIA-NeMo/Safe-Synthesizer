@@ -6,29 +6,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import cast
 
 from ..data_processing.record_utils import records_to_jsonl
 from ..errors import ParameterError
-from .timeseries_prompting import _coerce_prefix_value
+from .timeseries_prompting import _check_enum_membership, _coerce_prefix_value
 
 __all__ = ["build_condition_prefix"]
-
-
-def _check_enum_membership(schema: Mapping[str, object], column: str, value: object) -> None:
-    """Reject a condition value that the saved enum for ``column`` never contained.
-
-    Raises:
-        ParameterError: If ``column`` is an enum column and ``value`` is not one
-            of its training values.
-    """
-    properties = cast(Mapping[str, Mapping[str, object]], schema["properties"])
-    enum_values = properties[column].get("enum")
-    if isinstance(enum_values, list) and value not in enum_values:
-        raise ParameterError(
-            f"generation.condition value {value!r} for column {column!r} was not seen in training. "
-            f"Choose one of the training values for this column."
-        )
 
 
 def build_condition_prefix(

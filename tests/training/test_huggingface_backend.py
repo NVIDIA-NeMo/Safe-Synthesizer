@@ -991,3 +991,30 @@ class TestPropagateMaxTokensPerExample:
         backend._propagate_max_tokens_per_example()
 
         assert backend.model_metadata.max_tokens_per_example == 1001
+
+
+class TestPropagateMaxTokensPerRecord:
+    """Tests for HuggingFaceBackend._propagate_max_tokens_per_record."""
+
+    @staticmethod
+    def _attach_stats(backend: HuggingFaceBackend, stats: dict) -> None:
+        training_examples = MagicMock()
+        training_examples.stats = stats
+        backend.training_examples = training_examples
+
+    def test_copies_rounded_up_max_onto_metadata(self, backend):
+        stat = MagicMock(count=10, max=86.2)
+        self._attach_stats(backend, {"tokens_per_record": stat})
+
+        backend._propagate_max_tokens_per_record()
+
+        assert backend.model_metadata.max_tokens_per_record == 87
+
+    @pytest.mark.parametrize("stats", [{}, {"tokens_per_record": MagicMock(count=0, max=float("-inf"))}])
+    def test_noop_when_stat_missing_or_unpopulated(self, backend, stats):
+        backend.model_metadata.max_tokens_per_record = None
+        self._attach_stats(backend, stats)
+
+        backend._propagate_max_tokens_per_record()
+
+        assert backend.model_metadata.max_tokens_per_record is None

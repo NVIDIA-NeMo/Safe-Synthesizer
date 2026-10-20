@@ -52,6 +52,7 @@ def mock_model_metadata(fixture_session_cache_dir):
     metadata.max_tokens_per_example = None
     metadata.max_records_per_group = None
     metadata.generation_max_tokens_for.return_value = 2048
+    metadata.record_max_tokens.return_value = None
     return metadata
 
 
@@ -1138,7 +1139,21 @@ class TestConditionalGeneration:
 
         assert backend._condition_completion_prefix == '{"name":"Ada","'
         assert sampling["stop"] == ["\n"]
+        assert sampling["max_tokens"] == 2048
         assert batches["max_num_prompts_per_batch"] == condition_params.generation.num_records + NUM_PROMPT_BUFFER
+
+    @pytest.mark.parametrize(("cap", "expected"), [(True, 96), (False, 2048)])
+    def test_tabular_condition_caps_completions_at_the_longest_record(
+        self, condition_params, mock_model_metadata, mock_schema, mock_workdir, cap, expected
+    ):
+        mock_model_metadata.record_max_tokens.return_value = 96
+        condition_params.generation.cap_record_tokens = cap
+        backend = create_backend(condition_params, mock_model_metadata, mock_schema, mock_workdir)
+        backend.processor = TabularDataProcessor(schema=mock_schema, config=ValidationParameters())
+
+        sampling, _ = _capture_generation_setup(backend)
+
+        assert sampling["max_tokens"] == expected
 
     def test_grouped_condition_stops_at_group_eos(
         self, condition_params, mock_model_metadata, mock_schema, mock_workdir
