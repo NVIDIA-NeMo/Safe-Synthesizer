@@ -1339,6 +1339,25 @@ class TestGenerationRequests:
         assert backend._structured_override is None
         assert backend.schema["properties"]["age"] == {"type": "integer", "minimum": 0, "maximum": 99}
 
+    def test_a_request_that_stops_early_does_not_end_the_others(self, base_params, mock_model_metadata, mock_workdir):
+        requests = [
+            {"id": "stuck", "count": 2, "constraints": {"age": {"enum": [36]}}},
+            {"id": "fine", "count": 2, "constraints": {"age": {"enum": [20]}}},
+        ]
+        backend = self._backend(base_params, mock_model_metadata, mock_workdir, requests)
+        backend.llm.generate.side_effect = lambda prompts, **_: [
+            SimpleNamespace(outputs=[self._completion('{"name":"Bob","age":20}\n')]) for _ in prompts
+        ]
+        with patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", side_effect=_tabular_processor):
+            backend._run_requests(None)
+
+        assert backend.gen_results.df["request_id"].tolist() == ["fine", "fine"]
+        summary = json.loads((mock_workdir.generate.path / "request_results.json").read_text())["requests"]
+        assert [(item["id"], item["status"]) for item in summary] == [
+            ("stuck", "stop_no_records"),
+            ("fine", "complete"),
+        ]
+
     def test_rejection_sampling_keeps_going_through_empty_batches_until_max_attempts(
         self, base_params, mock_model_metadata, mock_workdir
     ):

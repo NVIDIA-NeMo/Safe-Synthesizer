@@ -34,7 +34,7 @@ from ..config.generate import (
 )
 from ..data_processing.dataset import relax_numeric_bounds
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
-from ..errors import InternalError, ParameterError
+from ..errors import GenerationError, InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
 from ..generation.batch import Batch
 from ..generation.conditional_prompting import build_condition_prefix
@@ -839,6 +839,7 @@ class VllmBackend(GeneratorBackend):
         num_records: int | None = None,
         max_attempts: int | None = None,
         rejection_sampling: bool = False,
+        raise_on_stop: bool = True,
     ) -> None:
         """Run the batch-generation loop until the target or a stop condition fires.
 
@@ -852,6 +853,9 @@ class VllmBackend(GeneratorBackend):
             max_attempts: Stop once this many records (valid or not) were attempted.
             rejection_sampling: Invalid records are the expected outcome, so batches
                 without valid records do not stop the loop; only ``max_attempts`` does.
+            raise_on_stop: Raise when a stopping condition ends generation early.
+                Otherwise the stop is logged and the results keep the stop status
+                and the valid records generated so far.
         """
         target = self.config.generation.num_records if num_records is None else num_records
         if rejection_sampling and max_attempts is None:
@@ -939,7 +943,11 @@ class VllmBackend(GeneratorBackend):
                     break
 
         batches.job_complete()
-        batches.log_status()
+        try:
+            batches.log_status()
+        except GenerationError:
+            if raise_on_stop:
+                raise
 
         max_num_records = (
             target
@@ -1001,6 +1009,7 @@ class VllmBackend(GeneratorBackend):
                     num_records=request.count,
                     max_attempts=request.max_attempts,
                     rejection_sampling=request.enforce == "reject" and bool(request.constraints),
+                    raise_on_stop=False,
                 )
                 results = self.gen_results
                 served.append(results)
