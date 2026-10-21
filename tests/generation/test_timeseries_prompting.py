@@ -59,6 +59,31 @@ def test_builds_ungrouped_prefix_without_pseudo_group():
     assert prefix == '{"elapsed_seconds":0,"'
 
 
+def test_enum_typed_prefix_values_use_the_training_enum_entry():
+    # Few distinct step values make the timestamp an enum without a "type"; the
+    # saved start timestamp is the string "0".
+    schema = {
+        "properties": {
+            "seq_id": {"type": "integer"},
+            "t": {"enum": [0, 1, 2]},
+            "state": {"enum": ["a", "b"]},
+            "amount": {"type": "number"},
+        }
+    }
+
+    prefix = build_partial_record_prefix(
+        columns=["seq_id", "t", "state", "amount"],
+        schema=schema,
+        group_column="seq_id",
+        group_id="7",
+        timestamp_column="t",
+        start_timestamp="0",
+        condition={"state": "a"},
+    )
+
+    assert prefix == '{"seq_id":7,"t":0,"state":"a","'
+
+
 def test_supports_empty_timestamp_column_name():
     schema = {"properties": {"": {"type": "string"}, "value": {"type": "integer"}}}
 

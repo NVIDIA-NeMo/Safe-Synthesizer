@@ -68,13 +68,23 @@ def _coerce_prefix_value(schema: Mapping[str, object], column: str, value: objec
 
     Returns:
         The value converted to the declared integer, number, or string type.
-        Values with other or unspecified schema types are returned unchanged.
+        For an enum column without a declared type, the enum entry whose text
+        matches ``value`` (so a saved ``"0"`` timestamp becomes the training
+        ``0``). Other values are returned unchanged.
 
     Raises:
         GenerationError: If schema lookup fails or a numeric conversion is not
             possible.
     """
     schema_types = _schema_types(schema, column)
+    if not schema_types:
+        properties = cast(Mapping[str, Mapping[str, object]], schema["properties"])
+        enum_values = properties[column].get("enum")
+        if isinstance(enum_values, list) and value not in enum_values:
+            matches = [entry for entry in enum_values if str(entry) == str(value)]
+            if len(matches) == 1:
+                return matches[0]
+        return value
     try:
         if "integer" in schema_types:
             return int(value)  # ty: ignore[invalid-argument-type]
