@@ -108,6 +108,17 @@ class DataParameters(Parameters):
         ),
     ] = None
 
+    shuffle_column_order: Annotated[
+        bool,
+        Field(
+            description=(
+                "Tabular only. Write every training record with its columns in a random order (a fresh order "
+                "per training pass), so the model can continue from any set of columns. Generation then puts "
+                "each request's conditioned columns first, which lets a prefix or grammar condition on any column."
+            ),
+        ),
+    ] = False
+
     @field_validator("random_state", mode="after", check_fields=False)
     def set_random_state_if_none(cls, v: int | int | None) -> int | None:
         """Generate a random state if none was provided."""

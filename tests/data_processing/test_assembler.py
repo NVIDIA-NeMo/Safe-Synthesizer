@@ -18,10 +18,13 @@ from nemo_safe_synthesizer.data_processing.assembler import (
     TabularDataExampleAssembler,
     TrainingExampleAssembler,
     _should_flush_example,
+    record_fragments,
+    shuffled_records_jsonl,
 )
 from nemo_safe_synthesizer.data_processing.record_utils import (
     check_if_records_are_ordered,
     extract_records_from_jsonl_string,
+    records_to_jsonl,
 )
 from nemo_safe_synthesizer.defaults import PROMPT_TEMPLATE, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
@@ -175,6 +178,75 @@ def test_tabular_data_assembler_shorter_context_with_test_split(
     assert examples.test is not None
     assert examples.test.num_rows == 3  # depends on tokenizer/model: we fill context with records for the test set
     assert examples.train.num_rows == 11
+
+
+def test_record_fragments_rebuild_the_default_serialization():
+    records = {"a": ["x/y", 'q"uote', None], "b": [1.5, float("nan"), 3.0], "c": [1, 2, 3]}
+    fragments = record_fragments(records, ["a", "b", "c"])
+    rebuilt = ["{" + ",".join(fragments[c][i] for c in ("a", "b", "c")) + "}" for i in range(3)]
+    assert rebuilt == extract_records_from_jsonl_string(records_to_jsonl(records))
+
+
+def test_shuffled_records_keep_values_and_reshuffle_per_pass():
+    columns = [f"c{i}" for i in range(8)]
+    records = {c: [f"{c}-{row}" for row in range(50)] for c in columns}
+    first = shuffled_records_jsonl(records, columns, seed=7, pass_index=0)
+    again = shuffled_records_jsonl(records, columns, seed=7, pass_index=0)
+    second = shuffled_records_jsonl(records, columns, seed=7, pass_index=1)
+    default = extract_records_from_jsonl_string(records_to_jsonl(records))
+
+    assert first == again
+    assert all(line.endswith("}\n") for line in first)
+    assert [json.loads(line) for line in first] == [json.loads(line) for line in default]
+    assert len({tuple(json.loads(line)) for line in first}) > 40
+    assert sum(a != b for a, b in zip(first, second, strict=True)) > 40
+
+
+def test_tabular_assembler_shuffles_column_order_per_pass(
+    fixture_iris_dataset: Dataset,
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_llm_metadata: ModelMetadata,
+    fixture_session_cache_dir,
+):
+    assembler = TabularDataExampleAssembler(
+        dataset=fixture_iris_dataset,
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_llm_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=7,
+    )
+    columns = fixture_iris_dataset.column_names
+    first = assembler.tokenized_records["text"]
+    second = assembler._dataset_for_pass(assembler.tokenized_records, 1)["text"]
+
+    assert [list(json.loads(t)) for t in first] != [columns] * len(first)
+    assert [json.loads(t) for t in first] == [json.loads(t) for t in second]
+    assert sum(a != b for a, b in zip(first, second, strict=True)) > len(first) // 2
+    examples = assembler.assemble_training_examples(data_fraction=2.0)
+    assert examples.train.num_rows >= 1
+
+
+def test_from_data_passes_the_shuffle_option_to_the_tabular_assembler(
+    fixture_iris_dataset: Dataset,
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_llm_metadata: ModelMetadata,
+    fixture_session_cache_dir,
+    fixture_assembler_config: SafeSynthesizerParameters,
+):
+    config = fixture_assembler_config.model_copy(deep=True)
+    config.data.shuffle_column_order = True
+    config.data.random_state = 11
+    assembler = TrainingExampleAssembler.from_data(
+        dataset=fixture_iris_dataset,
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_llm_metadata,
+        config=config,
+        cache_file_path=fixture_session_cache_dir,
+    )
+    assert isinstance(assembler, TabularDataExampleAssembler)
+    assert assembler.shuffle_column_order and assembler._column_order_seed == 11
 
 
 def test_tabular_data_assembler_dp(

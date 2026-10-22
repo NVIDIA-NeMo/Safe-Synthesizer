@@ -44,7 +44,13 @@ from ..generation.regex_manager import (
     build_json_structural_tag,
     build_record_continuation_regex,
 )
-from ..generation.requests import PreparedRequest, RequestRejected, prepare_request
+from ..generation.requests import (
+    PreparedRequest,
+    RequestRejected,
+    conditioned_first,
+    prepare_request,
+    reorder_schema,
+)
 from ..generation.results import (
     ADAPTIVE_MAX_PROMPTS_CEILING,
     NUM_PROMPT_BUFFER,
@@ -278,8 +284,13 @@ class VllmBackend(GeneratorBackend):
         self.llm: vLLM | None = None
         self._prompt_token_count: int | None = None
         condition = self.config.generation.condition
+        # An adapter trained on shuffled column orders can continue from any columns,
+        # so the conditioned columns are moved first (output keeps ``self.columns``).
+        self._any_order = self.config.data.shuffle_column_order
+        if condition is not None and self._any_order:
+            self.schema = reorder_schema(self.schema, conditioned_first(self.columns, list(condition)))
         self._condition_prefix: str | None = (
-            build_condition_prefix(columns=self.columns, schema=self.schema, condition=condition)
+            build_condition_prefix(columns=list(self.schema["properties"]), schema=self.schema, condition=condition)
             if condition is not None
             else None
         )
@@ -996,7 +1007,7 @@ class VllmBackend(GeneratorBackend):
             for request in requests:
                 summary: dict[str, Any] = {"id": request.id, "count": request.count, "enforce": request.enforce}
                 try:
-                    prepared = prepare_request(request, base[0], self.columns)
+                    prepared = prepare_request(request, base[0], self.columns, any_order=self._any_order)
                     if prepared.prefix and prepared.uses_grammar and not isinstance(base[1], TabularDataProcessor):
                         raise RequestRejected("grammar constraints after a grouped-mode prefix are not supported")
                 except RequestRejected as exc:

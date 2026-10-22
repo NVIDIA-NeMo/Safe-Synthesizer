@@ -1339,6 +1339,26 @@ class TestGenerationRequests:
         assert backend._structured_override is None
         assert backend.schema["properties"]["age"] == {"type": "integer", "minimum": 0, "maximum": 99}
 
+    def test_shuffled_adapter_prefixes_a_non_leading_column(self, base_params, mock_model_metadata, mock_workdir):
+        base_params.data.shuffle_column_order = True
+        requests = [{"id": "by_age", "count": 2, "prefix": {"age": 36}}]
+        backend = self._backend(base_params, mock_model_metadata, mock_workdir, requests)
+        prompts_seen = []
+
+        def generate(prompts, **_kwargs):
+            prompts_seen.extend(prompts)
+            return [SimpleNamespace(outputs=[self._completion('name":"Ada"}')]) for _ in prompts]
+
+        backend.llm.generate.side_effect = generate
+        with patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", side_effect=_tabular_processor):
+            backend._run_requests(None)
+
+        assert backend.gen_results.df.to_dict(orient="records") == [
+            {"name": "Ada", "age": 36, "request_id": "by_age"},
+            {"name": "Ada", "age": 36, "request_id": "by_age"},
+        ]
+        assert all(isinstance(prompt, dict) for prompt in prompts_seen)
+
     def test_a_request_that_stops_early_does_not_end_the_others(self, base_params, mock_model_metadata, mock_workdir):
         requests = [
             {"id": "stuck", "count": 2, "constraints": {"age": {"enum": [36]}}},

@@ -11,7 +11,13 @@ from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.generate import GenerateParameters, GenerationRequest, RequestConstraint
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.regex_manager import build_record_continuation_regex
-from nemo_safe_synthesizer.generation.requests import RequestRejected, constrain_schema, prepare_request
+from nemo_safe_synthesizer.generation.requests import (
+    RequestRejected,
+    conditioned_first,
+    constrain_schema,
+    prepare_request,
+    reorder_schema,
+)
 
 SCHEMA = {
     "type": "object",
@@ -139,6 +145,43 @@ class TestPrepareRequest:
     def test_prefix_must_cover_leading_columns(self):
         with pytest.raises(RequestRejected):
             prepare_request(_request(prefix={"age": 30}), SCHEMA, COLUMNS)
+
+
+class TestAnyOrder:
+    """Adapters trained with ``data.shuffle_column_order`` put each request's columns first."""
+
+    def test_conditioned_first_and_reorder_schema(self):
+        assert conditioned_first(COLUMNS, ["sex", "age", "race"]) == ["sex", "age", "workclass", "hours", "children"]
+        reordered = reorder_schema(SCHEMA, ["sex", "age", "workclass", "hours", "children"])
+        assert list(reordered["properties"]) == ["sex", "age", "workclass", "hours", "children"]
+        assert reordered["required"] == ["sex", "age", "workclass", "hours", "children"]
+        assert list(SCHEMA["properties"])[0] == "workclass"
+
+    def test_prefix_on_any_column(self):
+        request = _request(prefix={"age": 30}, constraints={"sex": {"enum": ["Female"]}})
+        with pytest.raises(RequestRejected):
+            prepare_request(request, SCHEMA, COLUMNS)
+        prepared = prepare_request(request, SCHEMA, COLUMNS, any_order=True)
+
+        assert prepared.prefix == '{"age":30,"'
+        assert list(prepared.schema["properties"])[:2] == ["age", "sex"]
+        regex = build_record_continuation_regex(prepared.schema, num_prefix_columns=1)
+        assert re.fullmatch(regex, 'sex":"Female","workclass":"Private","hours":40.0,"children":1}')
+        assert not re.fullmatch(regex, 'workclass":"Private","sex":"Female","hours":40.0,"children":1}')
+
+    def test_grammar_puts_constrained_columns_first(self):
+        prepared = prepare_request(_request(constraints={"children": {"enum": [2]}}), SCHEMA, COLUMNS, any_order=True)
+        assert list(prepared.schema["properties"])[0] == "children"
+        assert prepared.schema["properties"]["children"] == {"enum": [2]}
+
+    def test_shuffle_is_tabular_only(self):
+        with pytest.raises(ValueError, match="tabular data only"):
+            SafeSynthesizerParameters.model_validate(
+                {"data": {"shuffle_column_order": True, "group_training_examples_by": "g"}}
+            )
+        assert SafeSynthesizerParameters.model_validate(
+            {"data": {"shuffle_column_order": True}}
+        ).data.shuffle_column_order
 
 
 class TestRecordContinuationRegex:

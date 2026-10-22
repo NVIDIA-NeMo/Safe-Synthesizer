@@ -6,9 +6,10 @@ from __future__ import annotations
 import math
 import os
 import uuid
+import zlib
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -50,6 +51,36 @@ logger = get_logger(__name__)
 
 
 GeneratorType = Generator[dict[str, list], None, None]
+
+
+def record_fragments(records: Mapping[str, Sequence[object]], columns: Sequence[str]) -> dict[str, list[str]]:
+    """The ``"name":value`` JSON fragment of every record for each column, formatted as ``records_to_jsonl`` does."""
+    return {
+        column: [
+            line[1:-1] for line in extract_records_from_jsonl_string(records_to_jsonl({column: list(records[column])}))
+        ]
+        for column in columns
+    }
+
+
+def shuffled_records_jsonl(
+    records: Mapping[str, Sequence[object]], columns: Sequence[str], seed: int, pass_index: int
+) -> list[str]:
+    """Serialize records as newline-terminated JSON with a seeded random column order per record.
+
+    Values are formatted exactly as ``records_to_jsonl`` formats them: each column
+    is serialized on its own, and the ``"name":value`` fragments are joined in the
+    record's order. The order depends on the seed, the pass index, and the
+    record's content, so it is reproducible and differs between passes.
+    """
+    fragments = record_fragments(records, columns)
+    num_records = len(fragments[columns[0]]) if columns else 0
+    out = []
+    for i in range(num_records):
+        content = zlib.crc32("\x1f".join(fragments[column][i] for column in columns).encode("utf-8"))
+        order = np.random.default_rng([seed, pass_index, content]).permutation(len(columns))
+        out.append("{" + ",".join(fragments[columns[j]][i] for j in order) + "}\n")
+    return out
 
 
 def _get_max_tokens_action(rope_scaling_factor: float | None) -> str:
@@ -298,6 +329,7 @@ class TrainingExampleAssembler(ABC):
         self.keep_columns = keep_columns or []
         self.seed = seed
         self._window_rng = None
+        self._record_token_stats = True
 
         self.schema_prompt = utils.create_schema_prompt(
             dataset.column_names,
@@ -428,6 +460,8 @@ class TrainingExampleAssembler(ABC):
                 seed=seed,
                 cache_file_path=cache_file_path,
                 keep_columns=keep_columns,
+                shuffle_column_order=config.data.shuffle_column_order,
+                column_order_seed=config.data.random_state,
                 **kwargs,
             )
 
@@ -482,11 +516,7 @@ class TrainingExampleAssembler(ABC):
                 f"{max_tokens_action}"
             )
             raise GenerationError(msg)
-        # Exclude pseudo-group column from JSONL so the model never sees it
-        record_jsonl = self._convert_records_to_jsonl(
-            dict(records),
-            exclude_columns=DEFAULT_EXCLUDE_COLUMNS,
-        )
+        record_jsonl = self._records_to_text(dict(records))
         tokenized = self.tokenizer(record_jsonl["text"], add_special_tokens=False)
 
         max_new_tokens = compute_max_new_tokens(self.schema_prompt_ids, self.metadata.max_seq_length)
@@ -498,9 +528,15 @@ class TrainingExampleAssembler(ABC):
                     f"available context length. {max_tokens_action}"
                 )
                 raise GenerationError(msg)
-            self.stats["tokens_per_record"].update(len(ids))
+            if self._record_token_stats:
+                self.stats["tokens_per_record"].update(len(ids))
         tokenized.update({"text": record_jsonl["text"]})
         return tokenized
+
+    def _records_to_text(self, records: dict[str, list]) -> dict[str, list[str]]:
+        """Serialize a batch of columnar records to newline-terminated JSONL strings."""
+        # Exclude pseudo-group column from JSONL so the model never sees it
+        return self._convert_records_to_jsonl(records, exclude_columns=DEFAULT_EXCLUDE_COLUMNS)
 
     def _tokenize_dataset(self, dataset: Dataset, keep_columns: list[str] | None = None) -> Dataset:
         """Tokenize the records in the dataset.
@@ -562,10 +598,48 @@ class TabularDataExampleAssembler(TrainingExampleAssembler):
     Records are shuffled and packed into examples that fill the model's
     context window. Each example contains a single sequence of concatenated
     records enclosed by BOS/EOS tokens.
+
+    With ``shuffle_column_order``, every record is written with its columns in
+    a random order, drawn again for each training pass.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, shuffle_column_order: bool = False, column_order_seed: int | None = None, **kwargs):
+        self.shuffle_column_order = shuffle_column_order
+        self._column_order_seed = column_order_seed or 0
+        self._column_order_pass = 0
+        self._data_columns: list[str] = []
         super().__init__(*args, **kwargs)
+
+    def _tokenize_dataset(self, dataset: Dataset, keep_columns: list[str] | None = None) -> Dataset:
+        if not self.shuffle_column_order:
+            return super()._tokenize_dataset(dataset, keep_columns)
+        # Later passes re-serialize the records in a new order, so the source columns stay.
+        self._data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
+        return super()._tokenize_dataset(dataset, [*(keep_columns or []), *self._data_columns])
+
+    def _records_to_text(self, records: dict[str, list]) -> dict[str, list[str]]:
+        if not self.shuffle_column_order:
+            return super()._records_to_text(records)
+        return {
+            "text": shuffled_records_jsonl(
+                records, self._data_columns, seed=self._column_order_seed, pass_index=self._column_order_pass
+            )
+        }
+
+    def _dataset_for_pass(self, dataset: Dataset, pass_index: int) -> Dataset:
+        """The tokenized records for one training pass; shuffled column orders are drawn again per pass."""
+        if not self.shuffle_column_order or pass_index == 0:
+            return dataset
+        self._column_order_pass, self._record_token_stats = pass_index, False
+        try:
+            return dataset.map(
+                self._tokenize_records,
+                batched=True,
+                desc=f"Tokenizing records for pass {pass_index + 1}",
+                cache_file_name=str(self.cache_file_path.with_suffix(f".pass{pass_index}.tokens.arrow")),
+            )
+        finally:
+            self._column_order_pass, self._record_token_stats = 0, True
 
     @property
     def num_records_train(self) -> int:
@@ -679,12 +753,13 @@ class TabularDataExampleAssembler(TrainingExampleAssembler):
             # we do not need to duplicate the dataset for test set
             ds_list.append(dataset.shuffle(generator=rng))
         else:
-            for _ in range(int(integer)):
-                ds_list.append(dataset.shuffle(generator=rng))
+            for pass_index in range(int(integer)):
+                ds_list.append(self._dataset_for_pass(dataset, pass_index).shuffle(generator=rng))
 
             # If there is a decimal part, add shuffled subset of the dataset.
             if decimal > 0:
-                ds_list.append(dataset.shuffle(generator=rng).select(range(math.ceil(decimal * len(dataset)))))
+                partial = self._dataset_for_pass(dataset, int(integer)).shuffle(generator=rng)
+                ds_list.append(partial.select(range(math.ceil(decimal * len(dataset)))))
 
         # Flattening indices rewrites to disk and speeds up subsequent data access.
         processed_dataset = concatenate_datasets(ds_list).flatten_indices()

@@ -15,7 +15,14 @@ from ..config.generate import GenerationRequest, RequestConstraint
 from ..errors import GenerationError, ParameterError
 from .conditional_prompting import build_condition_prefix
 
-__all__ = ["PreparedRequest", "RequestRejected", "constrain_schema", "prepare_request"]
+__all__ = [
+    "PreparedRequest",
+    "RequestRejected",
+    "conditioned_first",
+    "constrain_schema",
+    "prepare_request",
+    "reorder_schema",
+]
 
 
 class RequestRejected(ValueError):
@@ -130,12 +137,42 @@ def constrain_schema(
     return constrained, notes
 
 
-def prepare_request(request: GenerationRequest, schema: Mapping[str, Any], columns: list[str]) -> PreparedRequest:
+def conditioned_first(columns: list[str], first: list[str]) -> list[str]:
+    """``columns`` reordered so the known columns of ``first`` lead, in that order."""
+    lead = [column for column in dict.fromkeys(first) if column in columns]
+    return [*lead, *(column for column in columns if column not in lead)]
+
+
+def reorder_schema(schema: Mapping[str, Any], columns: list[str]) -> dict[str, Any]:
+    """A copy of ``schema`` whose properties (and required list) follow ``columns``."""
+    reordered = copy.deepcopy(dict(schema))
+    properties = reordered["properties"]
+    reordered["properties"] = {column: properties[column] for column in columns if column in properties}
+    if "required" in reordered:
+        required = set(reordered["required"])
+        reordered["required"] = [column for column in reordered["properties"] if column in required]
+    return reordered
+
+
+def prepare_request(
+    request: GenerationRequest, schema: Mapping[str, Any], columns: list[str], *, any_order: bool = False
+) -> PreparedRequest:
     """Validate a request against the trained schema and build its prefix and constrained schema.
+
+    Args:
+        request: The request.
+        schema: The trained schema.
+        columns: Training column order.
+        any_order: The adapter was trained on shuffled column orders, so the
+            request's columns are moved first: prefix columns, then constrained
+            columns. The prefix, grammar, and validation all follow that order.
 
     Raises:
         RequestRejected: With the reason, if the artifact cannot serve the request.
     """
+    if any_order:
+        columns = conditioned_first(columns, [*request.prefix, *request.constraints])
+        schema = reorder_schema(schema, columns)
     constrained, notes = constrain_schema(schema, request.constraints, request.enforce)
     prefix = None
     if request.prefix:
