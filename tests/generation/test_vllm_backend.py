@@ -1359,6 +1359,28 @@ class TestGenerationRequests:
         ]
         assert all(isinstance(prompt, dict) for prompt in prompts_seen)
 
+    @pytest.mark.parametrize("allow", [False, True])
+    def test_unseen_prefix_value_is_served_only_when_allowed(
+        self, base_params, mock_model_metadata, mock_workdir, allow
+    ):
+        base_params.data.shuffle_column_order = True
+        base_params.generation.allow_unseen_values = allow
+        requests = [{"id": "old", "count": 2, "prefix": {"age": 120}}]
+        backend = self._backend(base_params, mock_model_metadata, mock_workdir, requests)
+        backend.llm.generate.side_effect = lambda prompts, **_: [
+            SimpleNamespace(outputs=[self._completion('name":"Ada"}')]) for _ in prompts
+        ]
+        with patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", side_effect=_tabular_processor):
+            backend._run_requests(None)
+
+        summary = json.loads((mock_workdir.generate.path / "request_results.json").read_text())["requests"][0]
+        if not allow:
+            assert summary["status"] == "rejected" and "outside the training range" in summary["reason"]
+            return
+        assert summary["status"] == "complete"
+        assert summary["unseen_value_columns"] == ["age"]
+        assert backend.gen_results.df["age"].tolist() == [120, 120]
+
     def test_a_request_that_stops_early_does_not_end_the_others(self, base_params, mock_model_metadata, mock_workdir):
         requests = [
             {"id": "stuck", "count": 2, "constraints": {"age": {"enum": [36]}}},

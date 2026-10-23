@@ -14,6 +14,7 @@ from typing import Any
 from ..config.generate import GenerationRequest, RequestConstraint
 from ..errors import GenerationError, ParameterError
 from .conditional_prompting import build_condition_prefix
+from .timeseries_prompting import _coerce_prefix_value
 
 __all__ = [
     "PreparedRequest",
@@ -37,6 +38,8 @@ class PreparedRequest:
     schema: dict[str, Any]
     prefix: str | None
     notes: list[str] = field(default_factory=list)
+    unseen_columns: list[str] = field(default_factory=list)
+    """Prefix columns whose value was never seen in training (served with ``allow_unseen_values``)."""
 
     @property
     def uses_grammar(self) -> bool:
@@ -155,7 +158,12 @@ def reorder_schema(schema: Mapping[str, Any], columns: list[str]) -> dict[str, A
 
 
 def prepare_request(
-    request: GenerationRequest, schema: Mapping[str, Any], columns: list[str], *, any_order: bool = False
+    request: GenerationRequest,
+    schema: Mapping[str, Any],
+    columns: list[str],
+    *,
+    any_order: bool = False,
+    allow_unseen: bool = False,
 ) -> PreparedRequest:
     """Validate a request against the trained schema and build its prefix and constrained schema.
 
@@ -166,21 +174,38 @@ def prepare_request(
         any_order: The adapter was trained on shuffled column orders, so the
             request's columns are moved first: prefix columns, then constrained
             columns. The prefix, grammar, and validation all follow that order.
+        allow_unseen: Default for ``request.allow_unseen_values``. Prefix values
+            never seen in training are then served with a note instead of
+            rejected, and validation accepts exactly the requested value.
 
     Raises:
         RequestRejected: With the reason, if the artifact cannot serve the request.
     """
+    if request.allow_unseen_values is not None:
+        allow_unseen = request.allow_unseen_values
     if any_order:
         columns = conditioned_first(columns, [*request.prefix, *request.constraints])
         schema = reorder_schema(schema, columns)
     constrained, notes = constrain_schema(schema, request.constraints, request.enforce)
     prefix = None
+    unseen_columns: list[str] = []
     if request.prefix:
         try:
-            prefix = build_condition_prefix(columns=columns, schema=schema, condition=request.prefix)
+            prefix = build_condition_prefix(
+                columns=columns, schema=schema, condition=request.prefix, allow_unseen=allow_unseen
+            )
         except (ParameterError, GenerationError) as exc:
             raise RequestRejected(str(exc)) from exc
         # Validation also checks the prefixed columns against their fixed values.
         for column, value in request.prefix.items():
-            constrained["properties"][column] = _constrain_enum(column, constrained["properties"][column], [value])
-    return PreparedRequest(request=request, schema=constrained, prefix=prefix, notes=notes)
+            try:
+                constrained["properties"][column] = _constrain_enum(column, constrained["properties"][column], [value])
+            except RequestRejected as exc:
+                if not allow_unseen:
+                    raise
+                constrained["properties"][column] = {"enum": [_coerce_prefix_value(schema, column, value)]}
+                unseen_columns.append(column)
+                notes.append(f"{exc}; served with allow_unseen_values, so the outputs are unvalidated extrapolation")
+    return PreparedRequest(
+        request=request, schema=constrained, prefix=prefix, notes=notes, unseen_columns=unseen_columns
+    )

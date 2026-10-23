@@ -1007,13 +1007,25 @@ class VllmBackend(GeneratorBackend):
             for request in requests:
                 summary: dict[str, Any] = {"id": request.id, "count": request.count, "enforce": request.enforce}
                 try:
-                    prepared = prepare_request(request, base[0], self.columns, any_order=self._any_order)
+                    prepared = prepare_request(
+                        request,
+                        base[0],
+                        self.columns,
+                        any_order=self._any_order,
+                        allow_unseen=self.config.generation.allow_unseen_values,
+                    )
                     if prepared.prefix and prepared.uses_grammar and not isinstance(base[1], TabularDataProcessor):
                         raise RequestRejected("grammar constraints after a grouped-mode prefix are not supported")
                 except RequestRejected as exc:
                     logger.warning("Generation request rejected.", extra={"request_id": request.id, "reason": str(exc)})
                     summaries.append(summary | {"status": "rejected", "reason": str(exc)})
                     continue
+                if prepared.unseen_columns:
+                    logger.warning(
+                        "Generation request uses values never seen in training; the outputs are unvalidated "
+                        "extrapolation, used at your own risk.",
+                        extra={"request_id": request.id, "columns": prepared.unseen_columns},
+                    )
                 self._activate_request(prepared, tokenizer)
                 self._run_generation(
                     data_actions_fn,
@@ -1040,6 +1052,7 @@ class VllmBackend(GeneratorBackend):
                         "uses_grammar": prepared.uses_grammar,
                         "prefix": prepared.prefix is not None,
                         "notes": prepared.notes,
+                        "unseen_value_columns": prepared.unseen_columns,
                     }
                 )
         finally:

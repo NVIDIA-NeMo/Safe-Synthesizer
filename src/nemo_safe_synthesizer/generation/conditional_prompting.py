@@ -19,6 +19,7 @@ def build_condition_prefix(
     columns: Sequence[str],
     schema: Mapping[str, object],
     condition: Mapping[str, object],
+    allow_unseen: bool = False,
 ) -> str:
     """Build an incomplete first record that fixes the leading condition columns.
 
@@ -27,6 +28,7 @@ def build_condition_prefix(
         schema: Saved JSON schema used to validate and coerce condition values.
         condition: Column-to-value mapping; its keys must be the leading
             ``columns``, in order.
+        allow_unseen: Accept categories that the training enum never contained.
 
     Returns:
         An incomplete JSON record ending with the opening quote of the next
@@ -59,7 +61,8 @@ def build_condition_prefix(
     ordered_values: dict[str, object] = {}
     for column in condition_columns:
         value = _coerce_prefix_value(schema, column, condition[column])
-        _check_enum_membership(schema, column, value)
+        if not allow_unseen:
+            _check_enum_membership(schema, column, value)
         ordered_values[column] = value
 
     serialized = records_to_jsonl([ordered_values]).rstrip("\n")

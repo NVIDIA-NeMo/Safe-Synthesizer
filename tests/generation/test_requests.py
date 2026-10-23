@@ -5,6 +5,7 @@
 
 import re
 
+import jsonschema
 import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
@@ -145,6 +146,47 @@ class TestPrepareRequest:
     def test_prefix_must_cover_leading_columns(self):
         with pytest.raises(RequestRejected):
             prepare_request(_request(prefix={"age": 30}), SCHEMA, COLUMNS)
+
+
+class TestAllowUnseenValues:
+    """``allow_unseen_values`` serves prefix values outside the training data, with a note."""
+
+    @pytest.mark.parametrize(("column", "value"), [("workclass", "Never-worked"), ("age", 95)])
+    def test_unseen_prefix_values_are_refused_by_default(self, column, value):
+        with pytest.raises(RequestRejected):
+            prepare_request(_request(prefix={column: value}), SCHEMA, COLUMNS, any_order=True)
+
+    @pytest.mark.parametrize(
+        ("column", "value", "prefix"),
+        [("workclass", "Never-worked", '{"workclass":"Never-worked","'), ("age", 95, '{"age":95,"')],
+    )
+    def test_opted_in_prefix_is_served_and_validates_the_requested_value(self, column, value, prefix):
+        prepared = prepare_request(_request(prefix={column: value}), SCHEMA, COLUMNS, any_order=True, allow_unseen=True)
+
+        assert prepared.prefix == prefix
+        assert prepared.unseen_columns == [column]
+        assert prepared.schema["properties"][column] == {"enum": [value]}
+        assert "unvalidated extrapolation" in prepared.notes[0]
+        record = {"workclass": "Private", "age": 30, "hours": 40.0, "children": 1, "sex": "Male"} | {column: value}
+        jsonschema.validate(record, prepared.schema)
+
+    def test_seen_values_are_not_flagged(self):
+        prepared = prepare_request(_request(prefix={"age": 30}), SCHEMA, COLUMNS, any_order=True, allow_unseen=True)
+        assert prepared.unseen_columns == [] and prepared.notes == []
+
+    def test_constraints_still_refuse_unseen_values(self):
+        with pytest.raises(RequestRejected, match="not seen in training"):
+            prepare_request(
+                _request(constraints={"workclass": {"enum": ["Never-worked"]}}), SCHEMA, COLUMNS, allow_unseen=True
+            )
+
+    def test_request_setting_overrides_the_generation_setting(self):
+        request = _request(prefix={"age": 95}, allow_unseen_values=False)
+        with pytest.raises(RequestRejected):
+            prepare_request(request, SCHEMA, COLUMNS, any_order=True, allow_unseen=True)
+        opted_in = _request(prefix={"age": 95}, allow_unseen_values=True)
+        assert prepare_request(opted_in, SCHEMA, COLUMNS, any_order=True).unseen_columns == ["age"]
+        assert GenerateParameters().allow_unseen_values is False
 
 
 class TestAnyOrder:

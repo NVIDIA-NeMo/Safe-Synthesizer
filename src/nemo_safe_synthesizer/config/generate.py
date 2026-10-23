@@ -261,6 +261,15 @@ class GenerationRequest(Parameters, BaseModel):
             description="Stop after this many attempted records, valid or not. Required for rejection sampling.",
         ),
     ] = None
+    allow_unseen_values: Annotated[
+        bool | None,
+        Field(
+            title="allow_unseen_values",
+            description=(
+                "Override ``generation.allow_unseen_values`` for this request. None uses the generation setting."
+            ),
+        ),
+    ] = None
 
     @model_validator(mode="after")
     def _validate_columns(self) -> Self:
@@ -447,6 +456,19 @@ class GenerateParameters(Parameters, BaseModel):
             "constraints, and count. Output records carry a request_id column. Tabular and grouped modes only."
         ),
     )
+
+    allow_unseen_values: Annotated[
+        bool,
+        Field(
+            title="allow_unseen_values",
+            description=(
+                "Let a request's prefix use values never seen in training: an unseen category, or a number "
+                "outside the training range. The request is served with a warning, because the outputs are "
+                "unvalidated extrapolation, at the user's own risk. Constraints (grammar or rejection) still "
+                "refuse such values, because the grammar only lists training values."
+            ),
+        ),
+    ] = False
 
     seed: Annotated[
         int | None,
