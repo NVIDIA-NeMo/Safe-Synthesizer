@@ -234,13 +234,6 @@ class SafeSynthesizerParameters(Parameters):
             )
         if self.generation.requests is not None and self.time_series.is_timeseries:
             raise ParameterError("generation.requests is not supported in time-series mode. Use generation.trajectory.")
-        if self.data.shuffle_column_order and (
-            self.time_series.is_timeseries or self.data.group_training_examples_by is not None
-        ):
-            raise ParameterError(
-                "data.shuffle_column_order supports tabular data only; grouped and time-series records "
-                "rely on their group and step columns coming first."
-            )
         return self
 
     @model_validator(mode="after")

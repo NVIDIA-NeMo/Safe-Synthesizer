@@ -27,6 +27,7 @@ from ..data_processing.record_utils import ParsedRecord, _parse_timestamp_to_sec
 from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, LOG_DASHES, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
 from ..generation.batch import Batch
+from ..generation.requests import conditioned_first
 from ..generation.results import GenerateJobResults, GenerationBatches, GenerationStatus
 from ..generation.timeseries_prompting import (
     _coerce_prefix_value,
@@ -403,9 +404,16 @@ class TimeseriesBackend(VllmBackend):
         timestamp_value: str | int,
         condition: dict[str, object] | None,
     ) -> str:
-        """Build the incomplete record that starts generation of one group record."""
+        """Build the incomplete record that starts generation of one group record.
+
+        On an adapter trained with shuffled column orders, the condition columns
+        follow the group and timestamp columns, whatever their training position.
+        """
+        columns = self.columns
+        if self._any_order and condition:
+            columns = conditioned_first(columns, [self._group_column, self._time_column, *condition])
         return build_partial_record_prefix(
-            columns=self.columns,
+            columns=columns,
             schema=self.schema,
             group_column=self._group_column,
             group_id=group_id,

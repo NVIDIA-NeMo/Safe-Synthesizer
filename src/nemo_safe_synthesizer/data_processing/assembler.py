@@ -35,6 +35,7 @@ from ..data_processing.stats import (
 from ..defaults import (
     DEFAULT_CACHE_PREFIX,
     DEFAULT_EXCLUDE_COLUMNS,
+    PSEUDO_GROUP_COLUMN,
     TRAIN_SET_SIZE_BUFFER,
 )
 from ..errors import (
@@ -64,7 +65,11 @@ def record_fragments(records: Mapping[str, Sequence[object]], columns: Sequence[
 
 
 def shuffled_records_jsonl(
-    records: Mapping[str, Sequence[object]], columns: Sequence[str], seed: int, pass_index: int
+    records: Mapping[str, Sequence[object]],
+    columns: Sequence[str],
+    seed: int,
+    pass_index: int,
+    fixed_leading: Sequence[str] = (),
 ) -> list[str]:
     """Serialize records as newline-terminated JSON with a seeded random column order per record.
 
@@ -72,14 +77,18 @@ def shuffled_records_jsonl(
     is serialized on its own, and the ``"name":value`` fragments are joined in the
     record's order. The order depends on the seed, the pass index, and the
     record's content, so it is reproducible and differs between passes.
+    Columns in ``fixed_leading`` always come first, in that order.
     """
     fragments = record_fragments(records, columns)
+    leading = [column for column in fixed_leading if column in fragments]
+    shuffled = [column for column in columns if column not in leading]
     num_records = len(fragments[columns[0]]) if columns else 0
     out = []
     for i in range(num_records):
         content = zlib.crc32("\x1f".join(fragments[column][i] for column in columns).encode("utf-8"))
-        order = np.random.default_rng([seed, pass_index, content]).permutation(len(columns))
-        out.append("{" + ",".join(fragments[columns[j]][i] for j in order) + "}\n")
+        order = np.random.default_rng([seed, pass_index, content]).permutation(len(shuffled))
+        record_columns = [*leading, *(shuffled[j] for j in order)]
+        out.append("{" + ",".join(fragments[column][i] for column in record_columns) + "}\n")
     return out
 
 
@@ -294,7 +303,14 @@ class TrainingExampleAssembler(ABC):
             or 0, there will be no test set and hence no evaluation during training.
         cache_file_path: Path to store the cached dataset for efficient data access.
         seed: Seed for the random number generator and train-test split.
+        shuffle_column_order: Write every record with its columns in a seeded
+            random order, drawn again for each training pass. Columns in
+            ``_fixed_leading_columns`` keep their place at the front.
+        column_order_seed: Seed for the column orders.
     """
+
+    _fixed_leading_columns: tuple[str, ...] = ()
+    """Columns that stay first, in order, when ``shuffle_column_order`` is set."""
 
     def __init__(
         self,
@@ -302,12 +318,19 @@ class TrainingExampleAssembler(ABC):
         tokenizer: PreTrainedTokenizer,
         metadata: ModelMetadata,
         keep_columns: list[str] | None = None,
-        test_size: int | None = None,
+        test_size: int | float | None = None,
         cache_file_path: str | Path | None = None,
         seed: int | None = None,  # TODO: probably should include with metadata!
         *args,
+        shuffle_column_order: bool = False,
+        column_order_seed: int | None = None,
         **kwargs,
     ):
+        self.shuffle_column_order = shuffle_column_order
+        self._column_order_seed = column_order_seed or 0
+        self._column_order_pass = 0
+        self._data_columns: list[str] = []
+        self._reshuffle_only_columns: list[str] = []
         if test_size is not None and test_size > 0 and test_size > len(dataset) - TRAIN_SET_SIZE_BUFFER:
             msg = (
                 "The test set size is too large compared to the input dataset. You must "
@@ -416,6 +439,11 @@ class TrainingExampleAssembler(ABC):
         Returns:
             An assembler instance appropriate for the data type described by ``config``.
         """
+        kwargs = {
+            "shuffle_column_order": config.data.shuffle_column_order,
+            "column_order_seed": config.data.random_state,
+            **kwargs,
+        }
         if config.time_series.is_timeseries:
             # group_by and order_by should be set by timeseries preprocessing
             # (adds pseudo-group if needed, sets order_by to timestamp column)
@@ -460,8 +488,6 @@ class TrainingExampleAssembler(ABC):
                 seed=seed,
                 cache_file_path=cache_file_path,
                 keep_columns=keep_columns,
-                shuffle_column_order=config.data.shuffle_column_order,
-                column_order_seed=config.data.random_state,
                 **kwargs,
             )
 
@@ -535,8 +561,32 @@ class TrainingExampleAssembler(ABC):
 
     def _records_to_text(self, records: dict[str, list]) -> dict[str, list[str]]:
         """Serialize a batch of columnar records to newline-terminated JSONL strings."""
+        if self.shuffle_column_order:
+            return {
+                "text": shuffled_records_jsonl(
+                    records,
+                    self._data_columns,
+                    seed=self._column_order_seed,
+                    pass_index=self._column_order_pass,
+                    fixed_leading=self._fixed_leading_columns,
+                )
+            }
         # Exclude pseudo-group column from JSONL so the model never sees it
         return self._convert_records_to_jsonl(records, exclude_columns=DEFAULT_EXCLUDE_COLUMNS)
+
+    def _retokenize_for_pass(self, dataset: Dataset, pass_index: int) -> Dataset:
+        """Tokenize the records of ``dataset`` again with the column orders of training pass ``pass_index``."""
+        self._column_order_pass, self._record_token_stats = pass_index, False
+        try:
+            return dataset.map(
+                self._tokenize_records,
+                batched=True,
+                desc=f"Tokenizing records for pass {pass_index + 1}",
+                cache_file_name=str(self.cache_file_path.with_suffix(f".pass{pass_index}.tokens.arrow")),
+                new_fingerprint=f"{dataset._fingerprint}-column-order-pass{pass_index}",
+            )
+        finally:
+            self._column_order_pass, self._record_token_stats = 0, True
 
     def _tokenize_dataset(self, dataset: Dataset, keep_columns: list[str] | None = None) -> Dataset:
         """Tokenize the records in the dataset.
@@ -550,6 +600,11 @@ class TrainingExampleAssembler(ABC):
             The tokenized Dataset object.
         """
         keep_columns = keep_columns or []
+        if self.shuffle_column_order:
+            # Later passes re-serialize the records in a new order, so the source columns stay.
+            self._data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
+            self._reshuffle_only_columns = [c for c in self._data_columns if c not in keep_columns]
+            keep_columns = [*keep_columns, *self._reshuffle_only_columns]
         logger.info("Tokenizing records")
 
         # Ensure the cache directory exists, which apparently is required
@@ -603,43 +658,11 @@ class TabularDataExampleAssembler(TrainingExampleAssembler):
     a random order, drawn again for each training pass.
     """
 
-    def __init__(self, *args, shuffle_column_order: bool = False, column_order_seed: int | None = None, **kwargs):
-        self.shuffle_column_order = shuffle_column_order
-        self._column_order_seed = column_order_seed or 0
-        self._column_order_pass = 0
-        self._data_columns: list[str] = []
-        super().__init__(*args, **kwargs)
-
-    def _tokenize_dataset(self, dataset: Dataset, keep_columns: list[str] | None = None) -> Dataset:
-        if not self.shuffle_column_order:
-            return super()._tokenize_dataset(dataset, keep_columns)
-        # Later passes re-serialize the records in a new order, so the source columns stay.
-        self._data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
-        return super()._tokenize_dataset(dataset, [*(keep_columns or []), *self._data_columns])
-
-    def _records_to_text(self, records: dict[str, list]) -> dict[str, list[str]]:
-        if not self.shuffle_column_order:
-            return super()._records_to_text(records)
-        return {
-            "text": shuffled_records_jsonl(
-                records, self._data_columns, seed=self._column_order_seed, pass_index=self._column_order_pass
-            )
-        }
-
     def _dataset_for_pass(self, dataset: Dataset, pass_index: int) -> Dataset:
         """The tokenized records for one training pass; shuffled column orders are drawn again per pass."""
         if not self.shuffle_column_order or pass_index == 0:
             return dataset
-        self._column_order_pass, self._record_token_stats = pass_index, False
-        try:
-            return dataset.map(
-                self._tokenize_records,
-                batched=True,
-                desc=f"Tokenizing records for pass {pass_index + 1}",
-                cache_file_name=str(self.cache_file_path.with_suffix(f".pass{pass_index}.tokens.arrow")),
-            )
-        finally:
-            self._column_order_pass, self._record_token_stats = 0, True
+        return self._retokenize_for_pass(dataset, pass_index)
 
     @property
     def num_records_train(self) -> int:
@@ -916,6 +939,10 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
     ):
         self.group_by_column = group_training_examples_by
         self.order_by_column = order_training_examples_by
+        # Time-series prompts start every record with the group and step values.
+        self._fixed_leading_columns = tuple(
+            column for column in (self.group_by_column, self.order_by_column) if column != PSEUDO_GROUP_COLUMN
+        )
 
         dataset = self._reorder_columns(dataset)
         keep_columns = self._build_keep_columns(keep_columns)
@@ -1130,13 +1157,13 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
         if "is_val" in dataset.info.description:
             ds_list.append(dataset)
         else:
-            for _ in range(int(integer)):
-                ds_list.append(dataset)
+            for pass_index in range(int(integer)):
+                ds_list.append(self._dataset_for_pass(dataset, pass_index))
 
             if decimal > 0:
                 num_records = math.ceil(decimal * len(dataset))
                 if num_records > 0:
-                    ds_list.append(dataset.select(range(num_records)))
+                    ds_list.append(self._dataset_for_pass(dataset, int(integer)).select(range(num_records)))
 
         if not ds_list:
             # data_fraction could be < 1 with decimal == 0 if the dataset is empty; guard accordingly.
@@ -1474,16 +1501,30 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         ):
             group_indices = group_data.index.to_list()
             group = dataset.select(group_indices).remove_columns(group_by).to_dict()
+            for column in self._reshuffle_only_columns:
+                group.pop(column, None)
             num_records = len(group["input_ids"])
-            # Keep train/val group-size stats separate so generation bounds derived
-            # from ``records_per_group`` never incorporate holdout groups.
-            stats = self.stats_val if "is_val" in dataset.info.description else self.stats
-            stats["records_per_group"].update(num_records)
             group["input_ids"] = list(chain(*group["input_ids"]))
             group["attention_mask"] = list(chain(*group["attention_mask"]))
-            stats["tokens_per_group"].update(len(group["input_ids"]))
+            if self._record_token_stats:
+                # Keep train/val group-size stats separate so generation bounds derived
+                # from ``records_per_group`` never incorporate holdout groups.
+                stats = self.stats_val if "is_val" in dataset.info.description else self.stats
+                stats["records_per_group"].update(num_records)
+                stats["tokens_per_group"].update(len(group["input_ids"]))
             group.update({"num_records": num_records})
             yield group
+
+    def _dataset_for_pass(self, dataset: Dataset, pass_index: int) -> Dataset:
+        """The training groups for one pass; with shuffled column orders, records are re-serialized and regrouped."""
+        if not self.shuffle_column_order or pass_index == 0:
+            return dataset
+        records = self._retokenize_for_pass(self.tokenized_records, pass_index)
+        self._record_token_stats = False
+        try:
+            return self._preprocess_before_splitting(records)
+        finally:
+            self._record_token_stats = True
 
     def _fill_context_with_groups_generator(self, dataset: Dataset) -> GeneratorType:
         """Pack groups into examples that fill the available context window.
@@ -1588,15 +1629,15 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         else:
             # Build up integer part of grouped dataset.
             # Each integer part is composed of all the groups.
-            for _ in range(int(integer)):
-                ds_list.append(dataset.shuffle(generator=rng))
+            for pass_index in range(int(integer)):
+                ds_list.append(self._dataset_for_pass(dataset, pass_index).shuffle(generator=rng))
 
             # If there is a decimal part, add a subset of the grouped dataset.
             # We add groups until the cumulative sum of records is greater than or equal
             # to the number of records needed.
             if decimal > 0:
                 num_records_needed = math.ceil(decimal * self.num_records_train)
-                group_shuffled = dataset.shuffle(generator=rng)
+                group_shuffled = self._dataset_for_pass(dataset, int(integer)).shuffle(generator=rng)
                 records_cumsum = np.cumsum(group_shuffled["num_records"])
                 # The following condition (`records_cumsum >= num_records_needed`) will always have at least one truthy value:
                 # - For small decimal values (e.g., 0.01), the first index of `records_cumsum` usually meets the condition.

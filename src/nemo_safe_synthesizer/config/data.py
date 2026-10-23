@@ -112,9 +112,10 @@ class DataParameters(Parameters):
         bool,
         Field(
             description=(
-                "Tabular only. Write every training record with its columns in a random order (a fresh order "
-                "per training pass), so the model can continue from any set of columns. Generation then puts "
-                "each request's conditioned columns first, which lets a prefix or grammar condition on any column."
+                "Write every training record with its columns in a random order (a fresh order per training "
+                "pass), so the model can continue from any set of columns. Generation then puts each request's "
+                "conditioned columns first, which lets a prefix or grammar condition on any column. In time-series "
+                "mode the group and timestamp columns stay first, and trajectories can prescribe any other columns."
             ),
         ),
     ] = False

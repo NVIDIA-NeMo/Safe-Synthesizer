@@ -174,14 +174,19 @@ class TestAnyOrder:
         assert list(prepared.schema["properties"])[0] == "children"
         assert prepared.schema["properties"]["children"] == {"enum": [2]}
 
-    def test_shuffle_is_tabular_only(self):
-        with pytest.raises(ValueError, match="tabular data only"):
-            SafeSynthesizerParameters.model_validate(
-                {"data": {"shuffle_column_order": True, "group_training_examples_by": "g"}}
-            )
-        assert SafeSynthesizerParameters.model_validate(
-            {"data": {"shuffle_column_order": True}}
-        ).data.shuffle_column_order
+    @pytest.mark.parametrize(
+        "params",
+        [
+            {"data": {"shuffle_column_order": True}},
+            {"data": {"shuffle_column_order": True, "group_training_examples_by": "g"}},
+            {
+                "data": {"shuffle_column_order": True, "group_training_examples_by": "g"},
+                "time_series": {"is_timeseries": True, "timestamp_column": "t"},
+            },
+        ],
+    )
+    def test_shuffle_is_allowed_in_every_mode(self, params):
+        assert SafeSynthesizerParameters.model_validate(params).data.shuffle_column_order
 
 
 class TestRecordContinuationRegex:

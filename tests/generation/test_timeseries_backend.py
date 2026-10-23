@@ -2099,6 +2099,32 @@ class TestTrajectoryConditioning:
         assert state.prompt_state.prefix == '{"group_id":"g1","_time_idx":0,"speaker":"agent","'
         assert backend._resolve_completion_limits()[1] is None
 
+    @pytest.mark.parametrize("shuffled", [False, True])
+    def test_shuffled_adapter_prescribes_a_column_behind_the_others(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path, shuffled
+    ):
+        _enable_flexible_timeseries(timeseries_base_params, timeseries_model_metadata, max_records=4)
+        path = tmp_path / "value_trajectory.csv"
+        pd.DataFrame({"group_id": ["g1", "g1"], "value": [7, 9]}).to_csv(path, index=False)
+        timeseries_base_params.generation.trajectory = TrajectoryParameters(
+            path=str(path), columns=["value"], every_step=True
+        )
+        timeseries_base_params.data.shuffle_column_order = shuffled
+        if not shuffled:
+            with pytest.raises(ParameterError, match="must be the training columns that follow"):
+                create_timeseries_backend(
+                    timeseries_base_params, timeseries_model_metadata, mock_workdir, self._schema()
+                )
+            return
+        backend = create_timeseries_backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, self._schema()
+        )
+
+        assert backend._group_prefixes["g1"] == '{"group_id":"g1","_time_idx":0,"value":7,"'
+        assert backend._record_prefix("g1", 1, {"value": 9}) == '{"group_id":"g1","_time_idx":1,"value":9,"'
+        assert backend._record_prefix("g1", 0, None) == '{"group_id":"g1","_time_idx":0,"'
+        assert backend.columns == list(self._schema()["properties"])
+
     def test_full_history_window_keeps_the_longest_trajectory(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir, tmp_path
     ):
