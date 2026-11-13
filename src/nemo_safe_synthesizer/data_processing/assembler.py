@@ -70,6 +70,7 @@ def shuffled_records_jsonl(
     seed: int,
     pass_index: int,
     fixed_leading: Sequence[str] = (),
+    fixed_trailing: Sequence[str] = (),
 ) -> list[str]:
     """Serialize records as newline-terminated JSON with a seeded random column order per record.
 
@@ -77,17 +78,19 @@ def shuffled_records_jsonl(
     is serialized on its own, and the ``"name":value`` fragments are joined in the
     record's order. The order depends on the seed, the pass index, and the
     record's content, so it is reproducible and differs between passes.
-    Columns in ``fixed_leading`` always come first, in that order.
+    Columns in ``fixed_leading`` always come first and columns in ``fixed_trailing``
+    always come last, each in the given order.
     """
     fragments = record_fragments(records, columns)
     leading = [column for column in fixed_leading if column in fragments]
-    shuffled = [column for column in columns if column not in leading]
+    trailing = [column for column in fixed_trailing if column in fragments and column not in leading]
+    shuffled = [column for column in columns if column not in leading and column not in trailing]
     num_records = len(fragments[columns[0]]) if columns else 0
     out = []
     for i in range(num_records):
         content = zlib.crc32("\x1f".join(fragments[column][i] for column in columns).encode("utf-8"))
         order = np.random.default_rng([seed, pass_index, content]).permutation(len(shuffled))
-        record_columns = [*leading, *(shuffled[j] for j in order)]
+        record_columns = [*leading, *(shuffled[j] for j in order), *trailing]
         out.append("{" + ",".join(fragments[column][i] for column in record_columns) + "}\n")
     return out
 
@@ -305,12 +308,16 @@ class TrainingExampleAssembler(ABC):
         seed: Seed for the random number generator and train-test split.
         shuffle_column_order: Write every record with its columns in a seeded
             random order, drawn again for each training pass. Columns in
-            ``_fixed_leading_columns`` keep their place at the front.
+            ``_fixed_leading_columns`` keep their place at the front and columns in
+            ``_fixed_trailing_columns`` at the end.
         column_order_seed: Seed for the column orders.
     """
 
     _fixed_leading_columns: tuple[str, ...] = ()
     """Columns that stay first, in order, when ``shuffle_column_order`` is set."""
+
+    _fixed_trailing_columns: tuple[str, ...] = ()
+    """Columns that stay last, in order, when ``shuffle_column_order`` is set."""
 
     def __init__(
         self,
@@ -571,6 +578,7 @@ class TrainingExampleAssembler(ABC):
                     seed=self._column_order_seed,
                     pass_index=self._column_order_pass,
                     fixed_leading=self._fixed_leading_columns,
+                    fixed_trailing=self._fixed_trailing_columns,
                 )
             }
         # Exclude pseudo-group column from JSONL so the model never sees it
@@ -945,6 +953,10 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
         self._fixed_leading_columns = tuple(
             column for column in (self.group_by_column, self.order_by_column) if column != PSEUDO_GROUP_COLUMN
         )
+        # Flexible routing decides whether a row ends its group after the whole row, so the marker stays last.
+        timeseries_metadata = metadata.timeseries_metadata
+        if timeseries_metadata is not None and timeseries_metadata.flexible is not None:
+            self._fixed_trailing_columns = (timeseries_metadata.flexible.marker_column,)
 
         dataset = self._reorder_columns(dataset)
         keep_columns = self._build_keep_columns(keep_columns)

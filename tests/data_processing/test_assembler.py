@@ -28,7 +28,13 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
 )
 from nemo_safe_synthesizer.defaults import PROMPT_TEMPLATE, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
-from nemo_safe_synthesizer.llm.metadata import DEFAULT_MAX_SEQ_LENGTH, LLMPromptConfig, ModelMetadata
+from nemo_safe_synthesizer.llm.metadata import (
+    DEFAULT_MAX_SEQ_LENGTH,
+    FlexibleTimeseriesMetadata,
+    LLMPromptConfig,
+    ModelMetadata,
+    TimeseriesMetadata,
+)
 
 STUB_PROMPT = "Test prompt"
 STUB_SEQUENCE = dict(input_ids=[66, 67], attention_mask=[1, 1])
@@ -284,6 +290,48 @@ def test_shuffled_records_keep_fixed_leading_columns_first():
     assert [json.loads(line) for line in lines] == [
         json.loads(line) for line in extract_records_from_jsonl_string(records_to_jsonl(records))
     ]
+
+
+def test_shuffled_records_keep_fixed_trailing_columns_last():
+    columns = ["g", "t", *(f"c{i}" for i in range(6)), "end"]
+    records = {c: [f"{c}-{row}" for row in range(40)] for c in columns}
+    lines = shuffled_records_jsonl(
+        records, columns, seed=3, pass_index=0, fixed_leading=["g", "t"], fixed_trailing=["end"]
+    )
+
+    orders = [list(json.loads(line)) for line in lines]
+    assert all(order[:2] == ["g", "t"] and order[-1] == "end" for order in orders)
+    assert len({tuple(order[2:-1]) for order in orders}) > 30
+
+
+def test_sequential_assembler_keeps_the_flexible_marker_last(
+    fixture_chickweight_dataset: Dataset,
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_session_cache_dir: str,
+    fixture_sequential_metadata: ModelMetadata,
+):
+    frame = cast(pd.DataFrame, fixture_chickweight_dataset.to_pandas())
+    frame["_is_last_row"] = frame.groupby("Chick")["Time"].transform("max") == frame["Time"]
+    fixture_sequential_metadata.timeseries_metadata = TimeseriesMetadata(
+        source_columns=tuple(fixture_chickweight_dataset.column_names),
+        flexible=FlexibleTimeseriesMetadata(max_records=12),
+    )
+    assembler = SequentialExampleAssembler(
+        dataset=Dataset.from_pandas(frame, preserve_index=False),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_sequential_metadata,
+        group_training_examples_by="Chick",
+        order_training_examples_by="Time",
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=5,
+    )
+    for pass_index in (0, 1):
+        texts = assembler._dataset_for_pass(assembler.training_dataset, pass_index)["text"]
+        orders = [list(json.loads(text)) for text in texts]
+        assert all(order[:2] == ["Chick", "Time"] and order[-1] == "_is_last_row" for order in orders)
+        assert len({tuple(order) for order in orders}) == 2
 
 
 def test_sequential_assembler_shuffles_columns_after_the_keys(
