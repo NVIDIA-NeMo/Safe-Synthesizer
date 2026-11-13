@@ -556,7 +556,9 @@ class TrainingExampleAssembler(ABC):
                 raise GenerationError(msg)
             if self._record_token_stats:
                 self.stats["tokens_per_record"].update(len(ids))
-        tokenized.update({"text": record_jsonl["text"]})
+        # Shuffled passes re-serialize from the kept source columns, so a data column named "text" must keep its values.
+        if not (self.shuffle_column_order and "text" in self._data_columns):
+            tokenized.update({"text": record_jsonl["text"]})
         return tokenized
 
     def _records_to_text(self, records: dict[str, list]) -> dict[str, list[str]]:

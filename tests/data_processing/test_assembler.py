@@ -228,6 +228,30 @@ def test_tabular_assembler_shuffles_column_order_per_pass(
     assert examples.train.num_rows >= 1
 
 
+def test_shuffled_passes_keep_a_data_column_named_text(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_llm_metadata: ModelMetadata,
+    fixture_session_cache_dir,
+):
+    rows = {"text": [f"sentence number {i} ." for i in range(100)], "label": [f"l{i % 5}" for i in range(100)]}
+    assembler = TabularDataExampleAssembler(
+        dataset=Dataset.from_dict(rows),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_llm_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=3,
+    )
+    originals = set(zip(rows["text"], rows["label"], strict=True))
+    for pass_index in range(3):
+        records = assembler._dataset_for_pass(assembler.tokenized_records, pass_index)
+        decoded = [json.loads(fixture_tokenizer.decode(ids)) for ids in records["input_ids"]]
+        assert all((r["text"], r["label"]) in originals for r in decoded)
+    examples = assembler.assemble_training_examples(data_fraction=3.0)
+    assert examples.train.num_rows >= 1
+
+
 def test_from_data_passes_the_shuffle_option_to_the_tabular_assembler(
     fixture_iris_dataset: Dataset,
     fixture_tokenizer: PreTrainedTokenizer,
