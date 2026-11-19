@@ -1,22 +1,28 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
 import json
+import re
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 from jinja2 import Environment, FunctionLoader, select_autoescape
 
+from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.evaluate import EvaluationParameters, TimeSeriesEvaluationParameters
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
+from nemo_safe_synthesizer.evaluation.components.data_privacy_score import DataPrivacyScore
 from nemo_safe_synthesizer.evaluation.components.membership_inference_protection import MembershipInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay, PIIReplayData
 from nemo_safe_synthesizer.evaluation.components.rolling_stats_similarity import RollingStatsSimilarity
 from nemo_safe_synthesizer.evaluation.components.text_semantic_similarity import TextSemanticSimilarity
+from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import EvaluationScore, Grade, PrivacyGrade
 from nemo_safe_synthesizer.evaluation.render import _get_template, render_report
@@ -317,6 +323,17 @@ def test_time_series_components_drive_the_rendered_time_series_panel() -> None:
     assert "Training median local average" in rolling_card
 
 
+def test_time_series_cards_are_split_by_report_section() -> None:
+    frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
+
+    report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
+
+    context = report.jinja_context
+    window_group_mia = context["window_membership_inference_protection"]
+    assert window_group_mia in context["data_privacy_time_series_cards"]
+    assert window_group_mia not in context["time_series_cards"]
+
+
 def test_time_series_report_runs_only_listed_components(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(multimodal_report_module, "TIME_SERIES_COMPONENTS", ())
     frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
@@ -326,7 +343,101 @@ def test_time_series_report_runs_only_listed_components(monkeypatch: pytest.Monk
     assert not any(isinstance(component, AutocorrelationSimilarity) for component in report.components)
     assert not any(isinstance(component, RollingStatsSimilarity) for component in report.components)
     assert report.jinja_context["time_series_cards"] == []
+    assert report.jinja_context["data_privacy_time_series_cards"] == []
     assert report.jinja_context["with_time_series"] is False
+
+
+def _rendered_numbers(html: str) -> set[float]:
+    """Every number in the HTML: Plotly's base64 typed arrays, decoded, and decimal literals."""
+    numbers = {float(value) for value in re.findall(r"-?\d+\.\d+(?:e[-+]?\d+)?", html)}
+    for dtype, data in re.findall(r'\{"dtype":"(\w+)","bdata":"([^"]+)"', html):
+        decoded = base64.b64decode(data.replace("\\u002f", "/"))
+        numbers.update(float(value) for value in np.frombuffer(decoded, dtype=np.dtype(dtype)))
+    return numbers
+
+
+def _window_group_mia_frame(groups: int, prefix: str, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    parts = [
+        pd.DataFrame(
+            {
+                "entity": f"{prefix}{index}",
+                "time": np.arange(60),
+                "value": rng.normal(size=60).cumsum(),
+                "other": np.sin(np.arange(60) / 4 + rng.uniform(0, 6)),
+            }
+        )
+        for index in range(groups)
+    ]
+    return pd.concat(parts, ignore_index=True)
+
+
+def test_window_group_mia_metric_renders_in_the_data_privacy_section() -> None:
+    training = _window_group_mia_frame(10, "t", seed=1)
+    holdout = _window_group_mia_frame(5, "h", seed=2)
+    config = _time_series_config()
+    config.data.group_training_examples_by = "entity"
+
+    report = MultimodalReport.from_dataframes(training, training.copy(), test=holdout, config=config)
+    report.components.append(
+        DataPrivacyScore(score=EvaluationScore.finalize_grade(raw_score=0.5, score=5.0, is_privacy=True))
+    )
+
+    component = next(item for item in report.components if isinstance(item, WindowGroupMIA))
+    assert component.score.score == 0.0
+    context = report.jinja_context["window_membership_inference_protection"]
+    assert component.details["closest_match"]["exact_copy"] is True
+    closest = next(figure for figure in context["figures"] if figure["title"] == "Closest match")
+    assert "Training window" in closest["html"]
+    output = render_report(report)
+    assert output is not None
+    assert output.count('id="window-group-mia"') == 1
+    assert output.index('id="data-privacy"') < output.index('id="window-group-mia"')
+    assert "100.0% of training windows have an exact copy in the synthetic data." in " ".join(output.split())
+
+
+def test_window_group_mia_card_is_hidden_with_the_protection_metrics_panel() -> None:
+    training = _window_group_mia_frame(10, "t", seed=1)
+    holdout = _window_group_mia_frame(5, "h", seed=2)
+    config = _time_series_config()
+    config.data.group_training_examples_by = "entity"
+
+    report = MultimodalReport.from_dataframes(training, training.copy(), test=holdout, config=config)
+
+    output = render_report(report)
+    assert output is not None
+    assert 'id="autocorrelation-similarity"' in output
+    assert 'id="data-privacy"' not in output
+    assert 'id="window-group-mia"' not in output
+
+
+def test_window_group_mia_report_hides_a_closest_training_window_that_is_not_an_exact_copy() -> None:
+    training = _window_group_mia_frame(10, "t", seed=4)
+    holdout = _window_group_mia_frame(5, "h", seed=5)
+    synthetic = _window_group_mia_frame(10, "t", seed=6)
+    config = _time_series_config()
+    config.data.group_training_examples_by = "entity"
+
+    report = MultimodalReport.from_dataframes(training, synthetic, test=holdout, config=config)
+    report.components.append(
+        DataPrivacyScore(score=EvaluationScore.finalize_grade(raw_score=0.5, score=5.0, is_privacy=True))
+    )
+
+    component = next(item for item in report.components if isinstance(item, WindowGroupMIA))
+    match = component.details["closest_match"]
+    assert match["exact_copy"] is False
+    assert "training_values" not in match
+    context = report.jinja_context["window_membership_inference_protection"]
+    assert context["summary_traces_per_column"] == 1
+    output = render_report(report)
+    assert output is not None
+    # Only this card: Column Distribution Stability plots training values of its own.
+    card = output[output.index('id="window-group-mia"') : output.index('id="aia"')]
+    assert "Closest match shows only the synthetic window." in card
+    assert '"name":"Training window"' not in card
+    rendered_numbers = _rendered_numbers(card)
+    assert set(np.ravel(match["synthetic_values"])) <= rendered_numbers
+    assert not set(training[component.details["columns"]].to_numpy().ravel()) & rendered_numbers
 
 
 def _replacement_off_report(
@@ -430,3 +541,146 @@ def test_no_pii_card_without_replacement_detection_or_a_skip_reason() -> None:
     report = _replacement_off_report(None, PIIReplay())
 
     assert report.jinja_context["pii_replacement"] is None
+
+
+_PRIVACY_WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"]
+_RARE_CATEGORY = "rare_tier_unique"
+
+
+def _privacy_frames(seed: int = 11, rows: int = 300) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Training and synthetic frames with distinctive 6-decimal values and one rare training category."""
+    rng = np.random.default_rng(seed)
+
+    def text(count: int) -> list[str]:
+        return [
+            " ".join(
+                " ".join(rng.choice(_PRIVACY_WORDS, size=rng.integers(3, 9))).capitalize() + "."
+                for _ in range(rng.integers(1, 4))
+            )
+            for _ in range(count)
+        ]
+
+    def frame(rare: bool) -> pd.DataFrame:
+        segment = rng.choice(["retail", "smb", "corporate"], rows).astype(object)
+        if rare:
+            segment[7] = _RARE_CATEGORY
+        return pd.DataFrame(
+            {
+                "amount": np.round(rng.uniform(1000, 9000, rows), 6) + 0.123457,
+                "balance": np.round(rng.normal(5000, 1500, rows), 6) + 0.654321,
+                "visits": rng.integers(0, 40, rows),
+                "segment": segment,
+                "notes": text(rows),
+            }
+        )
+
+    return frame(rare=True), frame(rare=False)
+
+
+def _plotly_payloads(html: str) -> list[tuple[bool, np.ndarray]]:
+    """Decode every numeric array in the report's Plotly figure data.
+
+    Returns:
+        Pairs of whether the array belongs to a marker scatter trace (the
+        principal component dot plots, which plot one point per record by
+        design) and the decoded array.
+    """
+    decoder = json.JSONDecoder()
+    arrays: list[tuple[bool, np.ndarray]] = []
+
+    def collect(value: Any, dots: bool) -> None:
+        if isinstance(value, dict):
+            if "bdata" in value and "dtype" in value:
+                decoded = np.frombuffer(base64.b64decode(value["bdata"]), dtype=np.dtype(value["dtype"]))
+                arrays.append((dots, decoded))
+                return
+            for item in value.values():
+                collect(item, dots)
+        elif isinstance(value, list):
+            numbers = [item for item in value if isinstance(item, int | float) and not isinstance(item, bool)]
+            if numbers:
+                arrays.append((dots, np.asarray(numbers, dtype=float)))
+            for item in value:
+                if isinstance(item, dict | list):
+                    collect(item, dots)
+
+    start = 0
+    while (index := html.find("Plotly.newPlot(", start)) != -1:
+        position = index + len("Plotly.newPlot(")
+        while html[position].isspace():
+            position += 1
+        start = position
+        if html[position] != '"':
+            continue
+        _, position = decoder.raw_decode(html, position)
+        while html[position].isspace() or html[position] == ",":
+            position += 1
+        data, start = decoder.raw_decode(html, position)
+        for trace in data:
+            collect(trace, trace.get("type") == "scatter" and trace.get("mode") == "markers")
+    return arrays
+
+
+def _assert_no_training_values(html: str, training: pd.DataFrame, columns: list[str]) -> None:
+    arrays = _plotly_payloads(html)
+    assert arrays, "expected Plotly figure data in the report"
+    for column in columns:
+        values = np.round(training[column].to_numpy(dtype=float), 6)
+        for _, array in arrays:
+            assert not np.isin(np.round(array.astype(float), 6), values).any(), column
+        assert not any(f"{value:.6f}" in html for value in values), column
+    assert all(array.size < len(training) for dots, array in arrays if not dots)
+
+
+def test_report_charts_carry_no_training_values_or_rare_categories() -> None:
+    training, synthetic = _privacy_frames()
+    config = SafeSynthesizerParameters(
+        evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=False)
+    )
+
+    report = MultimodalReport.from_dataframes(training, synthetic, config=config)
+    html = render_report(report)
+
+    assert html is not None
+    _assert_no_training_values(html, training, ["amount", "balance"])
+    assert _RARE_CATEGORY not in html
+    for field in report.jinja_context["column_distribution_stability"]["evaluation_fields"]:
+        assert "training_distribution" not in field
+        assert "synthetic_distribution" not in field
+        assert "unique_values_list" not in field["training_field_features"]
+        assert "unique_values_list" not in field["synthetic_field_features"]
+    scores = {component.name: component.score.score for component in report.components}
+    assert scores["Column Distribution Stability"] == 9.0
+    assert scores["Column Correlation Stability"] == 8.3
+    assert scores["Deep Structure Stability"] == 8.2
+    assert scores["Text Structure Similarity"] == 10.0
+    assert scores["Synthetic Quality Score"] == 8.7
+
+
+def test_time_series_report_charts_carry_no_training_values() -> None:
+    rng = np.random.default_rng(3)
+    training = pd.DataFrame(
+        {
+            "g": np.repeat(["a", "b"], 150),
+            "time": np.tile(np.arange(150), 2),
+            "value": np.round(rng.normal(100, 15, 300), 6) + 0.123457,
+        }
+    )
+    synthetic = training.copy()
+    synthetic["value"] = np.round(rng.normal(100, 15, 300), 6)
+    config = SafeSynthesizerParameters(
+        data=DataParameters(group_training_examples_by="g"),
+        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        evaluation=EvaluationParameters(
+            mia_enabled=False,
+            aia_enabled=False,
+            pii_replay_enabled=False,
+            time_series=TimeSeriesEvaluationParameters(enabled=True),
+        ),
+    )
+
+    html = render_report(MultimodalReport.from_dataframes(training, synthetic, config=config))
+
+    assert html is not None
+    assert 'id="autocorrelation-similarity"' in html
+    _assert_no_training_values(html, training, ["value"])

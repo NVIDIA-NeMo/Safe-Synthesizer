@@ -115,6 +115,13 @@ class SafeSynthesizerSummary(NSSBaseModel):
         default=None,
         description="How closely the local average and spread of synthetic time-series sequences change over time like the training sequences.",
     )
+    window_membership_inference_protection_score: float | None = Field(
+        default=None,
+        description=(
+            "Resistance to attacks that use short windows of consecutive values to determine whether a time-series "
+            "sequence was in the training set. Reported on its own; not part of the Data Privacy Score."
+        ),
+    )
 
     data_privacy_score: float | None = Field(default=None, description="Composite of MIA and AIA protection scores.")
 
@@ -215,6 +222,7 @@ class SafeSynthesizerSummary(NSSBaseModel):
             "eval/text_structure_similarity_score": self.text_structure_similarity_score,
             "eval/autocorrelation_similarity_score": self.autocorrelation_similarity_score,
             "eval/rolling_stats_similarity_score": self.rolling_stats_similarity_score,
+            "eval/window_membership_inference_protection_score": self.window_membership_inference_protection_score,
             "eval/success": 1
             if self.data_privacy_score is not None
             and self.synthetic_data_quality_score is not None
