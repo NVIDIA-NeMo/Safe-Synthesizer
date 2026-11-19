@@ -299,6 +299,7 @@ class WindowGroupMIA(TimeSeriesComponent):
             notes and whatever diagnostics could be computed.
         """
         timestamp_column = config.time_series.timestamp_column if config is not None else None
+        timestamp_format = config.time_series.timestamp_format if config is not None else None
         group_column, group_error = resolve_group_column(datasets, config)
         if group_error is not None:
             return WindowGroupMIA._build_unavailable(group_error, {})
@@ -317,11 +318,15 @@ class WindowGroupMIA(TimeSeriesComponent):
 
         window = cfg.window_size
         stride = max(window // 2, 1)
-        training = WindowGroupMIA._get_sequences(datasets.training, columns, group_column, timestamp_column)
-        holdout, holdout_reason = WindowGroupMIA._get_holdout_sequences(
-            datasets, columns, group_column, timestamp_column
+        training = WindowGroupMIA._get_sequences(
+            datasets.training, columns, group_column, timestamp_column, timestamp_format
         )
-        synthetic = WindowGroupMIA._get_sequences(datasets.synthetic, columns, group_column, timestamp_column)
+        holdout, holdout_reason = WindowGroupMIA._get_holdout_sequences(
+            datasets, columns, group_column, timestamp_column, timestamp_format
+        )
+        synthetic = WindowGroupMIA._get_sequences(
+            datasets.synthetic, columns, group_column, timestamp_column, timestamp_format
+        )
         training_windows = WindowGroupMIA._build_windows(training, window, stride, cfg.max_windows)
         holdout_windows = (
             None if holdout is None else WindowGroupMIA._build_windows(holdout, window, stride, cfg.max_windows)
@@ -407,6 +412,7 @@ class WindowGroupMIA(TimeSeriesComponent):
         columns: list[str],
         group_column: str | None,
         timestamp_column: str | None,
+        timestamp_format: str | None,
     ) -> tuple[list[_Sequence] | None, str | None]:
         """Return holdout sequences, or a user-facing reason the holdout can't be used."""
         if group_column is None:
@@ -420,7 +426,7 @@ class WindowGroupMIA(TimeSeriesComponent):
         missing = [column for column in [group_column, *columns] if column not in holdout]
         if missing:
             return None, "The holdout data is missing columns: " + ", ".join(repr(column) for column in missing) + "."
-        return WindowGroupMIA._get_sequences(holdout, columns, group_column, timestamp_column), None
+        return WindowGroupMIA._get_sequences(holdout, columns, group_column, timestamp_column, timestamp_format), None
 
     @staticmethod
     def _check_too_few_windows(training: _Windows, holdout: _Windows) -> str | None:
@@ -446,6 +452,7 @@ class WindowGroupMIA(TimeSeriesComponent):
         columns: list[str],
         group_column: str | None,
         timestamp_column: str | None,
+        timestamp_format: str | None,
     ) -> list[_Sequence]:
         """Split a dataset into time-ordered groups and fill gaps by linear interpolation.
 
@@ -456,7 +463,7 @@ class WindowGroupMIA(TimeSeriesComponent):
         labels = [None] if group_column is None else sorted(df[group_column].dropna().unique(), key=group_sort_key)
         sequences = []
         for label in labels:
-            frame = group_frame(df, group_column, label, timestamp_column)
+            frame = group_frame(df, group_column, label, timestamp_column, timestamp_format)
             values = frame[columns].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
             sequences.append(_Sequence(group=label, values=WindowGroupMIA._interpolate(values)))
         return sequences

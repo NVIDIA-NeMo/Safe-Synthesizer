@@ -15,7 +15,7 @@ import numpy as np
 import plotly.graph_objects as go
 
 from ...errors import DataError
-from .autocorrelation_similarity_figures import shorten_column_label
+from .time_series_common_figures import shorten_column_label
 
 _TRAINING_COLOR = "#3b82f6"
 _SYNTHETIC_COLOR = "#f59e0b"
