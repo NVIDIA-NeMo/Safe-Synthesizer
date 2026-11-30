@@ -13,7 +13,7 @@ Google Sheets number formats also follow, such as ``$#,##0.00``. Babel reads and
 
 A pattern says only where separators go; the locale picks the characters. With no locale, the
 English characters (``,`` between thousands, ``.`` before decimals) are used, and a column whose
-values read just as well the German way, such as ``1,234``, stays TEXT.
+values read as other numbers the German way, such as ``1,234`` (1.234 in German), stays TEXT.
 
 Example:
     found = detect_number_pattern(["$1,234.50", "$5"], locale=None)
@@ -114,14 +114,17 @@ def detect_number_pattern(distinct: Iterable[str], locale: Locale | None) -> Det
         distinct: The column's distinct non-empty values.
         locale: The dataset's locale, which picks the decimal and group separators. With no
             locale, English separators are used, and the column is rejected if the German
-            reading also fits, as for ``1,234``.
+            reading also fits and gives other numbers, as for ``1,234``.
     """
     values = list(distinct)
     if locale is not None:
         return _detect_with(values, locale)
     english = _detect_with(values, _parse_locale(_ENGLISH))
-    if english is None or _detect_with(values, _parse_locale(_GERMAN)) is not None:
+    if english is None:
         return None
+    german = _detect_with(values, _parse_locale(_GERMAN))
+    if german is not None and german.values != english.values:
+        return None  # 1,234 is 1234 in English but 1.234 in German
     return english
 
 
@@ -133,10 +136,14 @@ def format_number(value: object, pattern: str, locale: Locale | None) -> str:
 def _detect_with(values: list[str], locale: Locale) -> DetectedNumbers | None:
     """Return the pattern that writes every value back with this locale's separators, or None."""
     decimal_symbol, group_symbol = get_decimal_symbol(locale), get_group_symbol(locale)
-    parsed = [_parse(value, decimal_symbol, group_symbol) for value in values]
-    if not values or any(part is None for part in parsed):
+    parts: list[_Parsed] = []
+    for value in values:
+        # Stop at the first value that isn't a number, so a free-text column costs one parse.
+        if (part := _parse(value, decimal_symbol, group_symbol)) is None:
+            return None
+        parts.append(part)
+    if not parts:
         return None
-    parts = [part for part in parsed if part is not None]
     if len({(part.prefix, part.suffix) for part in parts}) != 1:
         return None  # mixed formats, such as $5 next to USD 5
     first = parts[0]
@@ -175,7 +182,9 @@ def _parse(value: str, decimal_symbol: str, group_symbol: str) -> _Parsed | None
     if match is None or bool(match["open"]) != bool(match["close"]) or (match["open"] and match["minus"]):
         return None
     integer = match["integer"]
-    if group_symbol in integer and not re.fullmatch(rf"[1-9][0-9]{{0,2}}(?:{re.escape(group_symbol)}[0-9]{{3}})+", integer):
+    if group_symbol in integer and not re.fullmatch(
+        rf"[1-9][0-9]{{0,2}}(?:{re.escape(group_symbol)}[0-9]{{3}})+", integer
+    ):
         return None  # separators must split thousands
     if group_symbol not in integer and len(integer) > 1 and integer.startswith("0"):
         return None  # an extra leading zero, as in 007
@@ -259,7 +268,8 @@ def _to_decimal(value: object) -> Decimal:
     if isinstance(value, Decimal):
         return value
     if isinstance(value, float):
-        return Decimal(repr(value))
+        # float() first: numpy 2 writes repr(np.float64(0.1)) as "np.float64(0.1)".
+        return Decimal(repr(float(value)))
     return Decimal(str(value))
 
 

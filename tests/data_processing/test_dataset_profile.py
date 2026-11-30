@@ -110,11 +110,12 @@ class TestValueTypeRules:
     @pytest.mark.parametrize(
         ("locale", "value_type", "pattern"),
         [
-            (None, ValueType.TEXT, None),
-            ("en_US", ValueType.DATETIME, "%m/%d/%Y"),
-            ("de_DE", ValueType.DATETIME, "%d/%m/%Y"),
-            ("en-GB.UTF-8", ValueType.DATETIME, "%d/%m/%Y"),
-            ("en", ValueType.TEXT, None),  # no region: can't tell
+            (None, Dtype.TEXT, None),
+            ("en_US", Dtype.DATETIME, "%m/%d/%Y"),
+            ("de_DE", Dtype.DATETIME, "%d/%m/%Y"),
+            ("en-GB.UTF-8", Dtype.DATETIME, "%d/%m/%Y"),
+            ("en", Dtype.DATETIME, "%m/%d/%Y"),  # CLDR's short date for en is M/d/yy
+            ("xx_nope", Dtype.TEXT, None),  # unknown locale: can't tell
         ],
     )
     def test_ambiguous_day_and_month_follow_locale(
@@ -127,6 +128,43 @@ class TestValueTypeRules:
 
     def test_mixed_formats_stay_text(self) -> None:
         assert _read_one(["2024-01-15", "01/15/2024"])[1] == ValueType.TEXT
+
+
+@pytest.mark.unit
+class TestFormattedNumbers:
+    @pytest.mark.parametrize(
+        ("values", "locale", "dtype", "pattern", "numbers"),
+        [
+            (["$1,234.50", "$5", ""], None, Dtype.DECIMAL, "$#,##0.00", [1234.5, 5.0, pd.NA]),
+            (["$1,234,567", "$5"], None, Dtype.INTEGER, "$#,##0", [1234567, 5]),
+            (["12%", "5.5%"], None, Dtype.DECIMAL, "0.0%", [0.12, 0.055]),
+            (["1.5E3", "2.0E-1"], None, Dtype.DECIMAL, "0.0E0", [1500.0, 0.2]),
+            (["(5.00)", "1,234.00"], None, Dtype.DECIMAL, "#,##0.00;(#,##0.00)", [-5.0, 1234.0]),
+            (["1.234", "5"], "de_DE", Dtype.INTEGER, "#,##0", [1234, 5]),
+            (["1,5", "2,25"], "de_DE", Dtype.DECIMAL, "0.00", [1.5, 2.25]),
+        ],
+    )
+    def test_formatted_numbers_are_numbers(
+        self, values: list[str], locale: str | None, dtype: Dtype, pattern: str, numbers: list[object]
+    ) -> None:
+        converted, got_dtype, got_pattern = _read_one(values, locale=locale)
+        assert (got_dtype, got_pattern) == (dtype, pattern)
+        expected = pd.Series(numbers, dtype="Int64" if dtype == Dtype.INTEGER else "Float64", name="c")
+        pd.testing.assert_series_equal(converted, expected)
+
+    @pytest.mark.parametrize(
+        ("values", "locale"),
+        [
+            (["1,234", "5,678"], None),  # 1234 in English, 1.234 in German
+            (["Q1", "Q2"], None),
+            (["1.5", "2.25"], "de_DE"),  # in German, 1.5 is not a number
+        ],
+    )
+    def test_ambiguous_or_coded_values_stay_text(self, values: list[str], locale: str | None) -> None:
+        assert _read_one(values, locale=locale)[1] == Dtype.TEXT
+
+    def test_dot_decimal_locale_keeps_plain_decimal_rule(self) -> None:
+        assert _read_one(["1.5", "2.25"], locale="en_US")[1:] == (Dtype.DECIMAL, "0.00")
 
 
 @pytest.mark.unit
@@ -260,6 +298,42 @@ class TestRoundTrips:
         df, types = read_columns(text, from_text=True)
         written = format_for_output(df, types).to_csv(index=False)
         assert written == text.to_csv(index=False)
+
+    @pytest.mark.parametrize(
+        ("columns", "locale"),
+        [
+            (
+                {
+                    "price": ["$1,234.50", "$5.00", ""],
+                    "count": ["1,234,567", "5", "12"],
+                    "rate": ["12.5%", "5.0%", "0.1%"],
+                    "balance": ["(5.00)", "1,234.00", "0.25"],
+                },
+                None,
+            ),
+            (
+                {"price": ["1.234,50 €", "5,00 €", ""], "count": ["1.234", "5", "12"], "x": ["1,50", "2,25", ""]},
+                "de_DE",
+            ),
+        ],
+    )
+    def test_formatted_numbers_written_back(self, columns: dict[str, list[str]], locale: str | None) -> None:
+        text = pd.DataFrame(columns)
+        df, types = read_columns(text, from_text=True, locale=locale)
+        written = format_for_output(df, types, locale=locale).to_csv(index=False)
+        assert written == text.to_csv(index=False)
+
+    def test_generated_numbers_written_in_pattern(self) -> None:
+        _, types = read_columns(pd.DataFrame({"price": ["$1,234.50", "$5"]}), from_text=True)
+        generated = apply_dtypes(pd.DataFrame({"price": [98765.4, np.nan]}), types)
+        assert format_for_output(generated, types)["price"].tolist()[0] == "$98,765.40"
+
+    def test_text_input_dataframe_gets_its_text_back(self) -> None:
+        df = pd.DataFrame({"price": ["1.234,50 €", "5,00 €"]})
+        converted, types = read_columns(df, from_text=False, locale="de_DE")
+        assert str(converted["price"].dtype) == "Float64"
+        restored = restore_input_dtypes(apply_dtypes(converted, types), types, locale="de_DE")
+        assert restored["price"].tolist() == ["1.234,50 €", "5,00 €"]
 
     def test_generated_records_get_input_dtypes(self) -> None:
         _, types = read_columns(

@@ -509,8 +509,8 @@ Safe Synthesizer decides once, when it loads the data, how each column's values 
 | Value type | Values |
 | ---------- | ------ |
 | empty | Every value is missing. |
-| integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
-| decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
+| integer | Whole numbers with no leading zero or `+` sign, such as `12345`, or formatted whole numbers such as `$1,234,567`. Blanks stay blank. |
+| decimal | Decimal numbers with at most 15 significant digits, plain or formatted such as `$1,234.50`, `12.5%` or `1.5E3`. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
 | datetime | Dates or date-times that one format reads and writes back exactly, such as `2024-01-15`. All-digit values such as `20240115` are never dates. |
 | text | Anything else, such as ZIP codes like `02054`, names and free text. |
 
@@ -521,13 +521,38 @@ Spaces around a number or date, as in a file written with `, ` between fields, a
 
 A date such as `01/02/2024` can be read day first or month first. If every value fits both,
 the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first). A column whose dates have different UTC offsets is kept as text. In a
+`de_DE` (day first). The locale's short date format in the Unicode CLDR data decides which.
+A column whose dates have different UTC offsets is kept as text. In a
 column with one offset, a generated date with another offset is written with the column's, so
 `09:00Z` becomes `14:00+05:00`.
 
 A column that PII replacement rewrites becomes text, such as `PT-456503` replacing integer IDs,
 and evaluation compares the original column as text too. A date column stays a date column when
 its new dates are written in its own format or in the replacement plan's date format.
+
+#### Currency and formatted numbers
+
+A column whose values all share one number format is read as numbers, and the synthetic data is
+written back in that format. The format is saved as a Unicode (LDML) number pattern, the
+syntax spreadsheet number formats also use:
+
+| Input values | Type | Pattern | Stored as |
+| ------------ | ---- | ------- | --------- |
+| `$1,234.50`, `$5` | decimal | `$#,##0.00` | 1234.5, 5.0 (written back `$5.00`) |
+| `$1,234,567`, `$5` | integer | `$#,##0` | 1234567, 5 |
+| `USD 1,234.50` | decimal | `'USD '#,##0.00` | 1234.5 |
+| `12.5%`, `5.0%` | decimal | `0.0%` | 0.125, 0.05 |
+| `(5.00)`, `1,234.00` | decimal | `#,##0.00;(#,##0.00)` | -5.0, 1234.0 |
+| `1.5E3`, `2.0E-1` | decimal | `0.0E0` | 1500.0, 0.2 |
+
+The text before or after the number may only be a currency sign such as `$` or `€`, a currency
+code such as `USD`, or `%`, so codes such as `Q1` or `Room 5` stay text. Every value must be
+written back exactly by the pattern, apart from added trailing zeros.
+
+The pattern says where separators go; `data.locale` decides which characters they are. With no
+locale, `,` separates thousands and `.` starts the decimals, and a column that reads as other
+numbers the German way, such as `1,234` (1234 in English, 1.234 in German), stays text. With
+`data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5, and they are written back the same way.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
 only its text columns are read with the rules above. Its date columns are written as
