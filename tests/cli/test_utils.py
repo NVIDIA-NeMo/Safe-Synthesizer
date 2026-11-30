@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.cli.settings import CLISettings
@@ -21,6 +20,7 @@ from nemo_safe_synthesizer.cli.utils import (
 )
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import LLMConfig, ReplacePiiConfig
+from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
 
 
 @pytest.fixture
@@ -106,11 +106,10 @@ class TestCommonSetupDatasetRegistry:
         _, _, df, _ = common_setup(settings)
 
         # Verify the common_setup completed successfully
-        assert df is not None
-        assert isinstance(df, pd.DataFrame)
-        # Dataset should be loaded directly from the data_source
-        assert list(df.columns) == ["col1", "col2"]
-        assert len(df) == 2
+        # A CSV is handed to the SDK as its bytes, which the SDK reads with every cell as text.
+        assert isinstance(df, CsvSource)
+        assert list(df.read_text().columns) == ["col1", "col2"]
+        assert len(df.read_text()) == 2
 
     def test_load_other_url_with_registry(
         self,
@@ -127,10 +126,10 @@ class TestCommonSetupDatasetRegistry:
         _, _, df, _ = common_setup(settings)
 
         # Verify the common_setup completed successfully
-        assert df is not None
-        assert isinstance(df, pd.DataFrame)
-        assert list(df.columns) == ["col1", "col2"]
-        assert len(df) == 2
+        # A CSV is handed to the SDK as its bytes, which the SDK reads with every cell as text.
+        assert isinstance(df, CsvSource)
+        assert list(df.read_text().columns) == ["col1", "col2"]
+        assert len(df.read_text()) == 2
 
     def test_load_dataset_by_name_from_registry(
         self,
@@ -146,10 +145,10 @@ class TestCommonSetupDatasetRegistry:
         _, _, df, _ = common_setup(settings)
 
         # Verify dataset was loaded from registry
-        assert df is not None
-        assert isinstance(df, pd.DataFrame)
-        assert list(df.columns) == ["col1", "col2"]
-        assert len(df) == 2
+        # A CSV is handed to the SDK as its bytes, which the SDK reads with every cell as text.
+        assert isinstance(df, CsvSource)
+        assert list(df.read_text().columns) == ["col1", "col2"]
+        assert len(df.read_text()) == 2
 
     def test_load_dataset_with_base_url(
         self,
@@ -165,10 +164,10 @@ class TestCommonSetupDatasetRegistry:
         _, _, df, _ = common_setup(settings)
 
         # Verify dataset was loaded with base_url resolution
-        assert df is not None
-        assert isinstance(df, pd.DataFrame)
-        assert list(df.columns) == ["x", "y", "z"]
-        assert len(df) == 2
+        # A CSV is handed to the SDK as its bytes, which the SDK reads with every cell as text.
+        assert isinstance(df, CsvSource)
+        assert list(df.read_text().columns) == ["x", "y", "z"]
+        assert len(df.read_text()) == 2
 
     def test_apply_dataset_overrides_to_config(
         self,
@@ -255,8 +254,9 @@ class TestCommonSetupDatasetRegistry:
 
         _, config, df, _ = common_setup(settings, resume=True)
 
-        assert df is not None
-        assert list(df.columns) == ["x", "y", "z"]
+        # A CSV is handed to the SDK as its bytes, which the SDK reads with every cell as text.
+        assert isinstance(df, CsvSource)
+        assert list(df.read_text().columns) == ["x", "y", "z"]
         assert config.generation.num_records == 1000
         assert config.generation.temperature == 0.7
 
@@ -332,9 +332,10 @@ class TestCommonSetupWithoutRegistry:
 
         _, _, df, _ = common_setup(settings)
 
-        assert df is not None
-        assert list(df.columns) == ["col1", "col2"]
-        assert len(df) == 2
+        assert isinstance(df, CsvSource)
+        text = df.read_text()
+        assert list(text.columns) == ["col1", "col2"]
+        assert len(text) == 2
 
     def test_apply_cli_overrides_without_registry(
         self,
@@ -536,7 +537,7 @@ class TestCommonSetupReturnValues:
         assert logger is patched_common_setup_dependencies["logger"]
         # Config should be SafeSynthesizerParameters
         assert isinstance(config, SafeSynthesizerParameters)
-        # DataFrame loaded from CSV
-        assert isinstance(df, pd.DataFrame)
+        # A CSV is kept as its bytes for the SDK to read as text
+        assert isinstance(df, CsvSource)
         # Workdir is mocked
         assert workdir is patched_common_setup_dependencies["workdir"]

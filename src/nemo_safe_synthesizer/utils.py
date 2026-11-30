@@ -22,6 +22,7 @@ import pandas as pd
 from pandas import DataFrame
 from typing_extensions import TypeIs
 
+from .data_processing.record_utils import dataset_to_pandas
 from .data_processing.stats import Statistics
 from .observability import get_logger
 
@@ -243,7 +244,7 @@ def grouped_train_test_split(
         failure.
     """
     # Convert to pandas for group operations
-    df = dataset.to_pandas()
+    df = dataset_to_pandas(dataset)
     assert isinstance(df, pd.DataFrame)
     # importing like this to avoid a dep for testing on the sdk side
     from .holdout import holdout as nss_holdout

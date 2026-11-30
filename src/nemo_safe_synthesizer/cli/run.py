@@ -37,6 +37,7 @@ from .wandb_setup import publish_evaluation_report
 if TYPE_CHECKING:
     import pandas as pd
 
+    from ..data_processing.csv_source import CsvSource
     from ..sdk.library_builder import SafeSynthesizer
     from .artifact_structure import Workdir
 
@@ -347,7 +348,7 @@ def _run_validate_and_render(
     settings: CLISettings,
     workdir: Workdir,
     config: SafeSynthesizerParameters,
-    data: pd.DataFrame,
+    data: pd.DataFrame | CsvSource,
 ) -> None:
     """Run preflight in validate mode and render the resulting report.
 
@@ -378,6 +379,15 @@ def _run_validate_and_render(
     from ..preflight import get_registry
 
     if nss.preflight_report is not None:
+        import pandas as pd
+
+        from ..data_processing.csv_source import CsvSource
+
+        # The builder holds the loaded DataFrame once it has read the data source.
+        if isinstance(nss._data_source, pd.DataFrame):
+            data = nss._data_source
+        elif isinstance(data, CsvSource):
+            data = data.read_text()
         render_preflight_report(
             nss.preflight_report,
             registry=get_registry(),

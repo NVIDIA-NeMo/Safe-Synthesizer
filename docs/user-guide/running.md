@@ -499,8 +499,34 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- CSV path (SDK): `.with_data_source("data.csv")` -- loaded via `pd.read_csv`; for non-CSV formats, load into a DataFrame first
+- CSV path (SDK): `.with_data_source("data.csv")` -- read with every cell as text; for non-CSV formats, load into a DataFrame first
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
+
+### Column types
+
+Safe Synthesizer decides once, when it loads the data, how each column's values are stored:
+
+| Type | Values |
+| ---- | ------ |
+| empty | Every value is missing. |
+| integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
+| decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
+| datetime | Dates or date-times that one format reads and writes back exactly, such as `2024-01-15`. All-digit values such as `20240115` are never dates. |
+| text | Anything else, such as ZIP codes like `02054`, names and free text. |
+
+A CSV file is read with every cell as text, so values are written back as they appeared:
+`02054` stays `02054`, and an integer column with blanks is not written as `12345.0`. Empty
+cells and strings such as `N/A`, `NA`, `None` and `nan` count as missing, as in `pd.read_csv`.
+
+A date such as `01/02/2024` can be read day first or month first. If every value fits both,
+the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
+`de_DE` (day first).
+
+A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
+only its text columns are read with the rules above. To have every column typed by these rules,
+load it with `pd.read_csv(path, dtype=str, keep_default_na=False)`. A pandas `category` column
+is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
+it as `category` again.
 
 ### Grouping and Ordering
 
@@ -1168,10 +1194,11 @@ safe-synthesizer run --config config.yaml --data-source data.csv --run-path ./my
 │   ├── evaluation_report_data.json  # evaluation results as JSON
 │   └── evaluation_metrics.json      # machine-readable metrics
 ├── dataset/
-│   ├── training.csv
-│   ├── test.csv
+│   ├── training.parquet
+│   ├── test.parquet
+│   ├── column_types.json            # each column's dtype and format, decided at load
 │   ├── validation.csv               # when training.validation_ratio > 0
-│   └── transformed_training.csv     # when PII replacement transforms the data
+│   └── transformed_training.parquet # when PII replacement transforms the data
 └── logs/
     └── <phase>.jsonl                # e.g. end_to_end.jsonl or train.jsonl
 ```

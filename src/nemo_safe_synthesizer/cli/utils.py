@@ -207,7 +207,7 @@ def common_setup(
     quiet: bool = False,
     run_name: str | None = None,
     load_data: bool = True,
-) -> tuple["CategoryLogger", SafeSynthesizerParameters, pd.DataFrame | None, Workdir]:
+) -> tuple["CategoryLogger", SafeSynthesizerParameters, pd.DataFrame | CsvSource | None, Workdir]:
     """Common setup for all run commands using unified CLISettings.
 
     The setup order is:
@@ -275,19 +275,20 @@ def common_setup(
     # test_overrides_config_registry_and_cli for examples of how the resolution
     # is expected to work.
     synthesis_overrides: dict[str, Any] | None = dict()
-    df: pd.DataFrame | None = None
+    df: pd.DataFrame | CsvSource | None = None
     if settings.data_source:
         dataset_info = dataset_registry.get_dataset(settings.data_source)
         if not resume:
             synthesis_overrides = merge_dicts(synthesis_overrides, dataset_info.overrides or dict())
         if load_data:
-            df = dataset_info.fetch()
+            # A CSV is kept as its bytes, so the SDK reads every cell as text and decides each column's type.
+            csv_source = dataset_info.fetch_csv_source()
+            df = dataset_info.fetch() if csv_source is None else csv_source
     elif resume:
         # For generate-only runs without --data-source, verify cached dataset exists.
-        # test.csv may legitimately be absent when holdout=0.
-        cached_training = workdir.source_dataset.training
-        assert isinstance(cached_training, Path)
-        if not cached_training.exists():
+        # The test split may legitimately be absent when holdout=0. Older runs cached the splits as CSV.
+        source_dataset = workdir.source_dataset
+        if not (source_dataset.training.exists() or source_dataset.legacy_training.exists()):
             raise click.ClickException(
                 f"No cached dataset found in workdir: {workdir.source_dataset.path}\n\n"
                 "Either provide --data-source to load a dataset, or ensure the workdir "

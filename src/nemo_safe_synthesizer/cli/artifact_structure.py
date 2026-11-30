@@ -373,6 +373,9 @@ class _DatasetDir(BoundDir):
         test: Path
         validation: Path
         transformed_training: Path
+        column_types: Path
+        legacy_training: Path
+        legacy_test: Path
 
 
 @dataclass
@@ -401,10 +404,11 @@ class Workdir:
           - evaluation_report_data.json  (evaluation results as JSON)
           - evaluation_metrics.json      (machine-readable metrics)
         - dataset/
-          - training.csv
-          - test.csv
+          - training.parquet
+          - test.parquet
+          - column_types.json            (each column's dtype and pattern, from layer 1)
           - validation.csv               (when training.validation_ratio > 0)
-          - transformed_training.csv     (when PII replacement transforms the data)
+          - transformed_training.parquet (when PII replacement transforms the data)
         - logs/
           - <phase>.jsonl                (e.g. end_to_end.jsonl or train.jsonl)
 
@@ -477,10 +481,14 @@ class Workdir:
     # Dataset directory structure
     dataset = DirNode[_DatasetDir](
         "dataset",
-        training=FileNode("training.csv"),
-        test=FileNode("test.csv"),
+        training=FileNode("training.parquet"),
+        test=FileNode("test.parquet"),
         validation=FileNode("validation.csv"),
-        transformed_training=FileNode("transformed_training.csv"),
+        transformed_training=FileNode("transformed_training.parquet"),
+        column_types=FileNode("column_types.json"),
+        # Runs before column types were saved cached their splits as CSV; resuming them still reads these.
+        legacy_training=FileNode("training.csv"),
+        legacy_test=FileNode("test.csv"),
     )
     """Location and contents of dataset directory structure."""
 
@@ -636,7 +644,7 @@ class Workdir:
         return self.adapter_path
 
     @property
-    def source_dataset(self) -> BoundDir:
+    def source_dataset(self) -> _DatasetDir:
         """Source dataset directory (from parent workdir if available)."""
         if self._parent_workdir is not None:
             return self._parent_workdir.dataset
