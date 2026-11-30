@@ -14,13 +14,22 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from ..cli.artifact_structure import Workdir
+from ..cli.artifact_structure import Workdir, _DatasetDir
 from ..config import (
     SafeSynthesizerParameters,
 )
 from ..config.evaluation_report_data import EvaluationReportData
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
+from ..data_processing.column_types import (
+    ColumnTypes,
+    Dtype,
+    apply_column_types,
+    format_for_output,
+    restore_input_dtypes,
+    strptime_pattern,
+)
+from ..data_processing.record_utils import read_parquet, write_parquet
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
 from ..errors import InternalError, ParameterError
 from ..llm.utils import get_device_name
@@ -372,19 +381,13 @@ class SafeSynthesizer(ConfigBuilder):
         # Always prefer cached train/test splits to preserve the exact split from training.
         # This ensures evaluation metrics are consistent and privacy guarantees are maintained.
         # Only fall back to with_data_source() data if cached files are missing.
-        training_path = self._workdir.source_dataset.training
-        test_path = self._workdir.source_dataset.test
-        assert isinstance(training_path, Path) and isinstance(test_path, Path)
-        if training_path.exists():
+        source_dataset = self._workdir.source_dataset
+        if source_dataset.training.exists() or source_dataset.legacy_training.exists():
             logger.info("Loading cached train/test split from training run")
-            # training_path persists the original training split for evaluation.
-            self._original_training_df = pd.read_csv(training_path)
-            # test.csv may not exist (holdout=0) or may be empty (old runs with holdout=0).
-            if test_path.exists() and test_path.stat().st_size > 0:
-                self._test_df = pd.read_csv(test_path)
-            else:
+            # The training split persists the original training split for evaluation.
+            self._original_training_df, self._test_df, self._column_types = _read_cached_splits(source_dataset)
+            if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
-                self._test_df = None
             # Mark that we have fully loaded from the saved run, including cached splits.
             self._loaded_from_save_path = True
         elif self._data_source is not None:
@@ -562,6 +565,27 @@ class SafeSynthesizer(ConfigBuilder):
             logger.info(f"Saved PII-replaced data to {replacement_output_path}")
         return result
 
+    def _use_layer1_timestamp_format(self) -> None:
+        """Give time series the timestamp format layer 1 found, unless the user set one.
+
+        Layer 1 saves a DATETIME column's strftime format after checking that it reads and prints
+        back every value, so time series no longer guesses the format from the first timestamp.
+        """
+        config = self._nss_config
+        if config is None or self._column_types is None:
+            return
+        time_series = config.time_series
+        if not time_series.is_timeseries or time_series.timestamp_format is not None:
+            return
+        column = self._column_types.get(time_series.timestamp_column or "")
+        if column is None or column.dtype != Dtype.DATETIME or column.pattern is None:
+            return
+        timestamp_format = strptime_pattern(column.pattern)
+        logger.info(f"Using timestamp format {timestamp_format!r} for time-series column {column.name!r}")
+        self._nss_config = config.model_copy(
+            update={"time_series": time_series.model_copy(update={"timestamp_format": timestamp_format})}
+        )
+
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
 
@@ -634,6 +658,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         self._resolve_nss_config()
         self._resolve_datasource()
+        self._use_layer1_timestamp_format()
         workdir = self._workdir
         if workdir is None:
             raise InternalError("SafeSynthesizer workdir is unavailable")
@@ -755,14 +780,17 @@ class SafeSynthesizer(ConfigBuilder):
         # reloaded by load_from_save_path and used for evaluation metrics.
         assert self._workdir is not None
         self._workdir.ensure_directories()
-        # ``training.csv`` is the canonical persisted original training split.
-        self._original_training_df.to_csv(self._workdir.dataset.training, index=False)
+        # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
+        # each column's layer 1 dtype, so resuming reads the same values back.
+        write_parquet(self._original_training_df, self._workdir.dataset.training)
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
             # inspection only -- we don't need it in the generation or evaluation phase.
-            self._training_df.to_csv(self._workdir.dataset.transformed_training, index=False)
+            write_parquet(self._training_df, self._workdir.dataset.transformed_training)
         if self._test_df is not None:
-            self._test_df.to_csv(self._workdir.dataset.test, index=False)
+            write_parquet(self._test_df, self._workdir.dataset.test)
+        if self._column_types is not None:
+            self._column_types.save(self._workdir.dataset.column_types)
         return self
 
     @traced("SafeSynthesizer.train", category=LogCategory.RUNTIME)
@@ -863,6 +891,10 @@ class SafeSynthesizer(ConfigBuilder):
             self.generator.generate()
         finally:
             self.generator.teardown()
+        gen_results = self.generator.gen_results
+        if self._column_types is not None and gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
+            # Generated records are read from JSON; give each column the dtype layer 1 gave the input.
+            gen_results.df = apply_column_types(gen_results.df, self._column_types)
         self._generated = True
         return self
 
@@ -932,6 +964,9 @@ class SafeSynthesizer(ConfigBuilder):
             report=report,
             generate_results=self.generator.gen_results,
         )
+        if self._column_types is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
+            # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
+            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._column_types)
         return self
 
     def run(self, output_file: Path | str | None = None) -> None:
@@ -1005,7 +1040,11 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        self.results.synthetic_data.to_csv(str(output_file), index=False)
+        synthetic_data = self.results.synthetic_data
+        if self._column_types is not None:
+            # DECIMAL columns are written with the decimal places of the input, so 12.5 is written 12.50.
+            synthetic_data = format_for_output(synthetic_data, self._column_types)
+        synthetic_data.to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report
@@ -1043,3 +1082,21 @@ class SafeSynthesizer(ConfigBuilder):
             except Exception:
                 logger.exception(f"Failed to save evaluation report data to {data_path}; continuing without it.")
         data_path.unlink(missing_ok=True)
+
+
+def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, ColumnTypes | None]:
+    """Read a training run's cached training and test splits and its column types.
+
+    Runs from before column types were saved cached their splits as CSV and have no column
+    types; their splits are read with pandas' type inference, as they were then. The test
+    split is missing, or an empty CSV in older runs, when holdout was disabled.
+    """
+    if dataset_dir.training.exists():
+        training = read_parquet(dataset_dir.training)
+        test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
+        types_path = dataset_dir.column_types
+        return training, test, ColumnTypes.load(types_path) if types_path.exists() else None
+    training = pd.read_csv(dataset_dir.legacy_training)
+    legacy_test = dataset_dir.legacy_test
+    test = pd.read_csv(legacy_test) if legacy_test.exists() and legacy_test.stat().st_size > 0 else None
+    return training, test, None

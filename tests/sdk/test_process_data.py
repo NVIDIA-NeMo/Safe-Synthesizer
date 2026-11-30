@@ -229,7 +229,7 @@ class TestProcessDataPiiSeparation:
         fixture_process_data_setup_without_pii,
         fixture_workdir,
     ):
-        """Without PII replacement, no ``transformed_training.csv`` is written."""
+        """Without PII replacement, no ``transformed_training.parquet`` is written."""
         builder, train_split, test_split, _, _ = fixture_process_data_setup_without_pii
         _wire_process_data_mocks(
             mock_holdout_cls, mock_resolver_cls, mock_metadata_cls, builder, train_split, test_split
@@ -237,13 +237,13 @@ class TestProcessDataPiiSeparation:
 
         builder.process_data()
 
-        training_csv = fixture_workdir.dataset.training
-        assert training_csv.exists()
-        saved_training = pd.read_csv(training_csv)
+        training_path = fixture_workdir.dataset.training
+        assert training_path.exists()
+        saved_training = pd.read_parquet(training_path)
         pd.testing.assert_frame_equal(saved_training, train_split)
+        assert fixture_workdir.dataset.column_types.exists()
 
-        transformed_csv = fixture_workdir.dataset.transformed_training
-        assert not transformed_csv.exists()
+        assert not fixture_workdir.dataset.transformed_training.exists()
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
@@ -297,9 +297,11 @@ class TestProcessDataPiiSeparation:
         assert builder._column_statistics is not None
         assert builder._column_statistics["patient_name"].detected_entity_counts == {"full_name": len(train_split)}
         assert builder._pii_replacer_time is not None
-        pd.testing.assert_frame_equal(pd.read_csv(fixture_workdir.dataset.training), train_split)
-        pd.testing.assert_frame_equal(pd.read_csv(fixture_workdir.dataset.transformed_training), builder._training_df)
-        pd.testing.assert_frame_equal(pd.read_csv(fixture_workdir.dataset.test), test_split.reset_index(drop=True))
+        pd.testing.assert_frame_equal(pd.read_parquet(fixture_workdir.dataset.training), train_split)
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(fixture_workdir.dataset.transformed_training), builder._training_df
+        )
+        pd.testing.assert_frame_equal(pd.read_parquet(fixture_workdir.dataset.test), test_split.reset_index(drop=True))
         persisted = SafeSynthesizerParameters.from_yaml(
             fixture_workdir.run_dir / "safe-synthesizer-config.yaml"
         ).replace_pii
@@ -570,7 +572,7 @@ class TestLoadFromSavePath:
     ) -> tuple[Workdir, pd.DataFrame, pd.DataFrame]:
         """Create a workdir with cached dataset files on disk.
 
-        Writes the original training data to ``training.csv``.
+        Writes the original training data to ``training.parquet``.
         """
         workdir = Workdir(base_path=tmp_path, config_name="test", dataset_name="data")
         workdir.ensure_directories()
@@ -580,8 +582,8 @@ class TestLoadFromSavePath:
             workdir,
         )
 
-        train_split.to_csv(workdir.dataset.training, index=False)
-        test_split.to_csv(workdir.dataset.test, index=False)
+        train_split.to_parquet(workdir.dataset.training, index=False)
+        test_split.to_parquet(workdir.dataset.test, index=False)
 
         # Write minimal config so load_from_save_path can parse it
         config = SafeSynthesizerParameters()
@@ -604,7 +606,7 @@ class TestLoadFromSavePath:
         fixture_sample_patient_dataframe,
         fixture_sample_patient_redacted_dataframe,
     ):
-        """``training.csv`` is loaded into ``_original_training_df`` in the resume flow."""
+        """``training.parquet`` is loaded into ``_original_training_df`` in the resume flow."""
         workdir, train_split, _ = self._prepare_workdir(
             tmp_path,
             fixture_sample_patient_dataframe,
@@ -981,13 +983,21 @@ class TestLoadFromSavePathHoldoutZero:
         self,
         tmp_path: Path,
         fixture_sample_patient_dataframe: pd.DataFrame,
+        *,
+        legacy: bool = False,
     ) -> tuple[Workdir, pd.DataFrame]:
-        """Create a workdir with only training.csv (no test.csv), simulating holdout=0."""
+        """Create a workdir with only a training split (no test split), simulating holdout=0.
+
+        ``legacy`` writes the training split as ``training.csv``, as runs did before Parquet.
+        """
         workdir = Workdir(base_path=tmp_path, config_name="test", dataset_name="data")
         workdir.ensure_directories()
 
         train_split = fixture_sample_patient_dataframe.copy()
-        train_split.to_csv(workdir.dataset.training, index=False)
+        if legacy:
+            train_split.to_csv(workdir.dataset.legacy_training, index=False)
+        else:
+            train_split.to_parquet(workdir.dataset.training, index=False)
 
         config = SafeSynthesizerParameters()
         config_path = workdir.config
@@ -1076,9 +1086,9 @@ class TestLoadFromSavePathHoldoutZero:
         ensures ``load_from_save_path`` treats it the same as a missing file
         rather than crashing with ``EmptyDataError``.
         """
-        workdir, train_split = self._prepare_workdir_no_holdout(tmp_path, fixture_sample_patient_dataframe)
-        # Simulate old behavior: empty 0-byte test.csv
-        test_csv = workdir.dataset.test
+        workdir, train_split = self._prepare_workdir_no_holdout(tmp_path, fixture_sample_patient_dataframe, legacy=True)
+        # Simulate old behavior: CSV splits and an empty 0-byte test.csv
+        test_csv = workdir.dataset.legacy_test
         assert isinstance(test_csv, Path)
         test_csv.touch()
 

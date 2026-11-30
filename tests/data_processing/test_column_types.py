@@ -1,0 +1,240 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from datasets import Dataset
+
+from nemo_safe_synthesizer.data_processing.column_types import (
+    ColumnTypes,
+    Dtype,
+    apply_column_types,
+    format_for_output,
+    missing_text_values,
+    read_columns,
+    restore_input_dtypes,
+)
+from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.record_utils import (
+    dataset_to_pandas,
+    normalize_dataframe,
+    read_parquet,
+    records_to_jsonl,
+    write_parquet,
+)
+
+
+def _read_one(values: list[str], *, locale: str | None = None) -> tuple[pd.Series, Dtype, str | None]:
+    """Read one text column and return its values, dtype and pattern."""
+    df, types = read_columns(pd.DataFrame({"c": values}), from_text=True, locale=locale)
+    return df["c"], types["c"].dtype, types["c"].pattern
+
+
+@pytest.mark.unit
+class TestDtypeRules:
+    @pytest.mark.parametrize(
+        ("values", "expected"),
+        [
+            (["", "N/A", ""], Dtype.EMPTY),
+            (["12345", "", "-7", "0"], Dtype.INTEGER),
+            (["02054", "12345"], Dtype.TEXT),  # a leading zero keeps a ZIP code as text
+            (["+1", "2"], Dtype.TEXT),
+            (["-0", "1"], Dtype.TEXT),
+            (["123456789012345678901", "1"], Dtype.TEXT),  # beyond Int64
+            (["12.50", "3", ""], Dtype.DECIMAL),
+            (["007.5", "1.0"], Dtype.TEXT),
+            (["1.5e3", "2.0"], Dtype.TEXT),
+            (["1.1234567890123456", "1.0"], Dtype.TEXT),  # 17 significant digits
+            (["2024-01-15", "2024-02-28"], Dtype.DATETIME),
+            (["20240115", "20240116"], Dtype.INTEGER),  # all digits: never a date
+            (["1/2/2024", "3/4/2024"], Dtype.TEXT),  # unpadded: prints back as 01/02/2024
+            (["Ann Lee", "Bob"], Dtype.TEXT),
+        ],
+    )
+    def test_first_matching_rule_wins(self, values: list[str], expected: Dtype) -> None:
+        assert _read_one(values)[1] == expected
+
+    def test_integer_keeps_blanks_without_floats(self) -> None:
+        values, dtype, _ = _read_one(["12345", "", "7"])
+        assert dtype == Dtype.INTEGER
+        assert str(values.dtype) == "Int64"
+        assert values.tolist() == [12345, pd.NA, 7]
+
+    def test_decimal_saves_most_decimal_places_as_pattern(self) -> None:
+        values, dtype, pattern = _read_one(["12.50", "12.5", "3"])
+        assert (dtype, pattern, str(values.dtype)) == (Dtype.DECIMAL, "0.00", "Float64")
+
+    def test_text_values_are_kept_as_written(self) -> None:
+        values, _, _ = _read_one(["02054", "", "10001"])
+        assert values.iloc[0] == "02054"
+        assert pd.isna(values.iloc[1])
+
+    def test_datetime_keeps_text_and_saves_format(self) -> None:
+        values, dtype, pattern = _read_one(["2024-01-15 10:30:00", "2024-02-28 23:59:59"])
+        assert (dtype, pattern) == (Dtype.DATETIME, "%Y-%m-%d %H:%M:%S")
+        assert values.tolist() == ["2024-01-15 10:30:00", "2024-02-28 23:59:59"]
+
+    def test_iso_offsets_round_trip_with_extended_z(self) -> None:
+        _, dtype, pattern = _read_one(["2024-01-02T10:30:00+05:00", "2024-01-02T10:30:00Z"])
+        assert (dtype, pattern) == (Dtype.DATETIME, "%Y-%m-%dT%H:%M:%S%!z")
+
+    def test_iso_dates_with_small_days_are_not_ambiguous(self) -> None:
+        # pandas also proposes %Y-%d-%m for these; no locale writes dates that way.
+        assert _read_one(["2024-01-02", "2024-03-04"])[2] == "%Y-%m-%d"
+
+    @pytest.mark.parametrize(
+        ("locale", "dtype", "pattern"),
+        [
+            (None, Dtype.TEXT, None),
+            ("en_US", Dtype.DATETIME, "%m/%d/%Y"),
+            ("de_DE", Dtype.DATETIME, "%d/%m/%Y"),
+            ("en-GB.UTF-8", Dtype.DATETIME, "%d/%m/%Y"),
+            ("en", Dtype.TEXT, None),  # no region: can't tell
+        ],
+    )
+    def test_ambiguous_day_and_month_follow_locale(self, locale: str | None, dtype: Dtype, pattern: str | None) -> None:
+        assert _read_one(["01/02/2024", "03/04/2024", "12/11/2024"], locale=locale)[1:] == (dtype, pattern)
+
+    def test_unambiguous_day_first_needs_no_locale(self) -> None:
+        assert _read_one(["13/02/2024", "01/03/2024"])[1:] == (Dtype.DATETIME, "%d/%m/%Y")
+
+    def test_mixed_formats_stay_text(self) -> None:
+        assert _read_one(["2024-01-15", "01/15/2024"])[1] == Dtype.TEXT
+
+
+@pytest.mark.unit
+class TestMissingValues:
+    def test_default_na_strings_count_as_missing(self) -> None:
+        values, dtype, _ = _read_one(["1", "N/A", "None", "nan", ""])
+        assert dtype == Dtype.INTEGER
+        assert values.isna().sum() == 4
+
+    def test_keep_default_na_false_counts_only_empty_cells(self) -> None:
+        missing = missing_text_values(keep_default_na=False)
+        df, types = read_columns(pd.DataFrame({"c": ["1", "N/A", ""]}), from_text=True, missing_values=missing)
+        assert types["c"].dtype == Dtype.TEXT
+        assert df["c"].tolist()[:2] == ["1", "N/A"]
+
+    def test_user_na_values_add_to_defaults(self) -> None:
+        assert "-" in missing_text_values(["-"])
+        assert "N/A" in missing_text_values(["-"])
+
+
+@pytest.mark.unit
+class TestStats:
+    def test_counts(self) -> None:
+        _, types = read_columns(pd.DataFrame({"c": ["a b", "a b", "c", "", "d e f"]}), from_text=True)
+        stats = types["c"].stats
+        assert (stats.non_null_count, stats.null_count, stats.unique_count, stats.singleton_count) == (4, 1, 3, 2)
+        assert stats.mean_spaces == pytest.approx(1.0)
+
+
+@pytest.mark.unit
+class TestTypedInputs:
+    def test_category_columns_convert_to_base_type_and_restore(self) -> None:
+        df = pd.DataFrame(
+            {
+                "label": pd.Categorical(["a", "b", "a"]),
+                "code": pd.Categorical([1, 2, 1]),
+                "digits": pd.Categorical(["1", "2", "3"]),
+            }
+        )
+        converted, types = read_columns(df, from_text=False)
+        assert not any(isinstance(dtype, pd.CategoricalDtype) for dtype in converted.dtypes)
+        assert [types[name].input_dtype for name in df.columns] == ["category"] * 3
+        assert types["digits"].dtype == Dtype.INTEGER
+        # A value the input lacked is kept, not turned into a blank.
+        synthetic = pd.concat([converted, pd.DataFrame({"label": ["z"], "code": [3], "digits": [4]})])
+        restored = restore_input_dtypes(apply_column_types(synthetic, types), types)
+        assert all(isinstance(dtype, pd.CategoricalDtype) for dtype in restored.dtypes)
+        assert restored["label"].tolist()[-1] == "z"
+        assert restored["digits"].tolist() == ["1", "2", "3", "4"]
+
+    def test_numeric_and_datetime_columns_keep_their_types(self) -> None:
+        df = pd.DataFrame(
+            {
+                "n": [1, 2, 3],
+                "x": [1.5, np.nan, 2.0],
+                "flag": [True, False, True],
+                "when": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03"]),
+            }
+        )
+        converted, types = read_columns(df, from_text=False)
+        pd.testing.assert_frame_equal(converted, df)
+        assert [types[name].dtype for name in df.columns] == [
+            Dtype.INTEGER,
+            Dtype.DECIMAL,
+            Dtype.TEXT,
+            Dtype.DATETIME,
+        ]
+
+    def test_mixed_object_column_becomes_text(self) -> None:
+        converted, types = read_columns(pd.DataFrame({"m": [1, "a", None]}), from_text=False)
+        assert types["m"].dtype == Dtype.TEXT
+        assert converted["m"].tolist()[:2] == ["1", "a"]
+
+    def test_input_is_not_changed(self) -> None:
+        df = pd.DataFrame({"c": ["1", "2"]})
+        read_columns(df, from_text=True)
+        assert df["c"].tolist() == ["1", "2"]
+
+
+@pytest.mark.unit
+class TestRoundTrips:
+    def test_csv_output_matches_input_text(self) -> None:
+        text = pd.DataFrame(
+            {
+                "zip": ["02054", "10001", ""],
+                "id": ["12345", "", "7"],
+                "price": ["12.50", "3.00", "0.25"],
+                "day": ["2024-01-15", "2024-02-28", ""],
+            }
+        )
+        df, types = read_columns(text, from_text=True)
+        written = format_for_output(df, types).to_csv(index=False)
+        assert written == text.to_csv(index=False)
+
+    def test_generated_records_get_input_dtypes(self) -> None:
+        _, types = read_columns(pd.DataFrame({"id": ["1", ""], "price": ["1.50", "2"], "zip": ["02054", "1"]}), from_text=True)
+        generated = normalize_dataframe(pd.DataFrame({"id": [3.0, np.nan], "price": [2, 2.5], "zip": ["00123", None]}))
+        typed = apply_column_types(generated, types)
+        assert str(typed["id"].dtype) == "Int64"
+        assert typed["id"].tolist() == [3, pd.NA]
+        assert str(typed["price"].dtype) == "Float64"
+        assert typed["zip"].iloc[0] == "00123"
+
+    def test_parquet_keeps_dtypes(self, tmp_path: Path) -> None:
+        df, _ = read_columns(pd.DataFrame({"id": ["1", ""], "price": ["1.5", "2"], "zip": ["02054", ""]}), from_text=True)
+        write_parquet(df, tmp_path / "split.parquet")
+        pd.testing.assert_frame_equal(read_parquet(tmp_path / "split.parquet"), df)
+
+    def test_column_types_save_and_load(self, tmp_path: Path) -> None:
+        _, types = read_columns(pd.DataFrame({"day": ["2024-01-15"]}), from_text=True)
+        types.save(tmp_path / "column_types.json")
+        assert ColumnTypes.load(tmp_path / "column_types.json") == types
+
+    def test_datetime_parses_with_pattern(self) -> None:
+        df, types = read_columns(pd.DataFrame({"t": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]}), from_text=True)
+        parsed = types["t"].parse_datetimes(df["t"])
+        assert parsed.iloc[0] == pd.Timestamp("2024-01-02 10:30:00", tz="UTC")
+
+
+@pytest.mark.unit
+class TestModelText:
+    """Integer columns with blanks reach the model as integers, not as 12345.0."""
+
+    def test_records_to_jsonl_keeps_integers(self) -> None:
+        assert records_to_jsonl({"id": [12345, None]}) == '{"id":12345}\n{"id":null}\n'
+
+    def test_dataset_to_pandas_keeps_integers(self) -> None:
+        df, _ = read_columns(pd.DataFrame({"id": ["12345", ""]}), from_text=True)
+        assert str(dataset_to_pandas(Dataset.from_pandas(df))["id"].dtype) == "Int64"
+
+    def test_schema_types_nullable_integers(self) -> None:
+        df = pd.DataFrame({"id": pd.array(list(range(100)) + [None], dtype="Int64")})
+        assert make_json_schema(df)["properties"]["id"]["type"] == ["integer", "null"]

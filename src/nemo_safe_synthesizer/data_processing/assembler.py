@@ -12,7 +12,6 @@ from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -24,6 +23,7 @@ from transformers import PreTrainedTokenizer
 from .. import utils
 from ..config.parameters import SafeSynthesizerParameters
 from ..data_processing.record_utils import (
+    dataset_to_pandas,
     extract_records_from_jsonl_string,
     records_to_jsonl,
 )
@@ -456,7 +456,7 @@ class TrainingExampleAssembler(ABC):
         """Split the dataset into training and test sets."""
         if self.test_size is not None and self.test_size > 0:
             training_df, test_df = naive_train_test_split(
-                cast(pd.DataFrame, dataset.to_pandas()), test_size=self.test_size, random_state=self.seed
+                dataset_to_pandas(dataset), test_size=self.test_size, random_state=self.seed
             )
             self.training_dataset = Dataset.from_pandas(training_df)
             assert test_df is not None
@@ -1300,7 +1300,7 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         # `utils.grouped_train_test_split`. After the split we tokenize and perform the (potentially expensive) grouping step independently for
         # train and test.
         if test_size is not None and test_size > 0:
-            df_dataset = dataset.to_pandas()
+            df_dataset = dataset_to_pandas(dataset)
             assert isinstance(df_dataset, pd.DataFrame)
             train_raw, test_raw = grouped_train_test_split(
                 df_dataset,
