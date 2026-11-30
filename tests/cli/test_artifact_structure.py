@@ -359,7 +359,7 @@ class TestWorkdir:
         assert ds.test == ds.path / "test.parquet"
         assert ds.validation == ds.path / "validation.csv"
         assert ds.transformed_training == ds.path / "transformed_training.parquet"
-        assert ds.column_types == ds.path / "column_types.json"
+        assert ds.dataset_profile == ds.path / "dataset_profile.json"
         assert ds.legacy_training == ds.path / "training.csv"
         assert ds.legacy_test == ds.path / "test.csv"
 

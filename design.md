@@ -743,7 +743,7 @@ safe-synthesizer-artifacts/
         ├── dataset/
         │   ├── training.parquet
         │   ├── test.parquet
-        │   ├── column_types.json            # each column's dtype and format, decided at load
+        │   ├── dataset_profile.json            # each column's dtype and format, decided at load
         │   ├── validation.csv                  # when training.validation_ratio > 0
         │   └── transformed_training.parquet    # when PII replacement transforms the data
         └── logs/
