@@ -13,6 +13,7 @@ import pytest
 from datasets import Dataset
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     DatasetProfile,
@@ -310,7 +311,7 @@ class TestProfileShape:
         _, profile = read_columns(pd.DataFrame({"c": ["a", "b"]}), from_text=True)
         column = profile["c"]
         assert (column.entity_type, column.categorical, column.replace, column.evaluate_quality) == (
-            "other",
+            EntityType.OTHER,
             False,
             False,
             True,
@@ -319,12 +320,14 @@ class TestProfileShape:
     def test_json_round_trip_includes_every_field(self, tmp_path: Path) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
         changed = profile.model_copy(
-            update={"columns": [profile["c"].model_copy(update={"entity_type": "gender", "categorical": True})]}
+            update={
+                "columns": [profile["c"].model_copy(update={"entity_type": EntityType.GENDER, "categorical": True})]
+            }
         )
         changed.save(tmp_path / "dataset_profile.json")
         loaded = DatasetProfile.load(tmp_path / "dataset_profile.json")
         assert loaded == changed
-        assert (loaded["c"].entity_type, loaded["c"].categorical) == ("gender", True)
+        assert (loaded["c"].entity_type, loaded["c"].categorical) == (EntityType.GENDER, True)
 
     def test_older_file_without_later_fields_still_loads(self, tmp_path: Path) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)

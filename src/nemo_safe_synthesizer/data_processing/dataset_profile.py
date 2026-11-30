@@ -49,11 +49,11 @@ import pandas as pd
 from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
 from pydantic import BaseModel, Field
 
+from ..config.replace_pii import EntityType
 from ..observability import get_logger
 from .actions.dates import strftime_extra
 
 __all__ = [
-    "DEFAULT_ENTITY_TYPE",
     "DEFAULT_MISSING_TEXT",
     "ColumnStats",
     "ColumnProfile",
@@ -83,9 +83,6 @@ DEFAULT_MISSING_TEXT = frozenset(
     }
 )  # fmt: skip
 """Cell texts ``pd.read_csv`` reads as missing by default, besides the empty cell."""
-
-DEFAULT_ENTITY_TYPE = "other"
-"""Entity type of a column with no known meaning, and of every column until layer 2 exists."""
 
 _INTEGER_RE = r"-?(?:0|[1-9][0-9]*)"
 _DECIMAL_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
@@ -142,8 +139,8 @@ class ColumnProfile(BaseModel):
 
     name: str = Field(description="Column name.")
     dtype: Dtype = Field(description="How the column's values are stored. Set by layer 1 only; never changed later.")
-    entity_type: str = Field(
-        default=DEFAULT_ENTITY_TYPE,
+    entity_type: EntityType = Field(
+        default=EntityType.OTHER,
         description=(
             "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
             "known meaning applies. Set by layer 2 and revised by layer 3, in later PRs; 'other' until then."

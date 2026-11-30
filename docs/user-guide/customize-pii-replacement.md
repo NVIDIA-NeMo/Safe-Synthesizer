@@ -149,6 +149,10 @@ are only recognized by discovery so it does not mistake them for PII.
 | `free_text` | PII inside the text | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
+| `other` | Kept | None |
+
+`other` means a column has no known meaning. It is the default in the dataset
+profile; discovery does not assign it yet.
 
 ## Patterns
 
