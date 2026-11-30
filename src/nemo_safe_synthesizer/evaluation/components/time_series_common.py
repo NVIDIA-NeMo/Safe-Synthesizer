@@ -21,9 +21,9 @@ import pandas as pd
 import plotly.graph_objects as go
 from pydantic import Field
 
-from ...artifacts.analyzers.field_features import FieldType
 from ...config.evaluation_report_data import TimeSeriesMetric
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import ValueType
 from ...defaults import PSEUDO_GROUP_COLUMN
 from ...evaluation.assets.text.multi_modal_tooltips import tooltips
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
@@ -171,10 +171,15 @@ def select_value_columns(
             return [], f"Invalid {label} value columns: " + "; ".join(invalid), []
         return list(dict.fromkeys(value_columns)), None, []
     reserved = {timestamp_column, group_column, PSEUDO_GROUP_COLUMN}
+    # Autocorrelation scores every scored INTEGER and DECIMAL column, categorical or not.
+    profile = datasets.dataset_profile
     candidates = sorted(
-        column
-        for column in datasets.get_columns_of_type({FieldType.NUMERIC}, based_on="training")
-        if column not in reserved
+        column.name
+        for column in (profile.columns if profile is not None else [])
+        if column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
+        and column.evaluate_quality
+        and column.name in datasets.training.columns
+        and column.name not in reserved
     )
     columns: list[str] = []
     excluded: list[str] = []

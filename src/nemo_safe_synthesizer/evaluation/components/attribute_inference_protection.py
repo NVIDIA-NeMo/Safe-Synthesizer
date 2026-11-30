@@ -23,6 +23,7 @@ from sklearn.preprocessing import QuantileTransformer
 
 from ...config.evaluate import QUASI_IDENTIFIER_COUNT
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import DatasetProfile
 from ...observability import get_logger
 from ..components.component import Component
 from ..data_model.evaluation_datasets import EvaluationDatasets
@@ -63,6 +64,7 @@ class AttributeInferenceProtection(Component):
             training_df=evaluation_datasets.training,
             synthetic_df=evaluation_datasets.synthetic,
             quasi_identifier_count=quasi_identifier_count,
+            dataset_profile=evaluation_datasets.dataset_profile,
         )
         return AttributeInferenceProtection(score=score, col_accuracy_df=col_accuracy_df)
 
@@ -320,6 +322,7 @@ class AttributeInferenceProtection(Component):
         training_df: pd.DataFrame,
         synthetic_df: pd.DataFrame,
         quasi_identifier_count: int,
+        dataset_profile: DatasetProfile | None = None,
     ) -> tuple[EvaluationScore, pd.DataFrame | None]:
         """Core attribute inference attack implementation.
 
@@ -331,6 +334,7 @@ class AttributeInferenceProtection(Component):
             training_df: Training dataframe.
             synthetic_df: Synthetic dataframe.
             quasi_identifier_count: Number of columns to use as quasi-identifiers.
+            dataset_profile: The job's dataset profile, which says which columns are free text.
 
         Returns:
             Tuple of (overall protection score, per-column accuracy dataframe).
@@ -372,7 +376,7 @@ class AttributeInferenceProtection(Component):
             numeric_columns = [column for column in training_df.columns if column not in nominal_columns]
 
             # Now separate out the text columns from the nominal
-            text_columns = find_text_fields(training_df[nominal_columns])
+            text_columns = find_text_fields(training_df[nominal_columns], dataset_profile)
             nominal_columns = [x for x in nominal_columns if x not in text_columns]
 
             # If there are text columns, create an embedder

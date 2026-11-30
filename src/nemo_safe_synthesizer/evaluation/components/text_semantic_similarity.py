@@ -22,7 +22,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from ...artifacts.analyzers.field_features import FieldType
+from ...artifacts.base.fields import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.components.component import Component

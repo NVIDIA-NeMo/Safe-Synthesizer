@@ -42,6 +42,7 @@ from ..cli.artifact_structure import BoundDir
 from ..config.autoconfig import AutoConfigResolver
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
+from ..data_processing.dataset_profile import DatasetProfile
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
 from ..data_processing.record_utils import dataset_to_pandas
 from ..defaults import (
@@ -695,6 +696,11 @@ class HuggingFaceBackend(TrainingBackend):
             }
             logger.user.info("", extra=extra)
 
+    def _saved_dataset_profile(self) -> DatasetProfile | None:
+        """Return the dataset profile ``process_data`` saved in the workdir, or None outside a full job."""
+        path = self.workdir.dataset.dataset_profile
+        return DatasetProfile.load(path) if path.exists() else None
+
     def prepare_training_data(self) -> None:
         """Validate, preprocess, and tokenize the training dataset.
 
@@ -725,7 +731,8 @@ class HuggingFaceBackend(TrainingBackend):
         hf_dataset = Dataset.from_pandas(training_df, preserve_index=False)
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
         schema_df = training_df.drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
-        self.dataset_schema = make_json_schema(schema_df)
+        # The job's profile says which columns are categorical; the allowed values come from the training split.
+        self.dataset_schema = make_json_schema(schema_df, self._saved_dataset_profile())
         self.training_df = training_df
         self.test_df = test_df
 
