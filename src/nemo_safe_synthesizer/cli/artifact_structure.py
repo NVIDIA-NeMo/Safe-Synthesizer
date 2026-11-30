@@ -372,7 +372,7 @@ class _DatasetDir(BoundDir):
         training: Path
         test: Path
         transformed_training: Path
-        column_types: Path
+        dataset_profile: Path
         legacy_training: Path
         legacy_test: Path
 
@@ -405,7 +405,7 @@ class Workdir:
         - dataset/
           - training.parquet
           - test.parquet
-          - column_types.json            (each column's dtype and pattern, from layer 1)
+          - dataset_profile.json            (each column's dtype and pattern, from layer 1)
           - transformed_training.parquet (when PII replacement transforms the data)
         - logs/
           - <phase>.jsonl                (e.g. end_to_end.jsonl or train.jsonl)
@@ -482,8 +482,8 @@ class Workdir:
         training=FileNode("training.parquet"),
         test=FileNode("test.parquet"),
         transformed_training=FileNode("transformed_training.parquet"),
-        column_types=FileNode("column_types.json"),
-        # Runs before column types were saved cached their splits as CSV; resuming them still reads these.
+        dataset_profile=FileNode("dataset_profile.json"),
+        # Runs before the dataset profile was saved cached their splits as CSV; resuming them still reads these.
         legacy_training=FileNode("training.csv"),
         legacy_test=FileNode("test.csv"),
     )

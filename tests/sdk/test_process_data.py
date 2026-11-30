@@ -322,7 +322,7 @@ class TestProcessDataPiiSeparation:
         assert training_path.exists()
         saved_training = pd.read_parquet(training_path)
         pd.testing.assert_frame_equal(saved_training, train_split)
-        assert fixture_workdir.dataset.column_types.exists()
+        assert fixture_workdir.dataset.dataset_profile.exists()
 
         assert not fixture_workdir.dataset.transformed_training.exists()
 

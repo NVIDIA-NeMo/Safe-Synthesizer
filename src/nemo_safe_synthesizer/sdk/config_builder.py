@@ -28,8 +28,8 @@ from ..config.unknown_fields import (
     validate_unknown_fields,
 )
 from ..configurator.parameters import Parameters
-from ..data_processing.column_types import ColumnTypes, missing_text_values, read_columns
 from ..data_processing.csv_source import CsvSource
+from ..data_processing.dataset_profile import DatasetProfile, missing_text_values, read_columns
 from ..telemetry import _telemetry_enabled
 
 DataSource = pd.DataFrame | str | CsvSource
@@ -92,7 +92,7 @@ class ConfigBuilder:
 
         self._data_source: DataSource | None = None
         self._data_source_csv: CsvSource | None = None
-        self._column_types: ColumnTypes | None = None
+        self._dataset_profile: DatasetProfile | None = None
         self._hf_token_secret: str | None = None
 
     @property
@@ -138,7 +138,7 @@ class ConfigBuilder:
         """
         self._data_source = df_source
         self._data_source_csv = None
-        self._column_types = None
+        self._dataset_profile = None
         return self
 
     def with_data(self, config: DataParameters | RawConfig | None = None, **kwargs: object) -> Self:
@@ -303,7 +303,7 @@ class ConfigBuilder:
         """Load the data source and give every column a dtype (layer 1 of column classification).
 
         A CSV path, URL or ``CsvSource`` is read with every cell as text, and each column is
-        converted with the rules in ``data_processing.column_types``, so values such as ZIP code
+        converted with the rules in ``data_processing.dataset_profile``, so values such as ZIP code
         ``"02054"`` are kept as written. The ``CsvSource`` is kept so the standalone PII
         replacement output can write unchanged cells exactly as they appear in the same bytes. A
         string ending in ``.parquet``, ``.json``, or ``.jsonl`` is read with the matching pandas
@@ -318,7 +318,7 @@ class ConfigBuilder:
         Raises:
             ValueError: If ``_data_source`` is not a DataFrame, string, or ``CsvSource``.
         """
-        if self._column_types is not None and isinstance(self._data_source, pd.DataFrame):
+        if self._dataset_profile is not None and isinstance(self._data_source, pd.DataFrame):
             return
         missing_values: frozenset[str] | None = None
         match self._data_source:
@@ -338,7 +338,7 @@ class ConfigBuilder:
             # Configurations and PII plans name columns as text, so a column named 0 would never match "0".
             frame = frame.rename(columns=str)
         data_config = self._nss_config.data if self._nss_config is not None else self._data_config
-        self._data_source, self._column_types = read_columns(
+        self._data_source, self._dataset_profile = read_columns(
             frame,
             from_text=missing_values is not None,
             locale=data_config.locale,
