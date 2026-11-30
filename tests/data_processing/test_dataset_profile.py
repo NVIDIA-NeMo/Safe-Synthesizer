@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -299,3 +300,37 @@ class TestGeneratedDates:
         processor = create_processor(schema, MagicMock(), config, datetime_patterns={"day": "%m/%d/%Y"})
         assert processor.schema[DATETIME_PATTERNS_KEY] == {"day": "%m/%d/%Y"}
         assert DATETIME_PATTERNS_KEY not in schema
+
+
+@pytest.mark.unit
+class TestProfileShape:
+    """#850 defines the full profile; later layers fill entity_type and the layer 4 flags."""
+
+    def test_later_layer_fields_keep_their_defaults(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"c": ["a", "b"]}), from_text=True)
+        column = profile["c"]
+        assert (column.entity_type, column.categorical, column.replace, column.evaluate_quality) == (
+            "other",
+            False,
+            False,
+            True,
+        )
+
+    def test_json_round_trip_includes_every_field(self, tmp_path: Path) -> None:
+        _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
+        changed = profile.model_copy(
+            update={"columns": [profile["c"].model_copy(update={"entity_type": "gender", "categorical": True})]}
+        )
+        changed.save(tmp_path / "dataset_profile.json")
+        loaded = DatasetProfile.load(tmp_path / "dataset_profile.json")
+        assert loaded == changed
+        assert (loaded["c"].entity_type, loaded["c"].categorical) == ("gender", True)
+
+    def test_older_file_without_later_fields_still_loads(self, tmp_path: Path) -> None:
+        _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
+        data = profile.model_dump(mode="json")
+        for column in data["columns"]:
+            for field in ("entity_type", "categorical", "replace", "evaluate_quality"):
+                del column[field]
+        (tmp_path / "dataset_profile.json").write_text(json.dumps(data))
+        assert DatasetProfile.load(tmp_path / "dataset_profile.json") == profile

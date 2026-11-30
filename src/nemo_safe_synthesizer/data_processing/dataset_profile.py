@@ -53,6 +53,7 @@ from ..observability import get_logger
 from .actions.dates import strftime_extra
 
 __all__ = [
+    "DEFAULT_ENTITY_TYPE",
     "DEFAULT_MISSING_TEXT",
     "ColumnStats",
     "ColumnProfile",
@@ -82,6 +83,9 @@ DEFAULT_MISSING_TEXT = frozenset(
     }
 )  # fmt: skip
 """Cell texts ``pd.read_csv`` reads as missing by default, besides the empty cell."""
+
+DEFAULT_ENTITY_TYPE = "other"
+"""Entity type of a column with no known meaning, and of every column until layer 2 exists."""
 
 _INTEGER_RE = r"-?(?:0|[1-9][0-9]*)"
 _DECIMAL_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
@@ -128,10 +132,38 @@ class ColumnStats(BaseModel):
 
 
 class ColumnProfile(BaseModel):
-    """One column's profile, as layer 1 fills it in. Holds no data values, so it is safe to save in the workdir."""
+    """One column's profile. Holds no data values, so it is safe to save in the workdir.
+
+    Layer 1 fills in ``dtype``, ``pattern``, ``stats``, ``input_dtype`` and ``from_text``. The
+    other fields have the shape the design gives them, but nothing fills or reads them yet: layer
+    2 (``entity_type``) and layer 4 (``categorical``, ``replace``, ``evaluate_quality``) come in
+    later PRs. Until then they keep their defaults.
+    """
 
     name: str = Field(description="Column name.")
-    dtype: Dtype = Field(description="How the column's values are stored.")
+    dtype: Dtype = Field(description="How the column's values are stored. Set by layer 1 only; never changed later.")
+    entity_type: str = Field(
+        default=DEFAULT_ENTITY_TYPE,
+        description=(
+            "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
+            "known meaning applies. Set by layer 2 and revised by layer 3, in later PRs; 'other' until then."
+        ),
+    )
+    categorical: bool = Field(
+        default=False,
+        description=(
+            "Whether generation and evaluation treat the column's values as labels. Set by layer 4 in a "
+            "later PR; false until then."
+        ),
+    )
+    replace: bool = Field(
+        default=False,
+        description="Whether PII replacement replaces the column. Set by layer 4 in a later PR; false until then.",
+    )
+    evaluate_quality: bool = Field(
+        default=True,
+        description=("Whether the quality metrics score the column. Set by layer 4 in a later PR; true until then."),
+    )
     pattern: str | None = Field(
         default=None,
         description=(
