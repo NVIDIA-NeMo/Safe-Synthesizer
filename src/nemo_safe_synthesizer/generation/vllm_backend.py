@@ -30,6 +30,7 @@ from ..config.generate import (
     structural_tag_backend_error_message,
 )
 from ..data_processing.dataset import relax_numeric_bounds
+from ..data_processing.dataset_profile import DatasetProfile, Dtype
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
@@ -215,7 +216,10 @@ class VllmBackend(GeneratorBackend):
         # tokenizer-aware processor once the vLLM engine (and its tokenizer) exists.
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
-        self.processor: Processor = create_processor(self.schema, self.model_metadata, self.config)
+        self._datetime_patterns = _load_datetime_patterns(self.workdir)
+        self.processor: Processor = create_processor(
+            self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
+        )
         adapter_path = self.workdir.adapter_path if self.workdir.adapter_path else self.model_metadata.adapter_path
         self.lora_req = LoRARequest("lora", 1, str(adapter_path)) if adapter_path else None
         self._torn_down = False
@@ -302,6 +306,7 @@ class VllmBackend(GeneratorBackend):
             self.model_metadata,
             self.config,
             tokenizer=tokenizer,
+            datetime_patterns=self._datetime_patterns,
         )
 
     def _get_prompt_token_count(self) -> int:
@@ -797,3 +802,19 @@ class VllmBackend(GeneratorBackend):
                     extra={"ctx": {"error": f"{exc!r}"}},
                     exc_info=True,
                 )
+
+
+def _load_datetime_patterns(workdir: Workdir) -> dict[str, str]:
+    """Return each DATETIME column's strftime pattern from the dataset profile layer 1 saved, if any.
+
+    Runs from before the dataset profile was saved have none, and their dates are not checked.
+    """
+    path = workdir.source_dataset.dataset_profile
+    if not path.exists():
+        return {}
+    profile = DatasetProfile.load(path)
+    return {
+        column.name: column.pattern
+        for column in profile.columns
+        if column.dtype == Dtype.DATETIME and column.pattern is not None
+    }
