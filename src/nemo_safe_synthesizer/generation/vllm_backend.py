@@ -29,6 +29,7 @@ from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
 )
+from ..data_processing.column_types import ColumnTypes, Dtype
 from ..data_processing.dataset import relax_numeric_bounds
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
@@ -215,7 +216,10 @@ class VllmBackend(GeneratorBackend):
         # tokenizer-aware processor once the vLLM engine (and its tokenizer) exists.
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
-        self.processor: Processor = create_processor(self.schema, self.model_metadata, self.config)
+        self._datetime_patterns = _load_datetime_patterns(self.workdir)
+        self.processor: Processor = create_processor(
+            self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
+        )
         adapter_path = self.workdir.adapter_path if self.workdir.adapter_path else self.model_metadata.adapter_path
         self.lora_req = LoRARequest("lora", 1, str(adapter_path)) if adapter_path else None
         self._torn_down = False
@@ -302,6 +306,7 @@ class VllmBackend(GeneratorBackend):
             self.model_metadata,
             self.config,
             tokenizer=tokenizer,
+            datetime_patterns=self._datetime_patterns,
         )
 
     def _get_prompt_token_count(self) -> int:
@@ -797,3 +802,19 @@ class VllmBackend(GeneratorBackend):
                     extra={"ctx": {"error": f"{exc!r}"}},
                     exc_info=True,
                 )
+
+
+def _load_datetime_patterns(workdir: Workdir) -> dict[str, str]:
+    """Return each DATETIME column's strftime pattern from the column types layer 1 saved, if any.
+
+    Runs from before column types were saved have none, and their dates are not checked.
+    """
+    path = workdir.source_dataset.column_types
+    if not path.exists():
+        return {}
+    column_types = ColumnTypes.load(path)
+    return {
+        column.name: column.pattern
+        for column in column_types.columns
+        if column.dtype == Dtype.DATETIME and column.pattern is not None
+    }

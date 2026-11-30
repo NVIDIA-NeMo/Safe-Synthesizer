@@ -262,8 +262,6 @@ class TestProcessDataPiiSeparation:
         # "F" appears only in the test split, so its built-in gender mapping
         # reaches the plan only when planning reads the full input.
         original_df["sex"] = ["female"] * (len(original_df) - 1) + ["F"]
-        train_split = original_df.head(100).copy()
-        test_split = original_df.tail(100).copy()
         resolved_pii = ReplacePiiConfig(
             sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
             replacement_plan=PiiReplacementPlan(
@@ -281,11 +279,19 @@ class TestProcessDataPiiSeparation:
             config=SafeSynthesizerParameters(replace_pii=resolved_pii),
             workdir=fixture_workdir,
         ).with_data_source(original_df)
-        mock_holdout_cls.return_value.train_test_split.return_value = (train_split, test_split)
+        splits: list[pd.DataFrame] = []
+
+        def split(loaded: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+            # Split the input as layer 1 stored it, with dates as datetimes, as Holdout does.
+            splits.extend([loaded.head(100).copy(), loaded.tail(100).copy()])
+            return splits[0], splits[1]
+
+        mock_holdout_cls.return_value.train_test_split.side_effect = split
         mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
         mock_metadata_cls.from_config.return_value = MagicMock()
 
         builder.process_data()
+        train_split, test_split = splits
 
         assert builder._original_training_df is not None
         assert builder._training_df is not None
