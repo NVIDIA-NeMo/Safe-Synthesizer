@@ -242,8 +242,11 @@ def grouped_train_test_split(
         Tuple of ``(training_df, test_df)``, or ``(training_df, None)`` on
         failure.
     """
+    # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
+    from .data_processing.parquet_io import dataset_to_pandas
+
     # Convert to pandas for group operations
-    df = dataset.to_pandas()
+    df = dataset_to_pandas(dataset)
     assert isinstance(df, pd.DataFrame)
     # importing like this to avoid a dep for testing on the sdk side
     from .holdout import holdout as nss_holdout

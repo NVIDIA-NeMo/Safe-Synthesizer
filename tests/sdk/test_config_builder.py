@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import subprocess
+import sys
 from collections.abc import Mapping
 
 import pandas as pd
@@ -287,3 +289,12 @@ def test_typed_file_extensions_ignore_letter_case(tmp_path):
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["zip"].tolist() == ["02054"]
+
+
+def test_sdk_imports_without_pyarrow():
+    """Pyarrow comes only with the engine extra, so the SDK and the CLI's utilities must import without it."""
+    code = (
+        "import sys; sys.modules['pyarrow'] = None; "
+        "import nemo_safe_synthesizer.sdk.library_builder, nemo_safe_synthesizer.cli.utils"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
