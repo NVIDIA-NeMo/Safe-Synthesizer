@@ -10,7 +10,7 @@ import os
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 import pandas as pd
 
@@ -26,6 +26,7 @@ from ..data_processing.dataset_profile import (
     DatasetProfile,
     Dtype,
     apply_dtypes,
+    datetimes_to_text,
     format_for_output,
     restore_input_dtypes,
     strptime_pattern,
@@ -535,7 +536,7 @@ class SafeSynthesizer(ConfigBuilder):
         from ..pii_replacer.planning import resolve_replacement_config
 
         resolved = resolve_replacement_config(
-            dataframe,
+            self._with_text_dates(dataframe),
             replace_pii,
             config.data,
             config.time_series,
@@ -647,11 +648,13 @@ class SafeSynthesizer(ConfigBuilder):
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
+        # Replacement reads and writes dates as text; the replaced data is an output, so its dates stay text.
+        text_input = self._with_text_dates(dataframe)
         result = TabularPiiReplacer(
             resolved,
             data_config=config.data,
             time_series=config.time_series,
-        ).replace(dataframe)
+        ).replace(text_input)
         self._nss_config = config.model_copy(update={"replace_pii": result.resolved_config})
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
@@ -675,13 +678,41 @@ class SafeSynthesizer(ConfigBuilder):
                 if len(source_text) != len(dataframe):
                     raise InternalError("the text read of the CSV data source has a different row count")
             output = (
-                result.transformed_df
+                self._for_output(result.transformed_df)
                 if source_text is None
-                else _restore_unchanged_text(dataframe, result.transformed_df, source_text)
+                else _restore_unchanged_text(text_input, result.transformed_df, source_text)
             )
             output.to_csv(replacement_output_path, index=False)
             logger.info(f"Saved PII-replaced data to {replacement_output_path}")
         return result
+
+    @overload
+    def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+    @overload
+    def _with_text_dates(self, df: None) -> None: ...
+
+    def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
+        """Return ``df`` with its DATETIME columns written as text in the input's format.
+
+        Layer 1 stores DATETIME columns as datetimes. PII replacement, preflight, autoconfig,
+        training and evaluation read dates as text, so each gets this view.
+        """
+        if df is None or self._dataset_profile is None:
+            return df
+        return datetimes_to_text(df, self._dataset_profile)
+
+    def _with_profile_dtypes(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Return ``df``, such as replaced or generated records, with the dtypes layer 1 gave each column."""
+        if self._dataset_profile is None:
+            return df
+        return apply_dtypes(df, self._dataset_profile)
+
+    def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
+        if self._dataset_profile is None:
+            return df
+        return format_for_output(df, self._dataset_profile)
 
     def _use_layer1_timestamp_format(self) -> None:
         """Give time series the timestamp format layer 1 found, unless the user set one.
@@ -796,7 +827,7 @@ class SafeSynthesizer(ConfigBuilder):
         # final training split and real metadata for split-dependent checks.
         self._stage = RunStageEnum.PREFLIGHT
         preflight = run_preflight(
-            self._data_source,
+            self._with_text_dates(self._data_source),
             self._nss_config,
             ModelMetadata.stub(self._nss_config),
             stages=frozenset({PreflightStage.CONFIG, PreflightStage.DATAFRAME}),
@@ -824,7 +855,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._column_statistics = None
         self._pii_replay_skipped_reason = None
 
-        resolver = AutoConfigResolver(self._training_df, self._nss_config)
+        resolver = AutoConfigResolver(self._with_text_dates(self._training_df), self._nss_config)
         resolved_config = resolver()
         self._nss_config = resolved_config
 
@@ -838,8 +869,9 @@ class SafeSynthesizer(ConfigBuilder):
                 self._nss_config.replace_pii,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
-            ).replace(original_training_df, check_pattern_coverage=False)
-            self._training_df = replacement_result.transformed_df
+            ).replace(self._with_text_dates(original_training_df), check_pattern_coverage=False)
+            # Replacement writes dates as text; read them back into the layer 1 dtypes.
+            self._training_df = self._with_profile_dtypes(replacement_result.transformed_df)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -887,7 +919,10 @@ class SafeSynthesizer(ConfigBuilder):
             self._preflight_config_path = config_path
 
         preflight = run_preflight(
-            self._training_df, self._nss_config, metadata_for_preflight, inference=self._inference
+            self._with_text_dates(self._training_df),
+            self._nss_config,
+            metadata_for_preflight,
+            inference=self._inference,
         )
         self.preflight_report = preflight
         for issue in preflight.warnings:
@@ -968,7 +1003,8 @@ class SafeSynthesizer(ConfigBuilder):
         self.trainer = HuggingFaceBackend(
             params=self._nss_config,
             model_metadata=self._llm_metadata,
-            training_dataset=Dataset.from_pandas(self._training_df),
+            # The model learns each date written in the input's own format.
+            training_dataset=Dataset.from_pandas(self._with_text_dates(self._training_df)),
             action_executor=None,
             verbose_logging=True,
             maybe_split_dataset=True,
@@ -1028,9 +1064,9 @@ class SafeSynthesizer(ConfigBuilder):
         finally:
             self.generator.teardown()
         gen_results = self.generator.gen_results
-        if self._dataset_profile is not None and gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
+        if gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
             # Generated records are read from JSON; give each column the dtype layer 1 gave the input.
-            gen_results.df = apply_dtypes(gen_results.df, self._dataset_profile)
+            gen_results.df = self._with_profile_dtypes(gen_results.df)
         self._generated = True
         return self
 
@@ -1065,14 +1101,15 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._column_statistics is None
                 and self._pii_replay_skipped_reason is None
             ):
-                self._detect_pii_for_replay(self._original_training_df)
+                self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
+            # Evaluation reads dates as text, as it did before layer 1 stored them as datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
-                generate_results=self.generator.gen_results,
+                generate_results=self._with_text_dates(self.generator.gen_results.df),
                 pii_replacer_time=self._pii_replacer_time,
                 column_statistics=self._column_statistics,
-                training_df=self._original_training_df,
-                test_df=self._test_df,
+                training_df=self._with_text_dates(self._original_training_df),
+                test_df=self._with_text_dates(self._test_df),
                 workdir=self._workdir,
                 pii_replay_skipped_reason=self._pii_replay_skipped_reason,
             )
@@ -1178,11 +1215,9 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        synthetic_data = self.results.synthetic_data
-        if self._dataset_profile is not None:
-            # DECIMAL columns are written with the decimal places of the input, so 12.5 is written 12.50.
-            synthetic_data = format_for_output(synthetic_data, self._dataset_profile)
-        synthetic_data.to_csv(str(output_file), index=False)
+        # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
+        # DATETIME columns with the input's date format.
+        self._for_output(self.results.synthetic_data).to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report

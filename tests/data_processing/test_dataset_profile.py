@@ -4,29 +4,35 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
 import pytest
 from datasets import Dataset
 
+from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     DatasetProfile,
     Dtype,
     apply_dtypes,
+    datetimes_to_text,
     format_for_output,
     missing_text_values,
     read_columns,
     restore_input_dtypes,
 )
 from nemo_safe_synthesizer.data_processing.record_utils import (
+    DATETIME_PATTERNS_KEY,
     dataset_to_pandas,
+    extract_and_validate_records,
     normalize_dataframe,
     read_parquet,
     records_to_jsonl,
     write_parquet,
 )
+from nemo_safe_synthesizer.generation.processors import create_processor
 
 
 def _read_one(values: list[str], *, locale: str | None = None) -> tuple[pd.Series, Dtype, str | None]:
@@ -74,14 +80,21 @@ class TestDtypeRules:
         assert values.iloc[0] == "02054"
         assert pd.isna(values.iloc[1])
 
-    def test_datetime_keeps_text_and_saves_format(self) -> None:
-        values, dtype, pattern = _read_one(["2024-01-15 10:30:00", "2024-02-28 23:59:59"])
+    def test_datetime_is_stored_as_datetime64_and_saves_format(self) -> None:
+        values, dtype, pattern = _read_one(["2024-01-15 10:30:00", "2024-02-28 23:59:59", ""])
         assert (dtype, pattern) == (Dtype.DATETIME, "%Y-%m-%d %H:%M:%S")
-        assert values.tolist() == ["2024-01-15 10:30:00", "2024-02-28 23:59:59"]
+        assert pd.api.types.is_datetime64_any_dtype(values)
+        assert values.iloc[0] == pd.Timestamp("2024-01-15 10:30:00")
+        assert pd.isna(values.iloc[2])
 
     def test_iso_offsets_round_trip_with_extended_z(self) -> None:
-        _, dtype, pattern = _read_one(["2024-01-02T10:30:00+05:00", "2024-01-02T10:30:00Z"])
+        values, dtype, pattern = _read_one(["2024-01-02T10:30:00+05:00", "2024-01-03T11:00:00+05:00"])
         assert (dtype, pattern) == (Dtype.DATETIME, "%Y-%m-%dT%H:%M:%S%!z")
+        assert values.iloc[0] == pd.Timestamp("2024-01-02 10:30:00+05:00")
+
+    def test_mixed_utc_offsets_stay_text(self) -> None:
+        # One datetime64 column can't keep each value's own offset.
+        assert _read_one(["2024-01-02T10:30:00+05:00", "2024-01-02T10:30:00Z"])[1] == Dtype.TEXT
 
     def test_iso_dates_with_small_days_are_not_ambiguous(self) -> None:
         # pandas also proposes %Y-%d-%m for these; no locale writes dates that way.
@@ -222,6 +235,20 @@ class TestRoundTrips:
         types.save(tmp_path / "dataset_profile.json")
         assert DatasetProfile.load(tmp_path / "dataset_profile.json") == types
 
+    def test_dates_write_back_as_input_text(self, tmp_path: Path) -> None:
+        text = pd.DataFrame({"day": ["01/15/2024", ""], "at": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]})
+        df, types = read_columns(text, from_text=True, locale="en_US")
+        assert datetimes_to_text(df, types).fillna("").equals(text)
+        # Parquet keeps the dates and their offset.
+        write_parquet(df, tmp_path / "split.parquet")
+        assert datetimes_to_text(read_parquet(tmp_path / "split.parquet"), types).fillna("").equals(text)
+
+    def test_generated_dates_parse_with_pattern(self) -> None:
+        _, types = read_columns(pd.DataFrame({"day": ["01/15/2024", "02/28/2024"]}), from_text=True, locale="en_US")
+        typed = apply_dtypes(pd.DataFrame({"day": ["03/01/2024", "02/30/2024", None]}), types)
+        assert typed["day"].iloc[0] == pd.Timestamp("2024-03-01")
+        assert typed["day"].iloc[1:].isna().all()  # February 30 can't be read
+
     def test_datetime_parses_with_pattern(self) -> None:
         df, types = read_columns(pd.DataFrame({"t": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]}), from_text=True)
         parsed = types["t"].parse_datetimes(df["t"])
@@ -242,3 +269,33 @@ class TestModelText:
     def test_schema_types_nullable_integers(self) -> None:
         df = pd.DataFrame({"id": pd.array(list(range(100)) + [None], dtype="Int64")})
         assert make_json_schema(df)["properties"]["id"]["type"] == ["integer", "null"]
+
+
+@pytest.mark.unit
+class TestGeneratedDates:
+    """Generation rejects a record whose date doesn't parse with its column's pattern."""
+
+    _SCHEMA = {
+        "type": "object",
+        "properties": {"day": {"type": "string"}},
+        DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"},
+    }
+
+    def test_valid_date_is_kept(self) -> None:
+        response = extract_and_validate_records('{"day": "02/28/2024"}\n', self._SCHEMA)
+        assert [record.parsed for record in response.records] == [{"day": "02/28/2024"}]
+
+    def test_impossible_date_is_rejected_without_its_value_in_the_error(self) -> None:
+        response = extract_and_validate_records('{"day": "02/30/2024"}\n', self._SCHEMA)
+        record = response.records[0]
+        assert record.parsed is None
+        assert record.error is not None
+        assert record.error[1] == "Invalid date"
+        assert "02/30" not in record.error[0]
+
+    def test_processor_schema_gets_patterns_but_generation_schema_does_not(self) -> None:
+        schema = {"type": "object", "properties": {"day": {"type": "string"}}}
+        config = SafeSynthesizerParameters()
+        processor = create_processor(schema, MagicMock(), config, datetime_patterns={"day": "%m/%d/%Y"})
+        assert processor.schema[DATETIME_PATTERNS_KEY] == {"day": "%m/%d/%Y"}
+        assert DATETIME_PATTERNS_KEY not in schema

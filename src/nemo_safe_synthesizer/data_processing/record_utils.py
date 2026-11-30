@@ -36,6 +36,13 @@ RECORD_REGEX_PATTERN_LOOKAHEAD = r"{.+?}(?=\r?\n|$)"
 
 logger = get_logger()
 
+DATETIME_PATTERNS_KEY = "x-nss-datetime-patterns"
+"""Key of the validation schema that maps DATETIME columns to their strftime patterns.
+
+JSON Schema ignores unknown keywords, so the key affects only ``extract_and_validate_records``.
+It is added to the processor's copy of the schema, never to the one sent to structured generation.
+"""
+
 RecordDict = dict[str, Any]
 RecordMapping = Mapping[str, Any]
 RawRecordMapping = Mapping[Any, Any]
@@ -313,6 +320,26 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
     return dt.hour * 3600 + dt.minute * 60 + dt.second
 
 
+def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[str, str] | None:
+    """Return an error if a DATETIME value doesn't parse with its column's pattern, such as February 30.
+
+    ``patterns`` maps column names to strftime patterns, as ``create_processor`` stores them in the
+    validation schema under ``DATETIME_PATTERNS_KEY``. The message names the column and pattern but
+    not the value, so logs carry no data.
+    """
+    if not isinstance(patterns, Mapping):
+        return None
+    for column, pattern in patterns.items():
+        value = record.get(str(column))
+        if value is None:
+            continue
+        try:
+            datetime.strptime(str(value), str(pattern).replace("%!z", "%z"))
+        except ValueError:
+            return (f"Value in column {column!r} is not a valid date in the format {pattern!r}", "Invalid date")
+    return None
+
+
 def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[RecordDict | None, tuple[str, str] | None]:
     """Parse JSON string and validate against schema.
 
@@ -332,6 +359,9 @@ def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[Rec
             return None, ("Object contains a value that is not valid JSON", "Invalid JSON value")
 
         jsonschema.validate(matched_dict, schema)
+
+        if date_error := _check_datetime_patterns(matched_dict, schema.get(DATETIME_PATTERNS_KEY)):
+            return None, date_error
 
         error_msg = check_record_for_large_numbers(matched_dict)
         if error_msg:
