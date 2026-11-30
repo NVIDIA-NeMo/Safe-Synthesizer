@@ -73,6 +73,9 @@ logger = get_logger(__name__)
 MAX_DECIMAL_SIGNIFICANT_DIGITS = 15
 """Most significant digits a ``DECIMAL`` value may have; ``Float64`` holds 15 exactly."""
 
+RULE_PROBE_SIZE = 1000
+"""Distinct values the INTEGER and DECIMAL rules check first; the whole column is checked only if these pass."""
+
 DATETIME_SAMPLE_SIZE = 50
 """Distinct values sampled to propose candidate date formats; every value must then round trip."""
 
@@ -88,9 +91,11 @@ _INTEGER_RE = r"-?(?:0|[1-9][0-9]*)"
 _DECIMAL_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
 _NEGATIVE_ZERO_RE = r"-0+(?:\.0+)?"
 _INT64_MIN, _INT64_MAX = np.iinfo(np.int64).min, np.iinfo(np.int64).max
-# Parsing directives that read a day or month; used to tell day-first from month-first formats.
-_DAY_DIRECTIVES = ("%d", "%-d")
-_MONTH_DIRECTIVES = ("%m", "%-m", "%b", "%B")
+# The strftime codes pandas puts in a guessed format for the day, month and year. They don't parse anything;
+# reading where they sit in a guessed format tells day-first from month-first formats, and finds
+# year-day-month guesses to drop.
+_DAY_DIRECTIVES = ("%d",)
+_MONTH_DIRECTIVES = ("%m", "%b", "%B")
 _YEAR_DIRECTIVES = ("%Y", "%y")
 # CLDR regions whose short date format puts the month before the day; every other region puts the
 # day first. Used only to break a day-first versus month-first tie, as for 01/02/2024.
@@ -489,9 +494,11 @@ def _classify_text(present: pd.Series, *, locale: str | None) -> tuple[Dtype, st
     if present.empty:
         return Dtype.EMPTY, None
     distinct = pd.Series(present.unique(), dtype=object)
-    if _is_integer_text(distinct):
+    # A probe of the first distinct values rejects most non-number columns, such as names, without a full scan.
+    probe = distinct.iloc[:RULE_PROBE_SIZE]
+    if _is_integer_text(probe) and _is_integer_text(distinct):
         return Dtype.INTEGER, None
-    if (places := _decimal_places(distinct)) is not None:
+    if _decimal_places(probe) is not None and (places := _decimal_places(distinct)) is not None:
         return Dtype.DECIMAL, "0" if places == 0 else "0." + "0" * places
     if (date_format := _datetime_format(distinct, locale=locale)) is not None:
         return Dtype.DATETIME, date_format
@@ -542,10 +549,11 @@ def _datetime_format(distinct: pd.Series, *, locale: str | None) -> str | None:
     whole column. If a day-first and a month-first format both pass, ``locale`` picks one, and with
     no locale the column stays TEXT.
     """
-    if distinct.str.fullmatch(r"[0-9]+").any():
+    candidates = _candidate_formats(_sample(distinct))
+    # Checked after the sample, so a column no format fits, such as names, skips this full scan.
+    if not candidates or distinct.str.fullmatch(r"[0-9]+").any():
         # All-digit values such as 20240115 can't be told from IDs.
         return None
-    candidates = _candidate_formats(_sample(distinct))
     passing = [fmt for fmt in candidates if _round_trips(distinct, fmt)]
     match passing:
         case [only]:
@@ -720,7 +728,9 @@ def _stats(values: pd.Series, dtype: Dtype, text: pd.Series | None = None) -> Co
     counts = present.value_counts()
     written = text if text is not None else present
     is_text = dtype in (Dtype.TEXT, Dtype.DATETIME) and len(written) > 0
-    mean_spaces = float(written.astype(str).str.count(" ").mean()) if is_text else 0.0
+    if is_text and pd.api.types.infer_dtype(written, skipna=True) != "string":
+        written = written.astype(str)  # booleans kept from a DataFrame input are labeled TEXT
+    mean_spaces = float(written.str.count(" ").mean()) if is_text else 0.0
     return ColumnStats(
         non_null_count=len(present),
         null_count=len(values) - len(present),
