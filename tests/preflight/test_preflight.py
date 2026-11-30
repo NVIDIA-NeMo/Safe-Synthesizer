@@ -24,6 +24,7 @@ from nemo_safe_synthesizer.config.evaluate import (
     TimeSeriesEvaluationParameters,
     TimeSeriesMetricParameters,
 )
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import LLMConfig, PiiReplacementPlan
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
@@ -31,7 +32,6 @@ from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHy
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.llm.utils import ModelRef
-from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceEndpoint
 from nemo_safe_synthesizer.preflight import (
     AdvisoryCheck,
     ConfigCheck,
@@ -492,10 +492,11 @@ class TestInferenceModelCheck:
 
         assert [issue.code for issue in issues] == expected_codes
 
-    def test_code_configured_inference_ignores_environment(self, default_config):
+    def test_inference_passed_in_code_is_checked_in_place_of_the_environment(self, default_config):
         default_config.replace_pii.llm = LLMConfig()
         ctx = replace(
-            make_ctx(config=default_config), inference=InferenceEndpoint("https://gateway.example/v1", "gateway-model")
+            make_ctx(config=default_config),
+            inference=InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model"),
         )
         environ = {
             "NSS_INFERENCE_ENDPOINT": "not a url",
@@ -511,6 +512,17 @@ class TestInferenceModelCheck:
 
         assert issues == []
         runtime_problem.assert_not_called()
+
+    def test_invalid_inference_passed_in_code_is_reported(self, default_config):
+        default_config.replace_pii.llm = LLMConfig()
+        ctx = replace(
+            make_ctx(config=default_config), inference=InferenceEnvironment(endpoint="not-a-url", model_id="m")
+        )
+
+        with patch.dict("os.environ", {}, clear=True):
+            issues = InferenceModelCheck().run(ctx)
+
+        assert [issue.code for issue in issues] == ["inference_endpoint_invalid"]
 
 
 @pytest.mark.unit

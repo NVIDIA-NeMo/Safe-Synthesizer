@@ -15,6 +15,7 @@ import pytest
 from pydantic import BaseModel
 
 from nemo_safe_synthesizer.config.data import DataParameters
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
     EntityType,
@@ -24,11 +25,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     ReplacePiiConfig,
 )
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
-from nemo_safe_synthesizer.pii_replacer.llm_client import (
-    InferenceEndpoint,
-    TransientInferenceError,
-    resolve_inference_settings,
-)
+from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
 from nemo_safe_synthesizer.pii_replacer.planning import (
     LLMPlanEnhancer,
     PlanDiscoverer,
@@ -1362,8 +1359,11 @@ def _gateway(monkeypatch: pytest.MonkeyPatch, content: str) -> list[httpx.Reques
     return requests
 
 
+GATEWAY_INFERENCE = InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model")
+
+
 @pytest.mark.unit
-class TestCodeConfiguredInference:
+class TestInferencePassedInCode:
     def test_default_planning_path_uses_the_endpoint_and_ignores_the_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1378,7 +1378,7 @@ class TestCodeConfiguredInference:
             pd.DataFrame({"notes": ["hello"]}),
             ReplacePiiConfig(),
             DataParameters(),
-            inference_endpoint=InferenceEndpoint("https://gateway.example/v1", "gateway-model"),
+            inference=GATEWAY_INFERENCE,
         )
 
         assert requests
@@ -1394,7 +1394,7 @@ class TestCodeConfiguredInference:
             pd.DataFrame({"notes": ["hello"]}),
             ReplacePiiConfig(),
             DataParameters(),
-            inference_endpoint=InferenceEndpoint("https://gateway.example/v1", "gateway-model"),
+            inference=GATEWAY_INFERENCE,
         )
 
         assert {request.url.host for request in requests} == {"gateway.example"}
@@ -1425,7 +1425,7 @@ class TestCodeConfiguredInference:
             discoverer=FixedDiscoverer(plan),
             enhancer=PassThroughEnhancer(),
             sampler_value_catalog={EntityType.GENDER: ("female", "male")},
-            inference_endpoint=InferenceEndpoint("https://gateway.example/v1", "gateway-model"),
+            inference=GATEWAY_INFERENCE,
         )
 
         assert {request.url.host for request in requests} == {"gateway.example"}

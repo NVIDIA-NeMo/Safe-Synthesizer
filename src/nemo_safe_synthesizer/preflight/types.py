@@ -59,9 +59,9 @@ from typing import TYPE_CHECKING, Literal
 import pandas as pd
 
 if TYPE_CHECKING:
+    from ..config.inference_environment import InferenceEnvironment
     from ..config.parameters import SafeSynthesizerParameters
     from ..llm.metadata import ModelMetadata
-    from ..pii_replacer.llm_client import InferenceEndpoint
 
 __all__ = [
     "ConfigView",
@@ -187,8 +187,8 @@ class PreflightContext:
     data: pd.DataFrame
     config: SafeSynthesizerParameters
     metadata: ModelMetadata
-    inference: InferenceEndpoint | None = None
-    """PII planning inference configured in code, which replaces the ``NSS_INFERENCE_*`` settings."""
+    inference: InferenceEnvironment | None = None
+    """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
 
 
 @dataclass(frozen=True)
@@ -201,8 +201,8 @@ class ConfigView:
     """
 
     config: SafeSynthesizerParameters
-    inference: InferenceEndpoint | None = None
-    """PII planning inference configured in code, which replaces the ``NSS_INFERENCE_*`` settings."""
+    inference: InferenceEnvironment | None = None
+    """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
 
 
 @dataclass(frozen=True)

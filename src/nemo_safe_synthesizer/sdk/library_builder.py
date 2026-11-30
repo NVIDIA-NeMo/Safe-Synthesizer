@@ -19,6 +19,7 @@ from ..config import (
     SafeSynthesizerParameters,
 )
 from ..config.evaluation_report_data import EvaluationReportData
+from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
@@ -207,6 +208,10 @@ class SafeSynthesizer(ConfigBuilder):
         save_path: Root directory for artifacts when ``workdir``
             is not provided.  Defaults to
             ``"safe-synthesizer-artifacts"``.
+        inference: PII planning inference settings. When given, they
+            replace every ``NSS_INFERENCE_*`` environment variable, and
+            a model named there wins over ``replace_pii.llm.model_id``.
+            They are never saved to configuration or artifacts.
 
     Example::
 
@@ -247,8 +252,10 @@ class SafeSynthesizer(ConfigBuilder):
         emit_telemetry: bool | None = None,
         deployment_type: DeploymentTypeEnum | None = None,
         unknown_fields: UnknownFieldBehavior | None = None,
+        inference: InferenceEnvironment | None = None,
     ):
         super().__init__(config=config, unknown_fields=unknown_fields)
+        self._inference = inference
         self._workdir = workdir
         if self._workdir is None:
             # Create a default workdir when none provided
@@ -444,7 +451,7 @@ class SafeSynthesizer(ConfigBuilder):
             replace_pii,
             config.data,
             config.time_series,
-            inference_endpoint=self._inference_endpoint,
+            inference=self._inference,
         )
         self._nss_config = config.model_copy(update={"replace_pii": resolved})
         self._replace_pii_config = resolved
@@ -581,7 +588,7 @@ class SafeSynthesizer(ConfigBuilder):
                 ReplacePiiConfig(),
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
-                inference_endpoint=self._inference_endpoint,
+                inference=self._inference,
             ).detect(training_df, check_pattern_coverage=False)
         # PII replay is an optional evaluation check, so no detection failure may stop a run without replacement.
         except Exception as exc:
@@ -653,7 +660,7 @@ class SafeSynthesizer(ConfigBuilder):
             self._nss_config,
             ModelMetadata.stub(self._nss_config),
             stages=frozenset({PreflightStage.CONFIG, PreflightStage.DATAFRAME}),
-            inference=self._inference_endpoint,
+            inference=self._inference,
         )
         self.preflight_report = preflight
         if preflight.errors:
@@ -734,7 +741,7 @@ class SafeSynthesizer(ConfigBuilder):
             self._preflight_config_path = config_path
 
         preflight = run_preflight(
-            self._training_df, self._nss_config, metadata_for_preflight, inference=self._inference_endpoint
+            self._training_df, self._nss_config, metadata_for_preflight, inference=self._inference
         )
         self.preflight_report = preflight
         for issue in preflight.warnings:

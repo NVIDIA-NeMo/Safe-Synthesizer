@@ -182,9 +182,9 @@ planning model or your own serving profile, see
 Plan discovery sends the LLM column statistics, up to eight cell samples per
 column, up to three sample rows of the columns a dependency could link, and
 distinct values of dependency columns, such as sex or race, that need mapping
-to the sampler's values. Unless the SDK
-[names an endpoint in code](#name-the-endpoint-in-code), where they go depends
-only on `NSS_INFERENCE_ENDPOINT` (or `--inference-endpoint-url`):
+to the sampler's values. Where they go depends only on
+`NSS_INFERENCE_ENDPOINT` (or `--inference-endpoint-url`), or on the endpoint an
+application [sets in code](#set-inference-in-code):
 
 - Unset: Safe Synthesizer starts its own vLLM server on this machine, and the
   data stays here. This is the default.
@@ -222,29 +222,33 @@ export NSS_INFERENCE_KEY=<your key>
 If vLLM or a suitable GPU is unavailable and no endpoint is set, planning fails
 with an error instead of falling back to a remote service.
 
-### Name the endpoint in code
+### Set inference in code
 
-An application that embeds the SDK can name the endpoint and model in code
-with `with_inference()` instead of setting environment variables:
+An application that embeds the SDK can pass these settings to `SafeSynthesizer`
+as an `InferenceEnvironment` instead of setting environment variables:
 
-```python title="PII inference endpoint in code"
+```python title="PII inference settings in code"
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
-synthesizer = (
-    SafeSynthesizer()
-    .with_data_source("data.csv")
-    .with_inference("http://127.0.0.1:8080/v1", "nvidia/nemotron-3-ultra-550b-a55b")
-)
+synthesizer = SafeSynthesizer(
+    inference=InferenceEnvironment(
+        endpoint="http://127.0.0.1:8080/v1",
+        model_id="nvidia/nemotron-3-ultra-550b-a55b",
+    )
+).with_data_source("data.csv")
 ```
 
-- It replaces every `NSS_INFERENCE_*` variable and `replace_pii.llm.model_id`,
-  and Safe Synthesizer never starts its own vLLM server.
-- Requests carry no credentials, and `NSS_INFERENCE_KEY` is not sent. Point it
-  at a service that needs none, such as a local proxy that adds your
-  credentials.
-- Requests use a 60-second timeout unless you pass `timeout_seconds`, and send
-  no extra request fields.
-- The endpoint and model are never stored in configuration or plan files.
+- Its fields are the `NSS_INFERENCE_*` variables: `endpoint`, `api_key`,
+  `model_id`, `timeout_seconds`, `request_options`, and `local_profile`. They
+  follow the rules above, so an `endpoint` without a `local_profile` means Safe
+  Synthesizer never starts its own vLLM server.
+- It replaces the variables instead of merging with them. A field you leave
+  out is unset, even when its variable is set, so a stray `NSS_INFERENCE_KEY`
+  or `NSS_INFERENCE_LOCAL_PROFILE` is never read.
+- Its `model_id` wins over `replace_pii.llm.model_id`, because the model has to
+  be one the endpoint serves.
+- The settings are never stored in configuration or plan files.
 - Plan discovery sends this endpoint the same data, so only use a service that
   is approved to receive the input data.
 

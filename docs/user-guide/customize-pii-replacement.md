@@ -389,9 +389,8 @@ about 66 GB of weights into the Hugging Face cache.
 
 To use a hosted or self-hosted endpoint instead, set `NSS_INFERENCE_ENDPOINT`;
 see [Environment Variables -- Where planning requests go](environment.md#where-planning-requests-go).
-An application that embeds the SDK can name the endpoint with
-`with_inference()` instead; see
-[Name the endpoint in code](environment.md#name-the-endpoint-in-code).
+An application that embeds the SDK can pass the endpoint to `SafeSynthesizer`
+instead; see [Set inference in code](environment.md#set-inference-in-code).
 
 ### Local inference server
 

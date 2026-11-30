@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import logging
+import os
 
 import pytest
 
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import LLMConfig
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings, InvalidRequestSettingsError
@@ -22,6 +24,7 @@ from ..conftest import FakeLocalServer
 
 GPT_OSS = "openai/gpt-oss-120b"
 NEMOTRON = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
+GATEWAY = "https://gateway.example/v1"
 
 
 def _local_request(config: LLMConfig, environ: dict[str, str]) -> LocalServerRequest:
@@ -243,3 +246,71 @@ class TestPlanningInferenceSettings:
             pass
 
         assert "NSS_INFERENCE_KEY is set, but PII planning runs in a local vLLM server" in caplog.text
+
+
+@pytest.mark.unit
+class TestInferencePassedInCode:
+    def test_settings_replace_the_environment_variables(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("NSS_INFERENCE_ENDPOINT", "https://other.example/v1")
+        monkeypatch.setenv("NSS_INFERENCE_MODEL", "env-model")
+        monkeypatch.setenv("NSS_INFERENCE_KEY", "env-key")  # pragma: allowlist secret
+        monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
+        monkeypatch.setenv("NSS_INFERENCE_TIMEOUT", "soon")
+        inference = InferenceEnvironment(endpoint=GATEWAY, model_id="gateway-model")
+
+        settings = resolve_planning_inference(LLMConfig(max_workers=3), inference=inference)
+
+        assert settings == InferenceSettings(endpoint_url=GATEWAY, model_id="gateway-model", max_workers=3)
+
+    @pytest.mark.parametrize(
+        ("passed_model", "expected"),
+        [("gateway-model", "gateway-model"), (None, "saved-model")],
+        ids=["passed-model-wins", "saved-model-is-the-fallback"],
+    )
+    def test_model_passed_in_code_wins_over_the_saved_model(self, passed_model: str | None, expected: str) -> None:
+        inference = InferenceEnvironment(endpoint=GATEWAY, model_id=passed_model)
+
+        settings = resolve_planning_inference(LLMConfig(model_id="saved-model"), inference=inference)
+
+        assert isinstance(settings, InferenceSettings)
+        assert settings.model_id == expected
+
+    def test_key_timeout_and_request_options_reach_the_requests(self) -> None:
+        inference = InferenceEnvironment(
+            endpoint=GATEWAY,
+            model_id="gateway-model",
+            api_key="code-key",  # pragma: allowlist secret
+            timeout_seconds=300,
+            request_options={"temperature": 0.2},
+        )
+
+        settings = resolve_planning_inference(LLMConfig(), inference=inference)
+
+        assert isinstance(settings, InferenceSettings)
+        assert (settings.api_key, settings.timeout_seconds, settings.request_options) == (
+            "code-key",
+            300,
+            {"temperature": 0.2},
+        )
+
+    def test_endpoint_starts_no_server_while_a_profile_variable_is_set(
+        self, fixture_fake_local_servers: list[FakeLocalServer], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
+        inference = InferenceEnvironment(endpoint=GATEWAY, model_id="gateway-model")
+
+        with planning_inference_settings(LLMConfig(), inference=inference) as settings:
+            assert settings.endpoint_url == GATEWAY
+
+        assert fixture_fake_local_servers == []
+
+    def test_local_profile_starts_the_server_in_the_process_environment(
+        self, fixture_fake_local_servers: list[FakeLocalServer]
+    ) -> None:
+        inference = InferenceEnvironment(local_profile="gpt-oss-120b")
+
+        with planning_inference_settings(LLMConfig(), inference=inference) as settings:
+            assert settings.model_id == GPT_OSS
+
+        (server,) = fixture_fake_local_servers
+        assert server.environ is os.environ

@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
     PiiColumnPlan,
@@ -67,7 +68,7 @@ def test_plan_pii_replacement_delegates_full_input_without_pipeline_stages(tmp_p
     assert args[1] == config.replace_pii
     assert args[2] == config.data
     assert args[3] == config.time_series
-    assert resolve_config.call_args.kwargs == {"inference_endpoint": None}
+    assert resolve_config.call_args.kwargs == {"inference": None}
     process_data.assert_not_called()
     train.assert_not_called()
     generate.assert_not_called()
@@ -303,14 +304,17 @@ def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path)
     assert not set(written["email"]) & {"ada@example.com", "grace@example.com"}
 
 
-def test_with_inference_reaches_planning_and_stays_out_of_saved_config(tmp_path: Path) -> None:
+def test_inference_passed_to_the_sdk_reaches_planning_and_stays_out_of_saved_config(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(10)]})
     expected = ReplacePiiConfig(replacement_plan=PiiReplacementPlan())
-    nss = (
-        SafeSynthesizer(config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()), save_path=tmp_path)
-        .with_data_source(dataframe)
-        .with_inference("https://gateway.example/v1", "gateway-model", timeout_seconds=300)
+    inference = InferenceEnvironment(
+        endpoint="https://gateway.example/v1",
+        model_id="gateway-model",
+        api_key="code-key",  # pragma: allowlist secret
     )
+    nss = SafeSynthesizer(
+        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()), save_path=tmp_path, inference=inference
+    ).with_data_source(dataframe)
     config_path = tmp_path / "config.yaml"
 
     with patch(
@@ -318,27 +322,22 @@ def test_with_inference_reaches_planning_and_stays_out_of_saved_config(tmp_path:
     ) as resolve_config:
         nss.plan_pii_replacement(output_path=config_path)
 
-    endpoint = resolve_config.call_args.kwargs["inference_endpoint"]
-    assert (endpoint.endpoint_url, endpoint.model_id, endpoint.timeout_seconds) == (
-        "https://gateway.example/v1",
-        "gateway-model",
-        300,
-    )
+    assert resolve_config.call_args.kwargs["inference"] is inference
     assert config_path.is_file()
     saved = "".join(path.read_text() for path in tmp_path.iterdir() if path.is_file())
     assert nss._nss_config is not None
     dumped = nss._nss_config.model_dump_json()
     for text in (saved, dumped):
-        assert "gateway.example" not in text
+        assert "gateway" not in text
+        assert "code-key" not in text
 
 
-def test_process_data_preflight_receives_with_inference_settings(tmp_path: Path) -> None:
+def test_process_data_preflight_receives_the_inference_passed_to_the_sdk(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(200)]})
-    nss = (
-        SafeSynthesizer(config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()), save_path=tmp_path)
-        .with_data_source(dataframe)
-        .with_inference("https://gateway.example/v1", "gateway-model")
-    )
+    inference = InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model")
+    nss = SafeSynthesizer(
+        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()), save_path=tmp_path, inference=inference
+    ).with_data_source(dataframe)
 
     with (
         patch("nemo_safe_synthesizer.preflight.run_preflight", side_effect=RuntimeError("stop")) as run_preflight,
@@ -346,4 +345,4 @@ def test_process_data_preflight_receives_with_inference_settings(tmp_path: Path)
     ):
         nss.process_data(check_only=True)
 
-    assert run_preflight.call_args.kwargs["inference"] is nss._inference_endpoint
+    assert run_preflight.call_args.kwargs["inference"] is inference

@@ -26,9 +26,9 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from ..config.inference_environment import InferenceEnvironment
     from ..config.parameters import SafeSynthesizerParameters
     from ..llm.metadata import ModelMetadata
-    from ..pii_replacer.llm_client import InferenceEndpoint
 
 __all__ = ["CRASH_CODE", "run_preflight"]
 
@@ -167,7 +167,7 @@ def run_preflight(
     *,
     registry: PreflightRegistry | None = None,
     stages: frozenset[PreflightStage] | None = None,
-    inference: InferenceEndpoint | None = None,
+    inference: InferenceEnvironment | None = None,
 ) -> PreflightReport:
     """Execute all pre-flight checks against the training split.
 
@@ -182,8 +182,8 @@ def run_preflight(
         stages: Optional subset of stages to execute. Used when callers
             need early DataFrame validation before later processing has
             produced the final training split.
-        inference: PII planning inference configured in code, checked in place
-            of the ``NSS_INFERENCE_*`` settings.
+        inference: PII planning inference settings passed in code, checked in
+            place of the ``NSS_INFERENCE_*`` variables.
 
     Returns:
         A structured ``PreflightReport``.
