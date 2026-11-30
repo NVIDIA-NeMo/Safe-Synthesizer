@@ -7,12 +7,15 @@ The notebooks are the authoring source. This exporter preserves Markdown and
 code cells; saved outputs are intentionally omitted so runtime data is not
 published accidentally. Run from the repository root with ``uv run
 --no-project tools/docs/export_fern_notebooks.py`` after editing a notebook.
+Pass ``--check`` to report missing or stale companions without writing files.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,9 +38,9 @@ def rewrite_link(match: re.Match[str]) -> str:
     return f"]({path}{sep}{fragment})"
 
 
-def export_notebook(path: Path) -> None:
-    """Write a static reading companion with a link to the runnable source."""
-    notebook = json.loads(path.read_text())
+def render_notebook(path: Path) -> str:
+    """Render a static reading companion with a link to the runnable source."""
+    notebook = json.loads(path.read_text(encoding="utf-8"))
     cells = []
     title = path.stem
     for cell in notebook["cells"]:
@@ -59,10 +62,30 @@ def export_notebook(path: Path) -> None:
     content = HEADER + f"title: {json.dumps(title)}\n---\n\n"
     content += "{/* Generated from the adjacent notebook; regenerate with mise run docs:fern:notebooks. */}\n\n"
     content += f"[Open the runnable notebook on GitHub]({source_url}). Download the tutorial datasets from the same directory.\n\n"
-    content += "\n\n".join(cells) + "\n"
-    path.with_suffix(".mdx").write_text(content)
+    return content + "\n\n".join(cells) + "\n"
+
+
+def main() -> int:
+    """Export all tutorials, or check existing companions without modifying them."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Fail if a companion is missing or stale; write nothing.")
+    args = parser.parse_args()
+    invalid = []
+    for notebook_path in sorted((ROOT / "docs/tutorials").glob("*.ipynb")):
+        content = render_notebook(notebook_path)
+        companion = notebook_path.with_suffix(".mdx")
+        if args.check:
+            if not companion.is_file() or companion.read_text(encoding="utf-8") != content:
+                invalid.append(str(companion.relative_to(ROOT)))
+        else:
+            companion.write_text(content, encoding="utf-8")
+    if invalid:
+        print("Missing or stale Fern notebook companions:", file=sys.stderr)
+        for path in invalid:
+            print(f"  {path}", file=sys.stderr)
+        print("Regenerate with mise run docs:fern:notebooks.", file=sys.stderr)
+    return int(bool(invalid))
 
 
 if __name__ == "__main__":
-    for notebook_path in sorted((ROOT / "docs/tutorials").glob("*.ipynb")):
-        export_notebook(notebook_path)
+    sys.exit(main())

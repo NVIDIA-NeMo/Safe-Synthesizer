@@ -1,0 +1,88 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Exercise notebook export and read-only validation outside a Git checkout."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[2] / "tools/docs/export_fern_notebooks.py"
+
+
+@pytest.fixture
+def fixture_exporter(tmp_path: Path) -> Path:
+    """Create an isolated exporter tree with a Unicode tutorial and no Git index."""
+    script = tmp_path / "tools/docs/export_fern_notebooks.py"
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(SCRIPT, script)
+    tutorials = tmp_path / "docs/tutorials"
+    tutorials.mkdir(parents=True)
+    notebook = {
+        "cells": [
+            {"cell_type": "markdown", "source": ["# Tutorial\n", "Unicode: café 🚀"]},
+            {"cell_type": "code", "source": ["print('café')"]},
+        ]
+    }
+    (tutorials / "example.ipynb").write_text(json.dumps(notebook, ensure_ascii=False), encoding="utf-8")
+    return script
+
+
+def _run_exporter(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    return subprocess.run(
+        [sys.executable, str(script), *args], env=env, capture_output=True, text=True, encoding="utf-8"
+    )
+
+
+def test_export_uses_utf8_and_check_accepts_current_companion(fixture_exporter: Path) -> None:
+    result = _run_exporter(fixture_exporter)
+
+    assert result.returncode == 0, result.stderr
+    companion = fixture_exporter.parents[2] / "docs/tutorials/example.mdx"
+    content = companion.read_bytes()
+    assert "Unicode: café 🚀".encode() in content
+    assert "```python\nprint('café')\n```".encode() in content
+    modified = companion.stat().st_mtime_ns
+
+    result = _run_exporter(fixture_exporter, "--check")
+
+    assert result.returncode == 0, result.stderr
+    assert companion.read_bytes() == content
+    assert companion.stat().st_mtime_ns == modified
+
+
+@pytest.mark.parametrize("state", ["missing", "stale"])
+def test_check_rejects_invalid_companion_without_writing(fixture_exporter: Path, state: str) -> None:
+    companion = fixture_exporter.parents[2] / "docs/tutorials/example.mdx"
+    if state == "stale":
+        companion.write_text("stale café\n", encoding="utf-8")
+
+    result = _run_exporter(fixture_exporter, "--check")
+
+    assert result.returncode == 1
+    assert "docs/tutorials/example.mdx" in result.stderr
+    assert "mise run docs:fern:notebooks" in result.stderr
+    if state == "missing":
+        assert not companion.exists()
+    else:
+        assert companion.read_text(encoding="utf-8") == "stale café\n"
+
+
+def test_check_reports_all_invalid_companions(fixture_exporter: Path) -> None:
+    tutorials = fixture_exporter.parents[2] / "docs/tutorials"
+    shutil.copyfile(tutorials / "example.ipynb", tutorials / "second.ipynb")
+
+    result = _run_exporter(fixture_exporter, "--check")
+
+    assert result.returncode == 1
+    assert "docs/tutorials/example.mdx" in result.stderr
+    assert "docs/tutorials/second.mdx" in result.stderr
+    assert not list(tutorials.glob("*.mdx"))

@@ -14,10 +14,7 @@ if [[ "${pinned_version}" != "${configured_version}" ]]; then
 fi
 
 cd "${REPO_ROOT}"
-mise run docs:fern:notebooks
-for notebook in docs/tutorials/*.ipynb; do
-  git diff --exit-code -- "${notebook%.ipynb}.mdx"
-done
+mise run docs:fern:notebooks -- --check
 
 cd "${REPO_ROOT}/docs/fern"
 # Local validation needs no publishing token. Avoid passing an inherited token

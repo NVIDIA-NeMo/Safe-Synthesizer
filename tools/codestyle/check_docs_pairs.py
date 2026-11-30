@@ -16,6 +16,8 @@ changed page must change in both formats, which covers edits, deletions, and new
 pages. The exception is a page that had exactly one format at the merge base, so
 adding its missing format, or editing a page that is intentionally single-format,
 passes.
+For paired and new pages, changing both paths must also leave both formats
+present or remove both; an edit on one side cannot mask deletion of the other.
 
 docs/fern/ is Fern infrastructure, not prose, and is not checked. An MDX file
 with a corresponding .ipynb file does not require an .md companion.
@@ -75,6 +77,9 @@ def find_violations(*, base_files: set[str], changed: set[str]) -> list[str]:
         if not single_format_at_base and (md in changed) != (mdx in changed):
             edited, other = (md, mdx) if md in changed else (mdx, md)
             violations.append(f"{edited} changed but {other} did not")
+        elif not single_format_at_base and Path(md).is_file() != Path(mdx).is_file():
+            existing, missing = (md, mdx) if Path(md).is_file() else (mdx, md)
+            violations.append(f"{existing} exists but {missing} is missing")
     return violations
 
 
