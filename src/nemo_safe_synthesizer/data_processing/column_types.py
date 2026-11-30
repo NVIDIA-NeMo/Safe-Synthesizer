@@ -492,7 +492,9 @@ def _is_year_day_month(fmt: str) -> bool:
     ``guess_datetime_format(..., dayfirst=True)`` proposes ``%Y-%d-%m`` for ISO dates such as
     ``2024-01-02``, which would otherwise make every ISO date column with days up to 12 ambiguous.
     """
-    year, day, month = (_position(fmt, directives) for directives in (_YEAR_DIRECTIVES, _DAY_DIRECTIVES, _MONTH_DIRECTIVES))
+    year, day, month = (
+        _position(fmt, directives) for directives in (_YEAR_DIRECTIVES, _DAY_DIRECTIVES, _MONTH_DIRECTIVES)
+    )
     return year is not None and day is not None and month is not None and year < day < month
 
 

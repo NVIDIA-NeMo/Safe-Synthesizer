@@ -200,7 +200,9 @@ class TestRoundTrips:
         assert written == text.to_csv(index=False)
 
     def test_generated_records_get_input_dtypes(self) -> None:
-        _, types = read_columns(pd.DataFrame({"id": ["1", ""], "price": ["1.50", "2"], "zip": ["02054", "1"]}), from_text=True)
+        _, types = read_columns(
+            pd.DataFrame({"id": ["1", ""], "price": ["1.50", "2"], "zip": ["02054", "1"]}), from_text=True
+        )
         generated = normalize_dataframe(pd.DataFrame({"id": [3.0, np.nan], "price": [2, 2.5], "zip": ["00123", None]}))
         typed = apply_column_types(generated, types)
         assert str(typed["id"].dtype) == "Int64"
@@ -209,7 +211,9 @@ class TestRoundTrips:
         assert typed["zip"].iloc[0] == "00123"
 
     def test_parquet_keeps_dtypes(self, tmp_path: Path) -> None:
-        df, _ = read_columns(pd.DataFrame({"id": ["1", ""], "price": ["1.5", "2"], "zip": ["02054", ""]}), from_text=True)
+        df, _ = read_columns(
+            pd.DataFrame({"id": ["1", ""], "price": ["1.5", "2"], "zip": ["02054", ""]}), from_text=True
+        )
         write_parquet(df, tmp_path / "split.parquet")
         pd.testing.assert_frame_equal(read_parquet(tmp_path / "split.parquet"), df)
 
