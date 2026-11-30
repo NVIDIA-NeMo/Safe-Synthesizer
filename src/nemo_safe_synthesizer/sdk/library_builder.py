@@ -22,10 +22,10 @@ from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
-from ..data_processing.column_types import (
-    ColumnTypes,
+from ..data_processing.dataset_profile import (
+    DatasetProfile,
     Dtype,
-    apply_column_types,
+    apply_dtypes,
     format_for_output,
     restore_input_dtypes,
     strptime_pattern,
@@ -470,7 +470,7 @@ class SafeSynthesizer(ConfigBuilder):
         if source_dataset.training.exists() or source_dataset.legacy_training.exists():
             logger.info("Loading cached train/test split from training run")
             # The training split persists the original training split for evaluation.
-            self._original_training_df, self._test_df, self._column_types = _read_cached_splits(source_dataset)
+            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
             if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
             # Mark that we have fully loaded from the saved run, including cached splits.
@@ -690,12 +690,12 @@ class SafeSynthesizer(ConfigBuilder):
         back every value, so time series no longer guesses the format from the first timestamp.
         """
         config = self._nss_config
-        if config is None or self._column_types is None:
+        if config is None or self._dataset_profile is None:
             return
         time_series = config.time_series
         if not time_series.is_timeseries or time_series.timestamp_format is not None:
             return
-        column = self._column_types.get(time_series.timestamp_column or "")
+        column = self._dataset_profile.get(time_series.timestamp_column or "")
         if column is None or column.dtype != Dtype.DATETIME or column.pattern is None:
             return
         timestamp_format = strptime_pattern(column.pattern)
@@ -923,8 +923,8 @@ class SafeSynthesizer(ConfigBuilder):
             write_parquet(self._training_df, self._workdir.dataset.transformed_training)
         if self._test_df is not None:
             write_parquet(self._test_df, self._workdir.dataset.test)
-        if self._column_types is not None:
-            self._column_types.save(self._workdir.dataset.column_types)
+        if self._dataset_profile is not None:
+            self._dataset_profile.save(self._workdir.dataset.dataset_profile)
         return self
 
     @traced("SafeSynthesizer.train", category=LogCategory.RUNTIME)
@@ -1028,9 +1028,9 @@ class SafeSynthesizer(ConfigBuilder):
         finally:
             self.generator.teardown()
         gen_results = self.generator.gen_results
-        if self._column_types is not None and gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
+        if self._dataset_profile is not None and gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
             # Generated records are read from JSON; give each column the dtype layer 1 gave the input.
-            gen_results.df = apply_column_types(gen_results.df, self._column_types)
+            gen_results.df = apply_dtypes(gen_results.df, self._dataset_profile)
         self._generated = True
         return self
 
@@ -1101,9 +1101,9 @@ class SafeSynthesizer(ConfigBuilder):
             report=report,
             generate_results=self.generator.gen_results,
         )
-        if self._column_types is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
+        if self._dataset_profile is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
             # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
-            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._column_types)
+            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._dataset_profile)
         return self
 
     def run(self, output_file: Path | str | None = None) -> None:
@@ -1179,9 +1179,9 @@ class SafeSynthesizer(ConfigBuilder):
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
         synthetic_data = self.results.synthetic_data
-        if self._column_types is not None:
+        if self._dataset_profile is not None:
             # DECIMAL columns are written with the decimal places of the input, so 12.5 is written 12.50.
-            synthetic_data = format_for_output(synthetic_data, self._column_types)
+            synthetic_data = format_for_output(synthetic_data, self._dataset_profile)
         synthetic_data.to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
@@ -1222,18 +1222,18 @@ class SafeSynthesizer(ConfigBuilder):
         data_path.unlink(missing_ok=True)
 
 
-def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, ColumnTypes | None]:
-    """Read a training run's cached training and test splits and its column types.
+def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
+    """Read a training run's cached training and test splits and its dataset profile.
 
-    Runs from before column types were saved cached their splits as CSV and have no column
+    Runs from before the dataset profile was saved cached their splits as CSV and have no column
     types; their splits are read with pandas' type inference, as they were then. The test
     split is missing, or an empty CSV in older runs, when holdout was disabled.
     """
     if dataset_dir.training.exists():
         training = read_parquet(dataset_dir.training)
         test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-        types_path = dataset_dir.column_types
-        return training, test, ColumnTypes.load(types_path) if types_path.exists() else None
+        types_path = dataset_dir.dataset_profile
+        return training, test, DatasetProfile.load(types_path) if types_path.exists() else None
     training = pd.read_csv(dataset_dir.legacy_training)
     legacy_test = dataset_dir.legacy_test
     test = pd.read_csv(legacy_test) if legacy_test.exists() and legacy_test.stat().st_size > 0 else None

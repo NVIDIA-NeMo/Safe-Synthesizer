@@ -10,16 +10,16 @@ import pandas as pd
 import pytest
 from datasets import Dataset
 
-from nemo_safe_synthesizer.data_processing.column_types import (
-    ColumnTypes,
+from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    DatasetProfile,
     Dtype,
-    apply_column_types,
+    apply_dtypes,
     format_for_output,
     missing_text_values,
     read_columns,
     restore_input_dtypes,
 )
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.record_utils import (
     dataset_to_pandas,
     normalize_dataframe,
@@ -150,7 +150,7 @@ class TestTypedInputs:
         assert types["digits"].dtype == Dtype.INTEGER
         # A value the input lacked is kept, not turned into a blank.
         synthetic = pd.concat([converted, pd.DataFrame({"label": ["z"], "code": [3], "digits": [4]})])
-        restored = restore_input_dtypes(apply_column_types(synthetic, types), types)
+        restored = restore_input_dtypes(apply_dtypes(synthetic, types), types)
         assert all(isinstance(dtype, pd.CategoricalDtype) for dtype in restored.dtypes)
         assert restored["label"].tolist()[-1] == "z"
         assert restored["digits"].tolist() == ["1", "2", "3", "4"]
@@ -204,7 +204,7 @@ class TestRoundTrips:
             pd.DataFrame({"id": ["1", ""], "price": ["1.50", "2"], "zip": ["02054", "1"]}), from_text=True
         )
         generated = normalize_dataframe(pd.DataFrame({"id": [3.0, np.nan], "price": [2, 2.5], "zip": ["00123", None]}))
-        typed = apply_column_types(generated, types)
+        typed = apply_dtypes(generated, types)
         assert str(typed["id"].dtype) == "Int64"
         assert typed["id"].tolist() == [3, pd.NA]
         assert str(typed["price"].dtype) == "Float64"
@@ -217,10 +217,10 @@ class TestRoundTrips:
         write_parquet(df, tmp_path / "split.parquet")
         pd.testing.assert_frame_equal(read_parquet(tmp_path / "split.parquet"), df)
 
-    def test_column_types_save_and_load(self, tmp_path: Path) -> None:
+    def test_profile_save_and_load(self, tmp_path: Path) -> None:
         _, types = read_columns(pd.DataFrame({"day": ["2024-01-15"]}), from_text=True)
-        types.save(tmp_path / "column_types.json")
-        assert ColumnTypes.load(tmp_path / "column_types.json") == types
+        types.save(tmp_path / "dataset_profile.json")
+        assert DatasetProfile.load(tmp_path / "dataset_profile.json") == types
 
     def test_datetime_parses_with_pattern(self) -> None:
         df, types = read_columns(pd.DataFrame({"t": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]}), from_text=True)

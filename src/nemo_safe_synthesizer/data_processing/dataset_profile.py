@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Layer 1 of column classification: store each column's values without losing them.
+"""The dataset profile, and layer 1 of column classification: store each column's values without losing them.
 
-Every column gets one ``Dtype`` at load, decided from the text of its cells, so later steps
-never have to guess again. A CSV is read with every cell as text (``CsvSource.read_text``), and
-each column is converted on its own. The first rule that matches wins:
+Columns are classified once, at load, and every later step reads the saved ``DatasetProfile``
+instead of guessing again. This module holds the profile and its first layer. Each
+``ColumnProfile`` starts with what layer 1 decides: the column's ``Dtype``, its pattern and
+counts of its values. Later layers add what the column means and how each step treats it.
+
+Layer 1 decides the dtype from the text of the cells. A CSV is read with every cell as text
+(``CsvSource.read_text``), and each column is converted on its own. The first rule that
+matches wins:
 
 - ``EMPTY``: no non-empty values.
 - ``INTEGER``: every value is a whole number with no leading zero or ``+`` sign. Stored as pandas
@@ -16,7 +21,7 @@ each column is converted on its own. The first rule that matches wins:
   as ``0.00``, so only added trailing zeros can change on output.
 - ``DATETIME``: one strftime format reads every value and prints it back exactly. The format is
   saved as the column's pattern; the values stay the text they were written as (see
-  ``ColumnType.parse_datetimes``). All-digit values such as ``20240115`` never match.
+  ``ColumnProfile.parse_datetimes``). All-digit values such as ``20240115`` never match.
 - ``TEXT``: anything else.
 
 Input columns already stored as pandas ``category`` (Parquet files and SDK DataFrames) are
@@ -24,8 +29,8 @@ converted to their base type at load, and ``restore_input_dtypes`` turns them ba
 
 Example:
     text = CsvSource.load("patients.csv").read_text()
-    df, column_types = read_columns(text, from_text=True)
-    column_types["zip"].dtype  # Dtype.TEXT, values such as "02054" kept as written
+    df, profile = read_columns(text, from_text=True)
+    profile["zip"].dtype  # Dtype.TEXT, values such as "02054" kept as written
 """
 
 from __future__ import annotations
@@ -48,10 +53,10 @@ from .actions.dates import strftime_extra
 __all__ = [
     "DEFAULT_MISSING_TEXT",
     "ColumnStats",
-    "ColumnType",
-    "ColumnTypes",
+    "ColumnProfile",
+    "DatasetProfile",
     "Dtype",
-    "apply_column_types",
+    "apply_dtypes",
     "format_for_output",
     "missing_text_values",
     "read_columns",
@@ -118,8 +123,8 @@ class ColumnStats(BaseModel):
     mean_spaces: float = Field(description="Average number of spaces per non-empty text value; 0 for numbers.")
 
 
-class ColumnType(BaseModel):
-    """One column's layer 1 result. Holds no data values, so it is safe to save in the workdir."""
+class ColumnProfile(BaseModel):
+    """One column's profile, as layer 1 fills it in. Holds no data values, so it is safe to save in the workdir."""
 
     name: str = Field(description="Column name.")
     dtype: Dtype = Field(description="How the column's values are stored.")
@@ -165,12 +170,12 @@ class ColumnType(BaseModel):
         return pd.to_datetime(values, format=strptime_pattern(self.pattern), errors="coerce")
 
 
-class ColumnTypes(BaseModel):
-    """Layer 1 results for every column of a dataset, in input order."""
+class DatasetProfile(BaseModel):
+    """Every column's profile, in input order. Layer 1 fills it in; later layers add their decisions."""
 
-    columns: list[ColumnType] = Field(description="One entry per input column, in input order.")
+    columns: list[ColumnProfile] = Field(description="One entry per input column, in input order.")
 
-    def __getitem__(self, name: str) -> ColumnType:
+    def __getitem__(self, name: str) -> ColumnProfile:
         for column in self.columns:
             if column.name == name:
                 return column
@@ -179,18 +184,18 @@ class ColumnTypes(BaseModel):
     def __contains__(self, name: object) -> bool:
         return any(column.name == name for column in self.columns)
 
-    def get(self, name: str) -> ColumnType | None:
-        """Return the named column's type, or None when the dataset has no such column."""
+    def get(self, name: str) -> ColumnProfile | None:
+        """Return the named column's profile, or None when the dataset has no such column."""
         return next((column for column in self.columns if column.name == name), None)
 
     def save(self, path: Path) -> None:
-        """Write the column types to ``path`` as JSON."""
+        """Write the profile to ``path`` as JSON."""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(self.model_dump_json(indent=2))
 
     @classmethod
-    def load(cls, path: Path) -> ColumnTypes:
-        """Read column types written by ``save``."""
+    def load(cls, path: Path) -> DatasetProfile:
+        """Read a profile written by ``save``."""
         return cls.model_validate_json(path.read_text())
 
 
@@ -226,7 +231,7 @@ def read_columns(
     from_text: bool,
     locale: str | None = None,
     missing_values: Collection[str] | None = None,
-) -> tuple[pd.DataFrame, ColumnTypes]:
+) -> tuple[pd.DataFrame, DatasetProfile]:
     """Give every column of ``df`` a dtype and convert it, one column at a time.
 
     Args:
@@ -241,13 +246,13 @@ def read_columns(
             ``missing_text_values()``.
 
     Returns:
-        The converted DataFrame, with the same columns and index as ``df``, and the column types.
+        The converted DataFrame, with the same columns and index as ``df``, and the dataset profile.
         ``df`` itself is not changed.
     """
     missing = frozenset(missing_values) if missing_values is not None else missing_text_values()
     remaining = df.copy(deep=False)
     converted: dict[str, pd.Series] = {}
-    types: list[ColumnType] = []
+    types: list[ColumnProfile] = []
     for name in list(remaining.columns):
         # Popping from a shallow copy drops each text column as soon as it is converted, without touching ``df``.
         series = remaining.pop(name)
@@ -258,10 +263,10 @@ def read_columns(
         converted[name] = values
         types.append(column)
     result = pd.DataFrame(converted, index=df.index)
-    return result, ColumnTypes(columns=types)
+    return result, DatasetProfile(columns=types)
 
 
-def apply_column_types(df: pd.DataFrame, column_types: ColumnTypes) -> pd.DataFrame:
+def apply_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Convert each column of ``df`` to the dtype layer 1 gave it, such as for generated records.
 
     INTEGER columns become ``Int64`` and DECIMAL columns ``Float64``; a whole-number column read
@@ -271,14 +276,14 @@ def apply_column_types(df: pd.DataFrame, column_types: ColumnTypes) -> pd.DataFr
     """
     result = df.copy(deep=False)
     for name in df.columns:
-        column = column_types.get(str(name))
+        column = profile.get(str(name))
         if column is None or not (column.from_text or column.dtype in (Dtype.INTEGER, Dtype.DECIMAL)):
             continue
         result[name] = _convert(df[name], column)
     return result
 
 
-def format_for_output(df: pd.DataFrame, column_types: ColumnTypes) -> pd.DataFrame:
+def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Write each DECIMAL column with its pattern's decimal places, for a text output such as CSV.
 
     ``12.5`` in a column whose pattern is ``0.00`` is written ``"12.50"``. Other columns are
@@ -287,13 +292,13 @@ def format_for_output(df: pd.DataFrame, column_types: ColumnTypes) -> pd.DataFra
     """
     result = df.copy(deep=False)
     for name in df.columns:
-        column = column_types.get(str(name))
+        column = profile.get(str(name))
         if column is not None and column.decimal_places is not None:
             result[name] = _format_decimals(df[name], column.decimal_places)
     return result
 
 
-def restore_input_dtypes(df: pd.DataFrame, column_types: ColumnTypes) -> pd.DataFrame:
+def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Turn each column back into the pandas dtype it had in a DataFrame or Parquet input.
 
     A ``category`` input column becomes ``category`` again, with its categories taken from the
@@ -304,13 +309,13 @@ def restore_input_dtypes(df: pd.DataFrame, column_types: ColumnTypes) -> pd.Data
     """
     result = df.copy(deep=False)
     for name in df.columns:
-        column = column_types.get(str(name))
+        column = profile.get(str(name))
         if column is not None and column.input_dtype is not None:
             result[name] = _restore_input_dtype(df[name], column, column.input_dtype)
     return result
 
 
-def _restore_input_dtype(series: pd.Series, column: ColumnType, input_dtype: str) -> pd.Series:
+def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
     if column.from_text and column.dtype in (Dtype.INTEGER, Dtype.DECIMAL):
         series = _numbers_to_text(series, column)
@@ -342,17 +347,17 @@ def _read_text_column(
     name: str,
     missing: frozenset[str],
     locale: str | None,
-) -> tuple[pd.Series, ColumnType]:
+) -> tuple[pd.Series, ColumnProfile]:
     """Apply the text rules to one column whose cells are all strings."""
     is_missing = text.isin(list(missing)) | text.isna()
     present = text[~is_missing].astype(str)
     dtype, pattern = _classify_text(present, locale=locale)
-    column = ColumnType(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats())
+    column = ColumnProfile(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats())
     values = _convert(text.where(~is_missing), column)
     return values, column.model_copy(update={"stats": _stats(values, column.dtype)})
 
 
-def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> tuple[pd.Series, ColumnType]:
+def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> tuple[pd.Series, ColumnProfile]:
     """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types."""
     input_dtype = str(series.dtype)
     if isinstance(series.dtype, pd.CategoricalDtype):
@@ -374,9 +379,11 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
     else:
         # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
         values = series.where(series.isna(), series.astype(str))
-        column = ColumnType(name=name, dtype=Dtype.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats())
+        column = ColumnProfile(
+            name=name, dtype=Dtype.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+        )
         return values, column.model_copy(update={"stats": _stats(values, Dtype.TEXT)})
-    column = ColumnType(name=name, dtype=dtype, input_dtype=input_dtype, from_text=from_text, stats=_empty_stats())
+    column = ColumnProfile(name=name, dtype=dtype, input_dtype=input_dtype, from_text=from_text, stats=_empty_stats())
     return series, column.model_copy(update={"stats": _stats(series, dtype)})
 
 
@@ -548,7 +555,7 @@ def _locale_region(locale: str | None) -> str | None:
     return region.upper() if len(region) == 2 and region.isalpha() else None
 
 
-def _convert(values: pd.Series, column: ColumnType) -> pd.Series:
+def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
     """Convert a column's values to the pandas dtype for ``column.dtype``; missing values stay missing."""
     match column.dtype:
         case Dtype.INTEGER:
@@ -590,7 +597,7 @@ def _format_decimals(values: pd.Series, places: int) -> pd.Series:
     return text
 
 
-def _numbers_to_text(values: pd.Series, column: ColumnType) -> pd.Series:
+def _numbers_to_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
     """Write an INTEGER or DECIMAL column as text, as it was written in a text input."""
     if column.decimal_places is not None:
         return _format_decimals(values, column.decimal_places)
