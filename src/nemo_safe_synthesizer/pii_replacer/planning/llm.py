@@ -217,7 +217,12 @@ def _profile_batches(profiles: Sequence[ColumnProfile]) -> list[list[dict[str, o
 
 
 def _entity_catalog() -> list[dict[str, object]]:
-    return [{"entity_type": entity.entity_type.value, "description": entity.description} for entity in ENTITIES]
+    # ``other`` is the column profile's "no known meaning"; the planner still answers that with no entity type.
+    return [
+        {"entity_type": entity.entity_type.value, "description": entity.description}
+        for entity in ENTITIES
+        if entity.entity_type is not EntityType.OTHER
+    ]
 
 
 def _pattern_syntax(entity_type: EntityType | None) -> str | None:
