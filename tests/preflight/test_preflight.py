@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from nemo_safe_synthesizer.config.evaluate import (
     TimeSeriesEvaluationParameters,
     TimeSeriesMetricParameters,
 )
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import LLMConfig, PiiReplacementPlan
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
@@ -489,6 +491,38 @@ class TestInferenceModelCheck:
             issues = InferenceModelCheck().run(make_ctx(config=default_config))
 
         assert [issue.code for issue in issues] == expected_codes
+
+    def test_inference_passed_in_code_is_checked_in_place_of_the_environment(self, default_config):
+        default_config.replace_pii.llm = LLMConfig()
+        ctx = replace(
+            make_ctx(config=default_config),
+            inference=InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model"),
+        )
+        environ = {
+            "NSS_INFERENCE_ENDPOINT": "not a url",
+            "NSS_INFERENCE_LOCAL_PROFILE": "gpt-oss-120b",
+            "NSS_INFERENCE_TIMEOUT": "soon",
+        }
+
+        with (
+            patch.dict("os.environ", environ, clear=True),
+            patch("nemo_safe_synthesizer.preflight.checks.environment.local_runtime_problem") as runtime_problem,
+        ):
+            issues = InferenceModelCheck().run(ctx)
+
+        assert issues == []
+        runtime_problem.assert_not_called()
+
+    def test_invalid_inference_passed_in_code_is_reported(self, default_config):
+        default_config.replace_pii.llm = LLMConfig()
+        ctx = replace(
+            make_ctx(config=default_config), inference=InferenceEnvironment(endpoint="not-a-url", model_id="m")
+        )
+
+        with patch.dict("os.environ", {}, clear=True):
+            issues = InferenceModelCheck().run(ctx)
+
+        assert [issue.code for issue in issues] == ["inference_endpoint_invalid"]
 
 
 @pytest.mark.unit
