@@ -54,6 +54,7 @@ Grouped by the `Category` column -- `nss`-native settings first, then
 | `NSS_NEMOTRON_PERSONAS_PATH` | nss | -- | PII replacement | `~/.data-designer/managed-assets` | Directory containing downloaded Nemotron-Personas `datasets/<locale>.parquet` files; `replace_pii.sampler.nemotron_personas_path` takes precedence | [Nemotron-Personas](customize-pii-replacement.md#nemotron-personas) |
 | `NSS_WANDB_MODE` | nss | `--wandb-mode` | WandB | `disabled` | WandB run mode | Alias for `WANDB_MODE` |
 | `NSS_WANDB_PROJECT` | nss | `--wandb-project` | WandB | -- | WandB project name | Alias for `WANDB_PROJECT` |
+| `NSS_WANDB_DIR` | nss | -- | WandB | run directory | Directory for WandB's local run files | Alias for `WANDB_DIR`; `wandb_run_id.txt` stays in the run directory |
 | `NSS_WANDB_UPLOAD_EVALUATION_REPORT` | nss | `--wandb-upload-evaluation-report` / `--no-wandb-upload-evaluation-report` | WandB | `true` | Upload final evaluation HTML and artifact | Set to `false` to skip HTML and artifact publishing; summary metrics and the scorecard remain enabled |
 | `NEMO_TELEMETRY_ENABLED` | telemetry | `--emit_telemetry` | telemetry | `true` | Enable anonymous usage telemetry | Also `emit_telemetry` in YAML; see [Telemetry](#telemetry) |
 | `HF_HOME` | third-party | -- | Hugging Face Hub | platform cache dir | Root directory for HF downloads | [HF appendix](#hugging-face-cache-and-offline) |
@@ -62,6 +63,7 @@ Grouped by the `Category` column -- `nss`-native settings first, then
 | `VLLM_ATTENTION_BACKEND` | third-party | -- | vLLM | auto | Override attention implementation | [vLLM appendix](#vllm-and-attention) |
 | `WANDB_MODE` | third-party | `--wandb-mode` | WandB | `disabled` | WandB run mode | Same as `NSS_WANDB_MODE` |
 | `WANDB_PROJECT` | third-party | `--wandb-project` | WandB | -- | WandB project name | Same as `NSS_WANDB_PROJECT` |
+| `WANDB_DIR` | third-party | -- | WandB | run directory | Directory for WandB's local run files | Same as `NSS_WANDB_DIR` |
 | `WANDB_API_KEY` | third-party | -- | WandB | -- | WandB authentication | Required for online logging |
 | `NVIDIA_VISIBLE_DEVICES` | container | -- | NVIDIA runtime | all visible GPUs | Limit GPUs inside a container | [Containers](#containers) · [Docker -- GPU Access](docker.md#gpu-access) |
 | `NEMO_TELEMETRY_ENDPOINT` | internal | -- | telemetry | NVIDIA default | Override telemetry upload URL | [Telemetry](#telemetry) |
@@ -183,7 +185,8 @@ Plan discovery sends the LLM column statistics, up to eight cell samples per
 column, up to three sample rows of the columns a dependency could link, and
 distinct values of dependency columns, such as sex or race, that need mapping
 to the sampler's values. Where they go depends only on
-`NSS_INFERENCE_ENDPOINT` (or `--inference-endpoint-url`):
+`NSS_INFERENCE_ENDPOINT` (or `--inference-endpoint-url`), or on the endpoint an
+application [sets in code](#set-inference-in-code):
 
 - Unset: Safe Synthesizer starts its own vLLM server on this machine, and the
   data stays here. This is the default.
@@ -192,10 +195,10 @@ to the sampler's values. Where they go depends only on
   `NSS_INFERENCE_LOCAL_PROFILE`, starts its own server there. To start that
   server yourself and reuse it across runs, see
   [Reuse one server across runs](customize-pii-replacement.md#reuse-one-server-across-runs).
-- Any other URL: Safe Synthesizer sends the data to that service over HTTPS,
-  for example `https://integrate.api.nvidia.com/v1` for the hosted NVIDIA
-  service. Only use a service that is approved to receive the input data,
-  including rows that may later be held out for evaluation.
+- Any other URL: Safe Synthesizer sends the data to that service, for example
+  `https://integrate.api.nvidia.com/v1` for the hosted NVIDIA service. Only use
+  a service that is approved to receive the input data, including rows that may
+  later be held out for evaluation.
 
 The run log states which case applies when planning starts. Planning also runs
 during evaluation when PII replacement is off and `evaluation.pii_replay_enabled`
@@ -207,9 +210,8 @@ export NSS_INFERENCE_MODEL=nvidia/nemotron-3-ultra-550b-a55b
 export NSS_INFERENCE_KEY=<your key>
 ```
 
-- The endpoint must use HTTPS unless it is a loopback address. It is the base
-  URL that `/chat/completions` is added to, so it must not contain
-  credentials, a query string, or a fragment.
+- The endpoint is the base URL that `/chat/completions` is added to, so it
+  must not contain credentials, a query string, or a fragment.
 - With an endpoint, a model ID is required. It resolves from
   `--inference-model-id`, then `replace_pii.llm.model_id`, then
   `NSS_INFERENCE_MODEL`.
@@ -221,6 +223,36 @@ export NSS_INFERENCE_KEY=<your key>
 
 If vLLM or a suitable GPU is unavailable and no endpoint is set, planning fails
 with an error instead of falling back to a remote service.
+
+### Set inference in code
+
+An application that embeds the SDK can pass these settings to `SafeSynthesizer`
+as an `InferenceEnvironment` instead of setting environment variables:
+
+```python title="PII inference settings in code"
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
+from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
+
+synthesizer = SafeSynthesizer(
+    inference=InferenceEnvironment(
+        endpoint="http://127.0.0.1:8080/v1",
+        model_id="nvidia/nemotron-3-ultra-550b-a55b",
+    )
+).with_data_source("data.csv")
+```
+
+- Its fields are the `NSS_INFERENCE_*` variables: `endpoint`, `api_key`,
+  `model_id`, `timeout_seconds`, `request_options`, and `local_profile`. They
+  follow the rules above, so an `endpoint` without a `local_profile` means Safe
+  Synthesizer never starts its own vLLM server.
+- It replaces the variables instead of merging with them. A field you leave
+  out is unset, even when its variable is set, so a stray `NSS_INFERENCE_KEY`
+  or `NSS_INFERENCE_LOCAL_PROFILE` is never read.
+- Its `model_id` wins over `replace_pii.llm.model_id`, because the model has to
+  be one the endpoint serves.
+- The settings are never stored in configuration or plan files.
+- Plan discovery sends this endpoint the same data, so only use a service that
+  is approved to receive the input data.
 
 ---
 

@@ -28,6 +28,7 @@ class FakeLocalServer:
         self.profile = profile
         self.host = host
         self.port = port
+        self.environ = environ
         self.request_options = request_options
         self.running = False
 
