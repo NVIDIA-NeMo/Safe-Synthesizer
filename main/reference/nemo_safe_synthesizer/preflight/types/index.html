@@ -8103,6 +8103,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label=" PreflightContext">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.preflight.types.PreflightContext.inference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;inference
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -8113,6 +8130,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label=" ConfigView">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.preflight.types.ConfigView.inference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;inference
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -9240,6 +9274,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label=" PreflightContext">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.preflight.types.PreflightContext.inference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;inference
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -9250,6 +9301,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label=" ConfigView">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.preflight.types.ConfigView.inference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;inference
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -9549,7 +9617,7 @@ authors need only one import for the full check-authoring surface.</p>
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td><code><a class="autorefs autorefs-internal" title="              PreflightContext(data, config, metadata)
+            <td><code><a class="autorefs autorefs-internal" title="              PreflightContext(data, config, metadata, inference=None)
 
   
       dataclass
@@ -9561,7 +9629,7 @@ authors need only one import for the full check-authoring surface.</p>
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td><code><a class="autorefs autorefs-internal" title="              ConfigView(config)
+            <td><code><a class="autorefs autorefs-internal" title="              ConfigView(config, inference=None)
 
   
       dataclass
@@ -9936,7 +10004,7 @@ display metadata by check name; see
 
 
 <h3 id="nemo_safe_synthesizer.preflight.types.PreflightContext" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>              <code class="highlight language-python"><span class="n">PreflightContext</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span></code>
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>              <code class="highlight language-python"><span class="n">PreflightContext</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">config</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">inference</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-dataclass"><code>dataclass</code></small>
@@ -9972,6 +10040,40 @@ parameter as the appropriate view, not as <code>PreflightContext</code>.</p>
 
 
 
+<p><span class="doc-section-title">Attributes:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="            inference = None
+
+  
+      class-attribute
+      instance-attribute
+   (nemo_safe_synthesizer.preflight.types.PreflightContext.inference)" href="#nemo_safe_synthesizer.preflight.types.PreflightContext.inference">inference</a></code></td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="              InferenceEnvironment(endpoint=None, api_key=None, model_id=None, timeout_seconds=None, request_options=dict(), local_profile=None)
+
+  
+      dataclass
+   (nemo_safe_synthesizer.config.inference_environment.InferenceEnvironment)" href="../../config/inference_environment/#nemo_safe_synthesizer.config.inference_environment.InferenceEnvironment">InferenceEnvironment</a> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>PII planning inference settings passed in code, which replace the <code>NSS_INFERENCE_*</code> variables.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
 
 
 <div class="doc doc-children">
@@ -9981,6 +10083,29 @@ parameter as the appropriate view, not as <code>PreflightContext</code>.</p>
 
 
 
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="nemo_safe_synthesizer.preflight.types.PreflightContext.inference" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">inference</span> <span class="o">=</span> <span class="kc">None</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#nemo_safe_synthesizer.preflight.types.PreflightContext.inference" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>PII planning inference settings passed in code, which replace the <code>NSS_INFERENCE_*</code> variables.</p>
+
+    </div>
+
+</div>
 
 
 
@@ -9998,7 +10123,7 @@ parameter as the appropriate view, not as <code>PreflightContext</code>.</p>
 
 
 <h3 id="nemo_safe_synthesizer.preflight.types.ConfigView" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>              <code class="highlight language-python"><span class="n">ConfigView</span><span class="p">(</span><span class="n">config</span><span class="p">)</span></code>
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>              <code class="highlight language-python"><span class="n">ConfigView</span><span class="p">(</span><span class="n">config</span><span class="p">,</span> <span class="n">inference</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-dataclass"><code>dataclass</code></small>
@@ -10029,6 +10154,40 @@ inside a <code>ConfigCheck.check()</code> is a type error -- use
 
 
 
+<p><span class="doc-section-title">Attributes:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="            inference = None
+
+  
+      class-attribute
+      instance-attribute
+   (nemo_safe_synthesizer.preflight.types.ConfigView.inference)" href="#nemo_safe_synthesizer.preflight.types.ConfigView.inference">inference</a></code></td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="              InferenceEnvironment(endpoint=None, api_key=None, model_id=None, timeout_seconds=None, request_options=dict(), local_profile=None)
+
+  
+      dataclass
+   (nemo_safe_synthesizer.config.inference_environment.InferenceEnvironment)" href="../../config/inference_environment/#nemo_safe_synthesizer.config.inference_environment.InferenceEnvironment">InferenceEnvironment</a> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>PII planning inference settings passed in code, which replace the <code>NSS_INFERENCE_*</code> variables.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
 
 
 <div class="doc doc-children">
@@ -10038,6 +10197,29 @@ inside a <code>ConfigCheck.check()</code> is a type error -- use
 
 
 
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="nemo_safe_synthesizer.preflight.types.ConfigView.inference" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">inference</span> <span class="o">=</span> <span class="kc">None</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#nemo_safe_synthesizer.preflight.types.ConfigView.inference" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>PII planning inference settings passed in code, which replace the <code>NSS_INFERENCE_*</code> variables.</p>
+
+    </div>
+
+</div>
 
 
 

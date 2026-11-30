@@ -9820,7 +9820,8 @@ passing does not guarantee a fit; failing is a strong signal of OOM risk.</p>
 <p>When a managed local server applies (a local profile, or no endpoint at
 all), validates the profile, managed address, model names, and that vLLM,
 enough GPUs, and enough GPU memory are available, instead of the remote
-endpoint and key.
+endpoint and key. Settings passed in code are checked in place of the
+<code>NSS_INFERENCE_*</code> variables.
 Skipped when an explicit replacement plan makes discovery unnecessary.</p>
 
 

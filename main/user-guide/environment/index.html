@@ -1526,6 +1526,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#set-inference-in-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Set inference in code
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -9454,6 +9465,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#set-inference-in-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Set inference in code
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -10072,7 +10094,8 @@ planning model or your own serving profile, see
 column, up to three sample rows of the columns a dependency could link, and
 distinct values of dependency columns, such as sex or race, that need mapping
 to the sampler's values. Where they go depends only on
-<code>NSS_INFERENCE_ENDPOINT</code> (or <code>--inference-endpoint-url</code>):</p>
+<code>NSS_INFERENCE_ENDPOINT</code> (or <code>--inference-endpoint-url</code>), or on the endpoint an
+application <a href="#set-inference-in-code">sets in code</a>:</p>
 <ul>
 <li>Unset: Safe Synthesizer starts its own vLLM server on this machine, and the
   data stays here. This is the default.</li>
@@ -10107,17 +10130,44 @@ is true, to find the PII the replay check looks for.</p>
 </ul>
 <p>If vLLM or a suitable GPU is unavailable and no endpoint is set, planning fails
 with an error instead of falling back to a remote service.</p>
+<h3 id="set-inference-in-code">Set inference in code<a class="headerlink" href="#set-inference-in-code" title="Permanent link">&para;</a></h3>
+<p>An application that embeds the SDK can pass these settings to <code>SafeSynthesizer</code>
+as an <code>InferenceEnvironment</code> instead of setting environment variables:</p>
+<div class="language-python highlight"><span class="filename">PII inference settings in code</span><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">nemo_safe_synthesizer.config.inference_environment</span><span class="w"> </span><span class="kn">import</span> <span class="n">InferenceEnvironment</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">nemo_safe_synthesizer.sdk.library_builder</span><span class="w"> </span><span class="kn">import</span> <span class="n">SafeSynthesizer</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">synthesizer</span> <span class="o">=</span> <span class="n">SafeSynthesizer</span><span class="p">(</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    <span class="n">inference</span><span class="o">=</span><span class="n">InferenceEnvironment</span><span class="p">(</span>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>        <span class="n">endpoint</span><span class="o">=</span><span class="s2">&quot;http://127.0.0.1:8080/v1&quot;</span><span class="p">,</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>        <span class="n">model_id</span><span class="o">=</span><span class="s2">&quot;nvidia/nemotron-3-ultra-550b-a55b&quot;</span><span class="p">,</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>    <span class="p">)</span>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a><span class="p">)</span><span class="o">.</span><span class="n">with_data_source</span><span class="p">(</span><span class="s2">&quot;data.csv&quot;</span><span class="p">)</span>
+</span></code></pre></div>
+<ul>
+<li>Its fields are the <code>NSS_INFERENCE_*</code> variables: <code>endpoint</code>, <code>api_key</code>,
+  <code>model_id</code>, <code>timeout_seconds</code>, <code>request_options</code>, and <code>local_profile</code>. They
+  follow the rules above, so an <code>endpoint</code> without a <code>local_profile</code> means Safe
+  Synthesizer never starts its own vLLM server.</li>
+<li>It replaces the variables instead of merging with them. A field you leave
+  out is unset, even when its variable is set, so a stray <code>NSS_INFERENCE_KEY</code>
+  or <code>NSS_INFERENCE_LOCAL_PROFILE</code> is never read.</li>
+<li>Its <code>model_id</code> wins over <code>replace_pii.llm.model_id</code>, because the model has to
+  be one the endpoint serves.</li>
+<li>The settings are never stored in configuration or plan files.</li>
+<li>Plan discovery sends this endpoint the same data, so only use a service that
+  is approved to receive the input data.</li>
+</ul>
 <hr />
 <h2 id="vllm-and-attention">vLLM and attention<a class="headerlink" href="#vllm-and-attention" title="Permanent link">&para;</a></h2>
 <h3 id="vllm_cache_root"><code>VLLM_CACHE_ROOT</code><a class="headerlink" href="#vllm_cache_root" title="Permanent link">&para;</a></h3>
 <p>Directory for vLLM's internal model cache (default <code>~/.cache/vllm</code>).</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_CACHE_ROOT</span><span class="o">=</span>/shared/cache/vllm
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_CACHE_ROOT</span><span class="o">=</span>/shared/cache/vllm
 </span></code></pre></div>
 <h3 id="vllm_attention_backend"><code>VLLM_ATTENTION_BACKEND</code><a class="headerlink" href="#vllm_attention_backend" title="Permanent link">&para;</a></h3>
 <p>Override the vLLM attention implementation. Safe Synthesizer sets this from
 <code>generation.attention_backend</code> when configured; leave unset to use vLLM
 auto-detection.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_ATTENTION_BACKEND</span><span class="o">=</span>FLASH_ATTN
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">VLLM_ATTENTION_BACKEND</span><span class="o">=</span>FLASH_ATTN
 </span></code></pre></div>
 <p>Common values: <code>FLASHINFER</code>, <code>FLASH_ATTN</code>, <code>TORCH_SDPA</code>, <code>TRITON_ATTN</code>,
 <code>FLEX_ATTENTION</code>. See <a href="../running/#attention-backends">Running -- Attention Backends</a>.</p>
@@ -10125,7 +10175,7 @@ auto-detection.</p>
 <h2 id="telemetry">Telemetry<a class="headerlink" href="#telemetry" title="Permanent link">&para;</a></h2>
 <h3 id="nemo_telemetry_enabled"><code>NEMO_TELEMETRY_ENABLED</code><a class="headerlink" href="#nemo_telemetry_enabled" title="Permanent link">&para;</a></h3>
 <p>Whether anonymous train/generate telemetry is sent. Defaults to enabled.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">NEMO_TELEMETRY_ENABLED</span><span class="o">=</span><span class="nb">false</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">NEMO_TELEMETRY_ENABLED</span><span class="o">=</span><span class="nb">false</span>
 </span></code></pre></div>
 <p>Also disable per run with <code>--emit_telemetry false</code> or <code>emit_telemetry: false</code>
 in YAML. Explicit config/CLI values override the env var.</p>

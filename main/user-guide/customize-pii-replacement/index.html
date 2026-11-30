@@ -9944,7 +9944,9 @@ this machine's GPU and stops it before replacement and training begin. No API
 key is needed and the data stays on this machine. The first run downloads
 about 66 GB of weights into the Hugging Face cache.</p>
 <p>To use a hosted or self-hosted endpoint instead, set <code>NSS_INFERENCE_ENDPOINT</code>;
-see <a href="../environment/#where-planning-requests-go">Environment Variables -- Where planning requests go</a>.</p>
+see <a href="../environment/#where-planning-requests-go">Environment Variables -- Where planning requests go</a>.
+An application that embeds the SDK can pass the endpoint to <code>SafeSynthesizer</code>
+instead; see <a href="../environment/#set-inference-in-code">Set inference in code</a>.</p>
 <h3 id="local-inference-server">Local inference server<a class="headerlink" href="#local-inference-server" title="Permanent link">&para;</a></h3>
 <p>Safe Synthesizer can run two planning models locally. Each needs one GPU with
 at least 75 GiB of memory, such as an 80 GB A100 or H100. Without vLLM or a
