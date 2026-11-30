@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Any, Protocol
 
 from ..config import SafeSynthesizerParameters
 from ..config.generate import ValidationParameters
 from ..data_processing.record_utils import (
+    DATETIME_PATTERNS_KEY,
     ParsedRecord,
     ParsedResponse,
     check_if_records_are_ordered,
@@ -381,6 +383,7 @@ def create_processor(
     metadata: ModelMetadata,
     config: SafeSynthesizerParameters,
     tokenizer: EncodeOnlyTokenizer | None = None,
+    datetime_patterns: Mapping[str, str] | None = None,
 ) -> Processor:
     """Create the appropriate record processor for the current pipeline mode.
 
@@ -393,10 +396,16 @@ def create_processor(
         config: Pipeline configuration determining the generation mode.
         tokenizer: Optional tokenizer for exact token counting during
             record parsing.  When ``None``, token counts are not tracked.
+        datetime_patterns: Strftime pattern of each DATETIME column, from layer 1. A record
+            whose date doesn't parse with its column's pattern, such as February 30, is
+            rejected and generated again.
 
     Returns:
         Processor instance matching the configured generation mode.
     """
+    if datetime_patterns:
+        # A copy, so the schema sent to structured generation never sees the extra key.
+        schema = {**schema, DATETIME_PATTERNS_KEY: dict(datetime_patterns)}
     if config.time_series.is_timeseries:
         processor = TimeSeriesDataProcessor(
             schema,
