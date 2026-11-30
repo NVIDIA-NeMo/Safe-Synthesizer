@@ -14,14 +14,13 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from csv import QUOTE_NONNUMERIC
 from dataclasses import dataclass, field
 from datetime import datetime
-from io import StringIO
 from typing import Any
 
 import jsonschema
 import pandas as pd
+import pyarrow as pa
 
 from ..observability import get_logger
 from .records.json_types import JsonSchema, JsonValue, is_json_object
@@ -525,36 +524,31 @@ def extract_and_validate_timeseries_records(
 
 
 def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a DataFrame of generated records via a CSV round-trip.
+    """Normalize a DataFrame of generated records via a Parquet round trip.
 
-    Serializes to CSV and reads back to standardize missing-value
-    representations (NaN/None/NA) across mixed-type columns. Falls back
-    to ignoring encoding errors if the initial round-trip fails.
+    Standardizes missing-value representations (NaN/None/NA) across columns. Parquet keeps each
+    value's type, so a text value such as ``"02054"`` stays text, where a CSV round trip would
+    read it back as the number ``2054``. If a column can't be written as it is, such as one that
+    mixes numbers and text or holds characters that are not valid UTF-8, its values are written
+    as text with the invalid characters dropped, and the round trip is retried.
 
     Args:
         dataframe: DataFrame to normalize.
 
     Returns:
-        DataFrame with missing values normalized and invalid UTF-8 characters
-        dropped.
+        DataFrame with missing values normalized.
     """
-    # HACK: Handle NaN/None/NA values with mixed types by
-    # normalizing through pandas csv io format, which will match
-    # the format in reports generated via the nss client.
+    # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
+    from .parquet_io import _parquet_round_trip, _with_text_object_columns
+
     try:
-        # try without trying to resolve utf-8 issues first
-        return pd.read_csv(StringIO(dataframe.to_csv(index=False, quoting=QUOTE_NONNUMERIC)))
-    except Exception as exc_info:
-        msg = (
-            "An exception was raised while normalizing the pandas dataframe with records generated for Safe Synth. "
-            "Retrying with flags to ignore encoding errors."
+        return _parquet_round_trip(dataframe)
+    except (pa.ArrowException, UnicodeError) as exc_info:
+        logger.warning(
+            "Some generated values could not be stored with their types; storing those columns as text",
+            extra={"error": str(exc_info)},
         )
-        logger.error(msg, exc_info=exc_info)
-        return pd.read_csv(
-            StringIO(dataframe.to_csv(index=False, quoting=QUOTE_NONNUMERIC)),
-            encoding="utf-8",
-            encoding_errors="ignore",
-        )
+        return _parquet_round_trip(_with_text_object_columns(dataframe))
 
 
 def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping) -> str:
@@ -569,5 +563,7 @@ def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordM
     if isinstance(records, pd.DataFrame):
         return records.to_json(orient="records", lines=True, force_ascii=False)
     if isinstance(records, list | Mapping):
-        return pd.DataFrame(records).to_json(orient="records", lines=True, force_ascii=False)
+        # Object columns keep each value's own type, so an integer column with a blank stays [1, None]
+        # instead of becoming the floats [1.0, NaN], which would be written as 1.0.
+        return pd.DataFrame(records, dtype=object).to_json(orient="records", lines=True, force_ascii=False)
     raise ValueError(f"Unsupported type: {type(records)}")

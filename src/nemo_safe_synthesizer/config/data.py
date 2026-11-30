@@ -101,6 +101,14 @@ class DataParameters(Parameters):
         ),
     ] = DEFAULT_MAX_HOLDOUT
 
+    locale: str | None = Field(
+        default=None,
+        description=(
+            "The dataset's locale, such as 'en_US' or 'de_DE'. When set, it decides whether a date column "
+            "such as 01/02/2024 is read day first or month first. When unset, such a column is kept as text."
+        ),
+    )
+
     random_state: Annotated[
         int | None,
         Field(
