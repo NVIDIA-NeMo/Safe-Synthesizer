@@ -373,8 +373,6 @@ class _DatasetDir(BoundDir):
         test: Path
         transformed_training: Path
         dataset_profile: Path
-        legacy_training: Path
-        legacy_test: Path
 
 
 @dataclass
@@ -483,9 +481,6 @@ class Workdir:
         test=FileNode("test.parquet"),
         transformed_training=FileNode("transformed_training.parquet"),
         dataset_profile=FileNode("dataset_profile.json"),
-        # Runs before the dataset profile was saved cached their splits as CSV; resuming them still reads these.
-        legacy_training=FileNode("training.csv"),
-        legacy_test=FileNode("test.csv"),
     )
     """Location and contents of dataset directory structure."""
 

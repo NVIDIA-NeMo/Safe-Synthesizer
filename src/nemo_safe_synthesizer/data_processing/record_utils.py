@@ -34,8 +34,8 @@ logger = get_logger()
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
 _UINT64_MAX = 2**64 - 1
 # A day inside pandas' datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
-_DATETIME_MIN = datetime(1677, 9, 22)
-_DATETIME_MAX = datetime(2262, 4, 10)
+DATETIME_MIN = datetime(1677, 9, 22)
+DATETIME_MAX = datetime(2262, 4, 10)
 
 DATETIME_PATTERNS_KEY = "x-nss-datetime-patterns"
 """Key of the validation schema that maps DATETIME columns to their strftime patterns.
@@ -342,7 +342,7 @@ def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[s
             parsed = datetime.strptime(str(value), str(pattern).replace("%!z", "%z"))
         except ValueError:
             return (f"Value in column {column!r} is not a valid date in the format {pattern!r}", "Invalid date")
-        if not _DATETIME_MIN < parsed.replace(tzinfo=None) < _DATETIME_MAX:
+        if not DATETIME_MIN < parsed.replace(tzinfo=None) < DATETIME_MAX:
             # pandas datetimes span the years 1677 to 2262; a date outside them would be left blank.
             return (f"Value in column {column!r} is a date outside the years 1677 to 2262", "Invalid date")
     return None

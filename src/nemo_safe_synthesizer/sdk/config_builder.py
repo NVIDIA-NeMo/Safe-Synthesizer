@@ -93,6 +93,9 @@ class ConfigBuilder:
         self._data_source: DataSource | None = None
         self._data_source_csv: CsvSource | None = None
         self._dataset_profile: DatasetProfile | None = None
+        # A DataFrame or Parquet input as it was given, so standalone PII replacement returns its untouched
+        # columns unchanged; None for a CSV, whose cells are read as text.
+        self._input_frame: pd.DataFrame | None = None
         self._hf_token_secret: str | None = None
 
     @property
@@ -139,6 +142,7 @@ class ConfigBuilder:
         self._data_source = df_source
         self._data_source_csv = None
         self._dataset_profile = None
+        self._input_frame = None
         return self
 
     def with_data(self, config: DataParameters | RawConfig | None = None, **kwargs: object) -> Self:
@@ -338,14 +342,15 @@ class ConfigBuilder:
             # Configurations and PII plans name columns as text, so a column named 0 would never match "0".
             frame = frame.rename(columns=str)
         data_config = self._nss_config.data if self._nss_config is not None else self._data_config
+        from_text = missing_values is not None
+        self._input_frame = None if from_text else frame
         self._data_source, self._dataset_profile = read_columns(
             frame,
-            from_text=missing_values is not None,
+            from_text=from_text,
             locale=data_config.locale,
             missing_values=missing_values,
-            # A table read here has no other user, so each column's text is freed once it is converted;
-            # a DataFrame the user passed in is left as it is.
-            consume=not isinstance(self._data_source, pd.DataFrame),
+            # A CSV's text read has no other user, so each column's text is freed once it is converted.
+            consume=from_text,
         )
 
 
@@ -356,13 +361,13 @@ def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]
     ``parse_dates`` or ``decimal=","``, makes pandas type the columns, so the file is then read
     with it and the result treated like a DataFrame input, with ``None`` for the missing values.
     A text read would ignore ``decimal`` and ``thousands``, reading ``1,5`` as text. ``na_values``
-    and ``keep_default_na`` set which cells count as missing, and ``na_filter=False`` leaves only
-    empty cells missing.
+    and ``keep_default_na`` set which cells count as missing, and ``na_filter=False`` counts none,
+    as in pandas.
     """
     if _asks_for_typed_read(source.load_args):
         return source.read(), None
     if source.load_args.get("na_filter", True) is False:
-        return source.read_text(), MissingText(every_column=[""])
+        return source.read_text(), MissingText()
     missing_values = missing_text_values(
         source.load_args.get("na_values"),
         keep_default_na=bool(source.load_args.get("keep_default_na", True)),
