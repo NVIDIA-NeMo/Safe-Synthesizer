@@ -38,7 +38,7 @@ RECORD_REGEX_PATTERN_LOOKAHEAD = r"{.+?}(?=\r?\n|$)"
 
 logger = get_logger()
 
-_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+_INT64_MIN, _UINT64_MAX = -(2**63), 2**64 - 1
 # A day inside pandas' datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
 _DATETIME_MIN = datetime(1677, 9, 22)
 _DATETIME_MAX = datetime(2262, 4, 10)
@@ -185,8 +185,9 @@ def check_record_for_large_numbers(record: RecordMapping) -> str | None:
             # If a column contains a value that is too large to convert to float64,
             # then the entire record is invalid
             return f"Value {value} in field '{key}' is too large to convert to float64"
-        if isinstance(value, int) and not isinstance(value, bool) and not _INT64_MIN <= value <= _INT64_MAX:
-            # pandas and Parquet can't store it; the message leaves out the value, so logs carry no data.
+        if isinstance(value, int) and not isinstance(value, bool) and not _INT64_MIN <= value <= _UINT64_MAX:
+            # pandas and Parquet can't store it; the message leaves out the value, so logs carry no data. The
+            # unsigned range is allowed for uint64 input columns, such as hashes.
             return f"An integer in field '{key}' is too large to store as a 64-bit integer"
 
     return None
@@ -590,6 +591,7 @@ def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
     Returns:
         DataFrame with missing values normalized.
     """
+    dataframe = _whole_floats_as_integers(dataframe)
     try:
         return _parquet_round_trip(dataframe)
     except _PARQUET_ERRORS as exc_info:
@@ -671,6 +673,29 @@ def _with_text_object_columns(dataframe: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+def _whole_floats_as_integers(dataframe: pd.DataFrame) -> pd.DataFrame:
+    """Return ``dataframe`` with whole floats as ints in object columns that also hold ints.
+
+    Parquet can't store an integer beyond 2**53 next to a float such as ``12.0`` in one column,
+    which would turn the column into text and ``12.0`` into the text "12.0".
+    """
+    result = dataframe
+    for name in dataframe.columns:
+        column = dataframe[name]
+        if column.dtype != object:
+            continue
+        present = column.dropna()
+        numbers = [value for value in present if not isinstance(value, bool)]
+        if len(numbers) != len(present) or not any(isinstance(value, int) for value in numbers):
+            continue
+        if all(isinstance(value, int) or (isinstance(value, float) and value.is_integer()) for value in numbers):
+            if result is dataframe:
+                result = dataframe.copy(deep=False)
+            whole = [int(value) if isinstance(value, float) and not math.isnan(value) else value for value in column]
+            result[name] = pd.Series(whole, index=column.index, dtype=object)
+    return result
+
+
 def _fits_parquet(column: pd.Series) -> bool:
     """Return whether Parquet can hold an object column's values as they are."""
     try:
@@ -719,21 +744,29 @@ def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordM
 def _plain_jsonl(frame: pd.DataFrame) -> str | None:
     r"""Write an object DataFrame of plain JSON values as JSONL, or return None if a value isn't one.
 
-    Floats are written in their shortest exact form, such as ``0.123456789012``; ``to_json``
-    keeps only 10 decimal places, or prints binary noise such as ``33.329999999999998`` at more.
-    The rest of the text is what ``to_json`` writes: no spaces and ``/`` escaped as ``\/``.
-    A value such as a datetime returns None, so the caller falls back to ``to_json``.
+    Floats are written in their shortest exact positional form, such as ``0.123456789012`` and
+    ``0.00005``; ``to_json`` keeps only 10 decimal places, or prints binary noise such as
+    ``33.329999999999998`` at more. The rest of the text is what ``to_json`` writes: no spaces and
+    ``/`` escaped as ``\/``. A value such as a datetime returns None, so the caller falls back to
+    ``to_json``.
     """
-    names = [str(name) for name in frame.columns]
+    keys = [json.dumps(str(name), ensure_ascii=False) for name in frame.columns]
     lines = []
     for row in frame.itertuples(index=False, name=None):
-        record = {name: _json_value(value) for name, value in zip(names, row)}
-        try:
-            lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
-        except (TypeError, ValueError):
-            return None
+        fields = []
+        for key, raw in zip(keys, row):
+            value = _json_value(raw)
+            if isinstance(value, float):
+                text = np.format_float_positional(value, trim="0")
+            else:
+                try:
+                    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+                except (TypeError, ValueError):
+                    return None
+            fields.append(f"{key}:{text}")
+        lines.append("{" + ",".join(fields) + "}\n")
     # "/" appears in JSON text only inside strings, where to_json escapes it.
-    return "".join(f"{line}\n" for line in lines).replace("/", "\\/")
+    return "".join(lines).replace("/", "\\/")
 
 
 def _json_value(value: object) -> object:

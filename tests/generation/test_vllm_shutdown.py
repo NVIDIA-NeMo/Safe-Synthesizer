@@ -44,7 +44,7 @@ def backend(_mock_vllm_cleanup, fixture_session_cache_dir):
     mock_workdir.schema_file.parent.mkdir(parents=True, exist_ok=True)
     mock_workdir.schema_file.write_text('{"properties": {"col_a": {"type": "string"}}}')
     mock_workdir.adapter_path = None
-    # No saved dataset profile, as in runs from before layer 1.
+    # No saved dataset profile, as in runs from before it was saved.
     mock_workdir.source_dataset.dataset_profile = fixture_session_cache_dir / "no_dataset_profile.json"
 
     return VllmBackend(config=mock_config, model_metadata=mock_metadata, workdir=mock_workdir)

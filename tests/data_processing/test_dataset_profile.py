@@ -151,7 +151,7 @@ class TestMissingValues:
         )
         assert df["age"].isna().tolist() == [False, True]
         assert df["score"].tolist() == [5, -999]
-        assert profile.missing_text.by_column == {"age": ["-999"]}
+        assert profile.missing_text.by_column == {"age": ["-999", "-999.0"]}
 
     def test_generated_missing_texts_count_as_missing(self) -> None:
         _, profile = read_columns(pd.DataFrame({"name": ["Ann", "", "Bo"]}), from_text=True)
@@ -349,9 +349,9 @@ class TestGeneratedDates:
 
 @pytest.mark.unit
 class TestProfileShape:
-    """#850 defines the full profile; later layers fill entity_type and the layer 4 flags."""
+    """The profile has every field; entity_type and the three flags keep their defaults until code fills them."""
 
-    def test_later_layer_fields_keep_their_defaults(self) -> None:
+    def test_unfilled_fields_keep_their_defaults(self) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["a", "b"]}), from_text=True)
         column = profile["c"]
         assert (column.entity_type, column.categorical, column.replace, column.evaluate_quality) == (
@@ -438,7 +438,7 @@ class TestReplacedColumns:
 class TestGeneratedEdgeCases:
     def test_integers_beyond_64_bits_are_rejected(self) -> None:
         schema = {"type": "object", "properties": {"id": {"type": ["integer", "null"]}}}
-        record, error = _parse_and_validate_json(json.dumps({"id": 10**19}), schema)
+        record, error = _parse_and_validate_json(json.dumps({"id": 2**64}), schema)
         assert record is None
         assert error is not None and "64-bit" in error[0]
 
@@ -452,14 +452,45 @@ class TestGeneratedEdgeCases:
         converted = apply_dtypes(pd.DataFrame({"id": ["13.0", "4"]}, dtype=object), profile)
         assert converted["id"].tolist() == ["13.0", "4"]
 
-    def test_generated_offsets_take_the_input_offset(self) -> None:
+    @pytest.mark.parametrize(
+        ("generated", "expected"),
+        [
+            (
+                ["2024-02-01T09:00:00+05:00", "2024-02-03T09:00:00Z"],
+                ["2024-02-01T09:00:00+05:00", "2024-02-03T14:00:00+05:00"],
+            ),
+            (
+                ["2024-02-03T09:00:00Z", "2024-02-04T09:00:00Z"],
+                ["2024-02-03T14:00:00+05:00", "2024-02-04T14:00:00+05:00"],
+            ),
+        ],
+    )
+    def test_generated_offsets_take_the_input_offset(self, generated: list[str], expected: list[str]) -> None:
         _, profile = read_columns(
             pd.DataFrame({"t": ["2024-02-01T09:00:00+05:00", "2024-02-02T09:00:00+05:00"]}), from_text=True
         )
         assert profile["t"].utc_offset == "+05:00"
-        generated = pd.DataFrame({"t": ["2024-02-01T09:00:00+05:00", "2024-02-03T09:00:00Z"]}, dtype=object)
-        written = format_for_output(apply_dtypes(generated, profile), profile)
-        assert written["t"].tolist() == ["2024-02-01T09:00:00+05:00", "2024-02-03T14:00:00+05:00"]
+        written = format_for_output(apply_dtypes(pd.DataFrame({"t": generated}, dtype=object), profile), profile)
+        assert written["t"].tolist() == expected
+
+    def test_negative_offset_is_saved(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"t": ["2024-02-01T09:00:00-03:30"]}), from_text=True)
+        assert profile["t"].utc_offset == "-03:30"
+
+    def test_large_float_in_integer_column_is_kept_as_a_decimal(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"n": ["1", "2", ""]}), from_text=True)
+        converted = apply_dtypes(pd.DataFrame({"n": [1e20, None]}), profile)
+        assert converted["n"].tolist()[0] == 1e20
+
+    def test_unsigned_64_bit_integers_are_accepted(self) -> None:
+        schema = {"type": "object", "properties": {"h": {"type": "integer"}}}
+        record, error = _parse_and_validate_json(json.dumps({"h": 2**63 + 5}), schema)
+        assert error is None and record == {"h": 2**63 + 5}
+
+    def test_large_integer_next_to_a_whole_float_stays_exact(self) -> None:
+        normalized = normalize_dataframe(pd.DataFrame({"id": [9007199254740993, 12.0, None]}, dtype=object))
+        assert str(normalized["id"].dtype) == "Int64"
+        assert normalized["id"].tolist()[:2] == [9007199254740993, 12]
 
     def test_dates_outside_the_pandas_range_are_rejected(self) -> None:
         schema = {"type": "object", "properties": {"d": {"type": "string"}}, DATETIME_PATTERNS_KEY: {"d": "%Y-%m-%d"}}
@@ -468,11 +499,12 @@ class TestGeneratedEdgeCases:
         assert error is not None and "1677 to 2262" in error[0]
 
     def test_training_text_keeps_every_decimal_digit(self) -> None:
-        jsonl = records_to_jsonl({"x": [0.123456789012, 33.33, None], "d": ["01/02/2024", "a", "b"]})
+        jsonl = records_to_jsonl({"x": [0.123456789012, 33.33, 0.00005, None], "d": ["01/02/2024", "a", "b", "c"]})
         assert jsonl.splitlines() == [
             '{"x":0.123456789012,"d":"01\\/02\\/2024"}',
             '{"x":33.33,"d":"a"}',
-            '{"x":null,"d":"b"}',
+            '{"x":0.00005,"d":"b"}',
+            '{"x":null,"d":"c"}',
         ]
 
 
@@ -495,3 +527,69 @@ class TestParquetObjectColumns:
     def test_duplicate_column_names_raise_a_data_error(self) -> None:
         with pytest.raises(DataError, match="appear more than once: a"):
             read_columns(pd.DataFrame([[1, 2]], columns=["a", "a"]), from_text=False)
+
+
+@pytest.mark.unit
+class TestThirdReviewCases:
+    def test_spaces_around_numbers_are_ignored(self) -> None:
+        df, profile = read_columns(pd.DataFrame({"n": [" 77516", " 83311"], "x": [" 40.5", " 13.0"]}), from_text=True)
+        assert (profile["n"].dtype, profile["x"].dtype) == (Dtype.INTEGER, Dtype.DECIMAL)
+        assert df["n"].tolist() == [77516, 83311]
+
+    def test_negative_zero_decimal_stays_decimal(self) -> None:
+        values, dtype, _ = _read_one(["-0.5", "0.0", "-0.0", "1.2"])
+        assert dtype == Dtype.DECIMAL
+        assert (
+            format_for_output(
+                pd.DataFrame({"c": values}), read_columns(pd.DataFrame({"c": ["-0.0", "1.2"]}), from_text=True)[1]
+            )["c"].tolist()[2]
+            == "-0.0"
+        )
+
+    def test_typed_datetimes_get_formats_and_round_trip(self) -> None:
+        df = pd.DataFrame(
+            {
+                "day": pd.to_datetime(["2024-01-15", "2024-01-16"]),
+                "at": pd.to_datetime(["2024-01-15 09:30:00", "2024-01-16 10:00:00"]),
+                "utc": pd.to_datetime(["2024-01-15 09:30", "2024-01-16 10:00"]).tz_localize("UTC"),
+            }
+        )
+        converted, profile = read_columns(df, from_text=False)
+        assert [profile[name].pattern for name in df.columns] == [
+            "%Y-%m-%d",
+            "%Y-%m-%d %H:%M:%S",
+            "%Y-%m-%d %H:%M:%S%!z",
+        ]
+        assert datetimes_to_text(converted, profile).iloc[1].tolist() == [
+            "2024-01-16",
+            "2024-01-16 10:00:00",
+            "2024-01-16 10:00:00Z",
+        ]
+        generated = pd.DataFrame(
+            {"day": ["2024-02-01"], "at": ["2024-02-01 08:00:00"], "utc": ["2024-02-01 08:00:00Z"]}
+        )
+        restored = restore_input_dtypes(apply_dtypes(generated, profile), profile)
+        assert restored.dtypes.astype(str).tolist() == df.dtypes.astype(str).tolist()
+
+    def test_object_ints_and_datetimes_are_typed(self) -> None:
+        df = pd.DataFrame(
+            {
+                "i": pd.Series([1, None, 3], dtype=object),
+                "d": pd.Series(
+                    [datetime.datetime(2024, 1, 1, 9), None, datetime.datetime(2024, 1, 2, 9)], dtype=object
+                ),
+            }
+        )
+        _, profile = read_columns(df, from_text=False)
+        assert (profile["i"].dtype, profile["d"].dtype) == (Dtype.INTEGER, Dtype.DATETIME)
+
+    def test_numeric_na_values_match_their_float_spelling(self) -> None:
+        missing = missing_text_values([-999])
+        df, _ = read_columns(pd.DataFrame({"c": ["1", "-999", "-999.0"]}), from_text=True, missing_values=missing)
+        assert df["c"].isna().tolist() == [False, True, True]
+
+    def test_replaced_text_column_stays_text_when_fakes_look_numeric(self) -> None:
+        df, profile = read_columns(pd.DataFrame({"phone": ["555-0100", "555-0199"]}), from_text=True)
+        replaced = pd.DataFrame({"phone": ["5550142", "5550177"]})
+        _, new_profile = retype_replaced_columns(replaced, profile, {"phone"})
+        assert new_profile["phone"].dtype == Dtype.TEXT

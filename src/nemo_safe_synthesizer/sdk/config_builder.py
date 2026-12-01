@@ -300,7 +300,7 @@ class ConfigBuilder:
         self._nss_config = SafeSynthesizerParameters.model_validate(config_values)
 
     def _resolve_datasource(self, **kwargs) -> None:
-        """Load the data source and give every column a dtype (layer 1 of column classification).
+        """Load the data source and give every column a dtype (dtype detection).
 
         A CSV path, URL or ``CsvSource`` is read with every cell as text, and each column is
         converted with the rules in ``data_processing.dataset_profile``, so values such as ZIP code
@@ -347,7 +347,7 @@ class ConfigBuilder:
 
 
 def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]:
-    """Read a CSV for layer 1: as text with the cells that count as missing, or typed if the user asked.
+    """Read a CSV for dtype detection: as text with the cells that count as missing, or typed if the user asked.
 
     A load option that tells pandas how to type or read values, such as ``dtype``,
     ``parse_dates`` or ``decimal=","``, makes pandas type the columns, so the file is then read

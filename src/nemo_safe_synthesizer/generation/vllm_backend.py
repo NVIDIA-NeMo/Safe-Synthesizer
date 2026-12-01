@@ -216,7 +216,8 @@ class VllmBackend(GeneratorBackend):
         # tokenizer-aware processor once the vLLM engine (and its tokenizer) exists.
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
-        self._datetime_patterns = _load_datetime_patterns(self.workdir)
+        self._dataset_profile = _load_dataset_profile(self.workdir)
+        self._datetime_patterns = _datetime_patterns(self._dataset_profile)
         self.processor: Processor = create_processor(
             self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
         )
@@ -804,15 +805,19 @@ class VllmBackend(GeneratorBackend):
                 )
 
 
-def _load_datetime_patterns(workdir: Workdir) -> dict[str, str]:
-    """Return each DATETIME column's strftime pattern from the dataset profile layer 1 saved, if any.
+def _load_dataset_profile(workdir: Workdir) -> DatasetProfile | None:
+    """Return the saved dataset profile, or None for runs from before it was saved."""
+    path = workdir.source_dataset.dataset_profile
+    return DatasetProfile.load(path) if path.exists() else None
+
+
+def _datetime_patterns(profile: DatasetProfile | None) -> dict[str, str]:
+    """Return each DATETIME column's strftime pattern from the dataset profile, if any.
 
     Runs from before the dataset profile was saved have none, and their dates are not checked.
     """
-    path = workdir.source_dataset.dataset_profile
-    if not path.exists():
+    if profile is None:
         return {}
-    profile = DatasetProfile.load(path)
     return {
         column.name: column.pattern
         for column in profile.columns

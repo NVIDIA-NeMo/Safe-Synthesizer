@@ -517,14 +517,23 @@ Safe Synthesizer decides once, when it loads the data, how each column's values 
 A CSV file is read with every cell as text, so values are written back as they appeared:
 `02054` stays `02054`, and an integer column with blanks is not written as `12345.0`. Empty
 cells and strings such as `N/A`, `NA`, `None` and `nan` count as missing, as in `pd.read_csv`.
+Spaces around a number or date, as in a file written with `, ` between fields, are ignored.
 
 A date such as `01/02/2024` can be read day first or month first. If every value fits both,
 the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first).
+`de_DE` (day first). A column whose dates have different UTC offsets is kept as text. In a
+column with one offset, a generated date with another offset is written with the column's, so
+`09:00Z` becomes `14:00+05:00`.
+
+A column that PII replacement rewrites keeps its type when the new values fit it, taking their
+format, such as dates replaced in another format. Otherwise it becomes text, such as
+`PT-456503` replacing integer IDs, and evaluation compares the original column as text too.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
-only its text columns are read with the rules above. To have every column typed by these rules,
-load it with `pd.read_csv(path, dtype=str)`. A pandas `category` column
+only its text columns are read with the rules above. Its date columns are written as
+`2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
+text. To have every column typed by these rules, load it with `pd.read_csv(path, dtype=str)`.
+A pandas `category` column
 is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
 it as `category` again.
 

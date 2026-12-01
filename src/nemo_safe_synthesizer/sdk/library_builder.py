@@ -27,6 +27,7 @@ from ..data_processing.dataset_profile import (
     DatasetProfile,
     Dtype,
     apply_dtypes,
+    column_as_text,
     datetimes_to_text,
     format_for_output,
     restore_input_dtypes,
@@ -693,7 +694,7 @@ class SafeSynthesizer(ConfigBuilder):
         return result
 
     def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
-        """Return standalone replacement's records in layer 1 dtypes, and the profile that describes them.
+        """Return standalone replacement's records in their profile's dtypes, and the profile that describes them.
 
         Columns replacement rewrote are read again, as in ``process_data``; the saved profile is not
         changed, since a standalone run trains nothing.
@@ -713,7 +714,7 @@ class SafeSynthesizer(ConfigBuilder):
     def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
         """Return ``df`` with its DATETIME columns written as text in the input's format.
 
-        Layer 1 stores DATETIME columns as datetimes. PII replacement, preflight, autoconfig,
+        DATETIME columns are stored as datetimes. PII replacement, preflight, autoconfig,
         training and evaluation read dates as text, so each gets this view.
         """
         if df is None or self._dataset_profile is None:
@@ -721,13 +722,13 @@ class SafeSynthesizer(ConfigBuilder):
         return datetimes_to_text(df, self._dataset_profile)
 
     def _with_profile_dtypes(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Return ``df``, such as replaced or generated records, with the dtypes layer 1 gave each column."""
+        """Return ``df``, such as replaced or generated records, with the dtype the profile gives each column."""
         if self._dataset_profile is None:
             return df
         return apply_dtypes(df, self._dataset_profile)
 
     def _with_replaced_dtypes(self, df: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
-        """Return PII-replaced records in layer 1 dtypes, re-reading the columns replacement rewrote.
+        """Return PII-replaced records in their profile's dtypes, re-reading the columns replacement rewrote.
 
         Replacement writes dates as text, and can write a column another way than the input, such
         as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new dtypes and
@@ -739,11 +740,11 @@ class SafeSynthesizer(ConfigBuilder):
         before = self._dataset_profile
         df, self._dataset_profile = retype_replaced_columns(df, before, replaced, locale=locale)
         for column in before.columns:
-            if column.dtype == Dtype.DATETIME and self._dataset_profile[column.name].dtype != Dtype.DATETIME:
-                # The original splits still hold this column as datetimes, which the profile no longer
-                # describes; write them as the input did, so every view of the column is text.
-                self._original_training_df = _with_dates_as_text(self._original_training_df, column)
-                self._test_df = _with_dates_as_text(self._test_df, column)
+            if self._dataset_profile[column.name].dtype != column.dtype:
+                # The column became TEXT. The original splits still hold the input's dtype; write them as the
+                # input did, so evaluation compares text with text.
+                self._original_training_df = _with_column_as_text(self._original_training_df, column)
+                self._test_df = _with_column_as_text(self._test_df, column)
         return df
 
     def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -752,10 +753,10 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         return format_for_output(df, self._dataset_profile)
 
-    def _use_layer1_timestamp_format(self) -> None:
-        """Give time series the timestamp format layer 1 found, unless the user set one.
+    def _use_profile_timestamp_format(self) -> None:
+        """Give time series the timestamp format found at load, unless the user set one.
 
-        Layer 1 saves a DATETIME column's strftime format after checking that it reads and prints
+        The dataset profile saves a DATETIME column's strftime format after checking that it reads and prints
         back every value, so time series no longer guesses the format from the first timestamp.
         """
         config = self._nss_config
@@ -772,6 +773,8 @@ class SafeSynthesizer(ConfigBuilder):
         self._nss_config = config.model_copy(
             update={"time_series": time_series.model_copy(update={"timestamp_format": timestamp_format})}
         )
+        # The time-series section too: ``resolve()``, as PII planning calls it, rebuilds the config from the sections.
+        self._time_series_config = self._time_series_config.model_copy(update={"timestamp_format": timestamp_format})
 
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
@@ -850,7 +853,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         self._resolve_nss_config()
         self._resolve_datasource()
-        self._use_layer1_timestamp_format()
+        self._use_profile_timestamp_format()
         workdir = self._workdir
         if workdir is None:
             raise InternalError("SafeSynthesizer workdir is unavailable")
@@ -990,7 +993,7 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         self._workdir.ensure_directories()
         # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
-        # each column's layer 1 dtype, so resuming reads the same values back.
+        # each column's dtype from the dataset profile, so resuming reads the same values back.
         write_parquet(self._original_training_df, self._workdir.dataset.training)
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
@@ -1105,7 +1108,7 @@ class SafeSynthesizer(ConfigBuilder):
             self.generator.teardown()
         gen_results = self.generator.gen_results
         if gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
-            # Generated records are read from JSON; give each column the dtype layer 1 gave the input.
+            # Generated records are read from JSON; give each column the dtype the profile gives the input.
             gen_results.df = self._with_profile_dtypes(gen_results.df)
         self._generated = True
         return self
@@ -1142,7 +1145,7 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._pii_replay_skipped_reason is None
             ):
                 self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
-            # Evaluation reads dates as text, as it did before layer 1 stored them as datetimes.
+            # Evaluation reads dates as text, as it did before dates were stored as datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
                 generate_results=self._with_text_dates(self.generator.gen_results.df),
@@ -1298,14 +1301,14 @@ class SafeSynthesizer(ConfigBuilder):
 
 
 @overload
-def _with_dates_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
+def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
 @overload
-def _with_dates_as_text(df: None, column: ColumnProfile) -> None: ...
-def _with_dates_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
-    """Return ``df`` with one DATETIME column written as text with its pattern."""
+def _with_column_as_text(df: None, column: ColumnProfile) -> None: ...
+def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
+    """Return ``df`` with one column written as text the way the input wrote it."""
     if df is None or column.name not in df.columns:
         return df
-    return df.assign(**{column.name: column.format_datetimes(df[column.name])})
+    return df.assign(**{column.name: column_as_text(df[column.name], column)})
 
 
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:

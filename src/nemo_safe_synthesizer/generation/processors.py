@@ -396,7 +396,7 @@ def create_processor(
         config: Pipeline configuration determining the generation mode.
         tokenizer: Optional tokenizer for exact token counting during
             record parsing.  When ``None``, token counts are not tracked.
-        datetime_patterns: Strftime pattern of each DATETIME column, from layer 1. A record
+        datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile. A record
             whose date doesn't parse with its column's pattern, such as February 30, is
             rejected and generated again.
 
