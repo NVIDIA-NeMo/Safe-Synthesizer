@@ -582,7 +582,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_plan_source = None
         self._stage = None
         try:
-            result = self._replace_full_input_pii(output_path, config_output_path, source_text)
+            result = self._replace_full_input_pii(output_path, config_output_path)
             _emit_nss_telemetry(self, TaskStatusEnum.COMPLETED, task="replace_pii")
         except KeyboardInterrupt:
             _emit_nss_telemetry(self, TaskStatusEnum.CANCELED, task="replace_pii")
@@ -596,7 +596,6 @@ class SafeSynthesizer(ConfigBuilder):
         self,
         output_path: Path | str | None,
         config_output_path: Path | str | None,
-        source_text: pd.DataFrame | None,
     ) -> TransformResult:
         resolved = self.plan_pii_replacement(output_path=config_output_path)
 
