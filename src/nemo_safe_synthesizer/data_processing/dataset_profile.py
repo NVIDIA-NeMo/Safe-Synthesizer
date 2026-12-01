@@ -529,6 +529,18 @@ def retype_replaced_columns(
     return result, profile.model_copy(update={"columns": columns})
 
 
+def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
+    """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
+    if column.dtype in (Dtype.EMPTY, Dtype.TEXT):
+        return {}
+    if column.dtype == Dtype.DATETIME:
+        distinct = pd.Series(text.dropna().unique(), dtype=object)
+        for pattern in (column.pattern, plan_pattern):
+            if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
+                return {"pattern": pattern}
+    return {"dtype": Dtype.TEXT, "pattern": None, "utc_offset": None}
+
+
 def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None = None) -> pd.Series:
     """Return one column's values as text written the way the input wrote them; missing values stay missing.
 
@@ -542,7 +554,6 @@ def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None 
             values = _write_numbers(values, column, _number_locale(column, babel_locale(locale)))
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
-
 
 
 def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:

@@ -567,6 +567,9 @@ a pandas or database export, leave `data.locale` unset or pick a locale that use
 The locale doesn't change Parquet date and decimal columns, which are always written with `.`
 decimals, so `de_DE` still reads a Parquet decimal `1.234` as 1.234.
 
+A number column that PII replacement rewrites becomes text, like any other replaced column, and
+evaluation compares it with the input's values written in their format, such as `$1,234.50`.
+
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
 only its text columns are read with the rules above. Its date columns are written as
 `2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as

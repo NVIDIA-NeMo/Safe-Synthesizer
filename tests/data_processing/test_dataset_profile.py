@@ -542,14 +542,6 @@ class TestReplacedColumns:
         assert new_profile["patient_id"].value_type == ValueType.TEXT
         assert df["patient_id"].tolist() == fakes
 
-    def test_replaced_numbers_keep_an_ambiguous_pattern(self) -> None:
-        # $4,321 alone reads as 4.321 in German, so reading it again would make the column TEXT.
-        df, profile = read_columns(pd.DataFrame({"price": ["$1,234,567", "$5", ""]}), from_text=True)
-        replaced = df.assign(price=pd.Series([4321, pd.NA, 7], dtype="Int64"))
-        df, new_profile = retype_replaced_columns(replaced, profile, {"price"})
-        assert (new_profile["price"].dtype, new_profile["price"].pattern) == (Dtype.INTEGER, "$#,##0")
-        assert format_for_output(df, new_profile)["price"].tolist() == ["$4,321", np.nan, "$7"]
-
     def test_numbers_in_a_date_column_become_text(self) -> None:
         df, profile = read_columns(pd.DataFrame({"day": ["2024-01-05", "2024-02-06"]}), from_text=True)
         replaced = df.assign(day=[20240105, 20240206])
@@ -557,11 +549,12 @@ class TestReplacedColumns:
         assert new_profile["day"].dtype == Dtype.TEXT
         assert df["day"].tolist() == ["20240105", "20240206"]
 
-    def test_formatted_numbers_that_become_text_are_written_with_their_pattern(self) -> None:
+    def test_replaced_formatted_numbers_become_text_and_the_input_keeps_its_format(self) -> None:
         df, profile = read_columns(pd.DataFrame({"price": ["1.234,50 €", "2,00 €"]}), from_text=True, locale="de_DE")
-        replaced = df.assign(price=["PT-1", "PT-2"])
-        _, new_profile = retype_replaced_columns(replaced, profile, {"price"}, locale="de_DE")
-        assert new_profile["price"].dtype == Dtype.TEXT
+        replaced = df.assign(price=pd.Series([4321.5, 7.0], dtype="Float64"))
+        converted, new_profile = retype_replaced_columns(replaced, profile, {"price"})
+        assert (new_profile["price"].dtype, new_profile["price"].pattern) == (Dtype.TEXT, None)
+        assert converted["price"].tolist() == ["4321.5", "7.0"]
         assert column_as_text(df["price"], profile["price"], "de_DE").tolist() == ["1.234,50 €", "2,00 €"]
 
 
