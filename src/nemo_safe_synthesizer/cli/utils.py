@@ -286,9 +286,8 @@ def common_setup(
             df = dataset_info.fetch() if csv_source is None else csv_source
     elif resume:
         # For generate-only runs without --data-source, verify cached dataset exists.
-        # The test split may legitimately be absent when holdout=0. Older runs cached the splits as CSV.
-        source_dataset = workdir.source_dataset
-        if not (source_dataset.training.exists() or source_dataset.legacy_training.exists()):
+        # The test split may legitimately be absent when holdout=0.
+        if not workdir.source_dataset.training.exists():
             raise click.ClickException(
                 f"No cached dataset found in workdir: {workdir.source_dataset.path}\n\n"
                 "Either provide --data-source to load a dataset, or ensure the workdir "

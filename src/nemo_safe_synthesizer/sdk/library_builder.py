@@ -235,41 +235,6 @@ def _emit_nss_telemetry(ss: SafeSynthesizer, status: TaskStatusEnum, task: str =
         pass  # Telemetry is best-effort; never disrupt the pipeline
 
 
-def _has_input_shape(dataframe: pd.DataFrame, source_text: pd.DataFrame) -> bool:
-    """Return whether ``source_text`` has the columns and row count of ``dataframe``."""
-    return list(source_text.columns) == list(dataframe.columns) and len(source_text) == len(dataframe)
-
-
-def _restore_unchanged_text(
-    original: pd.DataFrame,
-    transformed: pd.DataFrame,
-    source_text: pd.DataFrame,
-) -> pd.DataFrame:
-    """Return ``transformed`` with every cell that replacement left unchanged taken from ``source_text``.
-
-    Columns are matched by name. A column ``source_text`` lacks keeps its transformed values, such as a
-    date the typed read combined from separate date and time columns with ``parse_dates``.
-
-    Example:
-        A ZIP code column read as integers holds ``2054`` for the file's ``"02054"``. Replacement
-        leaves it unchanged, so the output gets ``"02054"`` back, while replaced cells keep their
-        new values.
-    """
-    text = source_text.set_axis(original.index)
-    text_names = text.columns.tolist()
-    output = transformed.copy()
-    for position, name in enumerate(original.columns):
-        if text_names.count(name) != 1:
-            continue
-        before = original.iloc[:, position]
-        after = transformed.iloc[:, position]
-        # Nullable dtypes compare missing values as NA, which counts as changed until filled.
-        unchanged = before.eq(after).astype("boolean").fillna(False) | (before.isna() & after.isna())
-        merged = after.astype(object).where(~unchanged, text.iloc[:, text_names.index(name)])
-        output.isetitem(position, merged.to_numpy(dtype=object))
-    return output
-
-
 class SafeSynthesizer(ConfigBuilder):
     """Fluent builder and runner for Safe Synthesizer workflows.
 
@@ -471,7 +436,7 @@ class SafeSynthesizer(ConfigBuilder):
         # This ensures evaluation metrics are consistent and privacy guarantees are maintained.
         # Only fall back to with_data_source() data if cached files are missing.
         source_dataset = self._workdir.source_dataset
-        if source_dataset.training.exists() or source_dataset.legacy_training.exists():
+        if source_dataset.training.exists():
             logger.info("Loading cached train/test split from training run")
             # The training split persists the original training split for evaluation.
             self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
@@ -561,7 +526,6 @@ class SafeSynthesizer(ConfigBuilder):
         output_path: Path | str | None = None,
         *,
         config_output_path: Path | str | None = None,
-        source_text: pd.DataFrame | None = None,
     ) -> TransformResult:
         """Replace PII in the complete configured input dataframe.
 
@@ -576,30 +540,23 @@ class SafeSynthesizer(ConfigBuilder):
         Args:
             output_path: Optional destination for the replaced data, written as
                 Parquet when it ends in ``.parquet`` and as CSV otherwise.
-                Parquet keeps the dataframe's column types; CSV keeps unchanged
-                cells as they appeared in a CSV input (see ``source_text``).
+                Columns replacement didn't change are as the input had them: a
+                DataFrame or Parquet input's own columns, or a CSV's columns
+                written with their saved formats, where a missing-value marker
+                such as ``N/A`` becomes an empty cell.
             config_output_path: Optional destination for the complete reusable
                 configuration. Its ``replace_pii.replacement_plan``, with its
                 comments, is also written to
                 ``pii_replacement_plan.yaml`` beside it; see
                 ``plan_pii_replacement``.
-            source_text: Optional copy of the input with every cell as the
-                text in its source file, such as ``pd.read_csv(path, dtype=str,
-                na_filter=False)``. The replaced CSV takes every cell that
-                replacement left unchanged from it, so values such as ZIP code
-                ``"02054"`` and ``"N/A"`` are written exactly as they appeared
-                instead of as ``2054`` and an empty cell. Defaults to a text
-                parse of the same bytes the input was read from when
-                ``with_data_source`` was given a CSV path, URL, or ``CsvSource``.
 
         Returns:
             The replacement result, including aggregate statistics and the
             transformed dataframe.
 
         Raises:
-            ParameterError: If PII replacement is disabled or invalid, no
-                dataframe data source is configured, or ``source_text`` does
-                not have the input's columns and row count.
+            ParameterError: If PII replacement is disabled or invalid, or no
+                dataframe data source is configured.
 
         Example::
 
@@ -646,8 +603,6 @@ class SafeSynthesizer(ConfigBuilder):
         dataframe = self._data_source
         if config is None or not isinstance(dataframe, pd.DataFrame):
             raise InternalError("PII replacement planning finished without a dataframe data source")
-        if source_text is not None and not _has_input_shape(dataframe, source_text):
-            raise ParameterError("source_text must have the same columns and row count as the data source")
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
@@ -663,40 +618,28 @@ class SafeSynthesizer(ConfigBuilder):
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
         typed, profile = self._replaced_with_profile(result)
-        # Columns replacement left alone come back in the input's own types, with dates as text.
-        in_input_types = typed
-        if profile is not None:
-            # Only dates read from text go back to text; a DataFrame's datetime columns keep their type.
-            from_text = profile.model_copy(
-                update={"columns": [column for column in profile.columns if column.from_text]}
-            )
-            in_input_types = datetimes_to_text(restore_input_dtypes(typed, profile), from_text)
+        if profile is None:
+            output = typed
+        elif self._input_frame is not None:
+            # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
+            output = self._input_frame.copy(deep=False)
+            for name in _replaced_columns(result):
+                restored = restore_input_dtypes(typed[[name]], profile)[name]
+                output[name] = restored.set_axis(output.index)
+        else:
+            # A CSV input: every column written with its saved format, as a CSV holds them.
+            output = format_for_output(typed, profile)
 
         self._stage = RunStageEnum.SAVING
-        if output_path is not None and Path(output_path).suffix.lower() == ".parquet":
-            # Parquet stores column types, so the replaced frame is written in the input's types.
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            write_parquet(in_input_types, Path(output_path))
-            logger.info(f"Saved PII-replaced data to {output_path}")
-        elif output_path is not None:
-            replacement_output_path = Path(output_path)
-            replacement_output_path.parent.mkdir(parents=True, exist_ok=True)
-            # The text form is parsed only now, from the bytes the input was read from, so it costs no
-            # memory during planning and cannot disagree with the input if the file has since changed.
-            if source_text is None and self._data_source_csv is not None:
-                # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
-                source_text = self._data_source_csv.read_text().rename(columns=str)
-                # The text read can lack columns the typed read derived, such as combined dates, but has every row.
-                if len(source_text) != len(dataframe):
-                    raise InternalError("the text read of the CSV data source has a different row count")
-            output = (
-                (typed if profile is None else format_for_output(typed, profile))
-                if source_text is None
-                else _restore_unchanged_text(text_input, result.transformed_df, source_text)
-            )
-            output.to_csv(replacement_output_path, index=False)
-            logger.info(f"Saved PII-replaced data to {replacement_output_path}")
-        result.transformed_df = in_input_types
+        if output_path is not None:
+            path = Path(output_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix.lower() == ".parquet":
+                write_parquet(output, path)
+            else:
+                output.to_csv(path, index=False)
+            logger.info(f"Saved PII-replaced data to {path}")
+        result.transformed_df = output
         return result
 
     def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
@@ -707,8 +650,10 @@ class SafeSynthesizer(ConfigBuilder):
         """
         if self._dataset_profile is None:
             return result.transformed_df, None
+        assert isinstance(self._data_source, pd.DataFrame)
         return retype_replaced_columns(
             result.transformed_df,
+            self._data_source,
             self._dataset_profile,
             _replaced_columns(result),
             date_patterns=_plan_date_patterns(result),
@@ -748,8 +693,9 @@ class SafeSynthesizer(ConfigBuilder):
         if self._dataset_profile is None:
             return df
         before = self._dataset_profile
+        assert self._original_training_df is not None
         df, self._dataset_profile = retype_replaced_columns(
-            df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
+            df, self._original_training_df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
         )
         for column in before.columns:
             if self._dataset_profile[column.name].dtype != column.dtype:
@@ -1340,16 +1286,9 @@ def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.D
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
     """Read a training run's cached training and test splits and its dataset profile.
 
-    Runs from before the dataset profile was saved cached their splits as CSV and have no column
-    types; their splits are read with pandas' type inference, as they were then. The test
-    split is missing, or an empty CSV in older runs, when holdout was disabled.
+    The test split is missing when holdout was disabled.
     """
-    if dataset_dir.training.exists():
-        training = read_parquet(dataset_dir.training)
-        test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-        types_path = dataset_dir.dataset_profile
-        return training, test, DatasetProfile.load(types_path) if types_path.exists() else None
-    training = pd.read_csv(dataset_dir.legacy_training)
-    legacy_test = dataset_dir.legacy_test
-    test = pd.read_csv(legacy_test) if legacy_test.exists() and legacy_test.stat().st_size > 0 else None
-    return training, test, None
+    training = read_parquet(dataset_dir.training)
+    test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
+    profile_path = dataset_dir.dataset_profile
+    return training, test, DatasetProfile.load(profile_path) if profile_path.exists() else None

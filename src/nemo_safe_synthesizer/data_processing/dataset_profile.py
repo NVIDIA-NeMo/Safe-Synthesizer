@@ -115,6 +115,9 @@ _YEAR_DIRECTIVES = ("%Y", "%y")
 # day first. Used only to break a day-first versus month-first tie, as for 01/02/2024.
 _MONTH_FIRST_REGIONS = frozenset({"US", "PH", "AS", "GU", "MP", "PR", "UM", "VI", "FM", "MH", "PW"})
 _TEXT_DTYPES = ("object", "string", "str")
+# A day inside pandas' nanosecond datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
+_NANOSECOND_MIN = pd.Timestamp("1677-09-22")
+_NANOSECOND_MAX = pd.Timestamp("2262-04-10")
 # ``input_dtype`` of an object column of Python dates or Decimals, as Parquet date and decimal columns read.
 _DATE_KIND = "object[date]"
 _DECIMAL_KIND = "object[decimal]"
@@ -262,7 +265,12 @@ class ColumnProfile(BaseModel):
         is_missing = values.isna()
         text = pd.Series(np.nan, index=values.index, dtype=object)
         pattern = self.pattern
-        text[~is_missing] = [strftime_extra(value.to_pydatetime(), pattern) for value in values[~is_missing]]
+        present = values[~is_missing]
+        if "%!z" in pattern:
+            # Only strftime_extra writes an offset as "+05:00" or "Z".
+            text[~is_missing] = [strftime_extra(value.to_pydatetime(), pattern) for value in present]
+        else:
+            text[~is_missing] = present.dt.strftime(pattern).astype(object)
         return text
 
 
@@ -450,6 +458,7 @@ def apply_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
 
 def retype_replaced_columns(
     df: pd.DataFrame,
+    original: pd.DataFrame,
     profile: DatasetProfile,
     replaced: Collection[str],
     *,
@@ -465,12 +474,14 @@ def retype_replaced_columns(
       pattern, or else with its ``date_patterns`` entry, the replacement plan's date format.
     - Every other replaced column becomes TEXT, as does a DATETIME column neither pattern fits.
 
-    A replaced column's counts still describe the input. Every other column is converted as
-    ``apply_dtypes`` does. When a column becomes TEXT, write the input's values of it with
-    ``column_as_text`` so both sides of evaluation hold text.
+    A replaced column's counts still describe the input. Every other column is taken from
+    ``original`` as it is, never parsed back from text. When a column becomes TEXT, write the
+    input's values of it with ``column_as_text`` so both sides of evaluation hold text.
 
     Args:
         df: The records PII replacement returned, with dates as text.
+        original: The records given to replacement, in the profile's dtypes, before their dates
+            were written as text; the same rows as ``df``.
         profile: The dataset profile ``read_columns`` made from the input.
         replaced: Names of the columns replacement changed.
         date_patterns: The replacement plan's strftime pattern for each column it writes dates in.
@@ -478,11 +489,11 @@ def retype_replaced_columns(
     Returns:
         The converted records and the profile with the replaced columns' new dtypes and patterns.
     """
-    result = apply_dtypes(df.drop(columns=[name for name in replaced if name in df.columns]), profile)
+    result = original.copy(deep=False)
     columns: list[ColumnProfile] = []
     for column in profile.columns:
         if column.name in replaced and column.name in df.columns:
-            values = df[column.name]
+            values = df[column.name].set_axis(original.index)
             text = values.where(values.isna(), values.astype(str))
             plan_pattern = (date_patterns or {}).get(column.name)
             new_column = column.model_copy(update=_replaced_column_update(text, column, plan_pattern))
@@ -498,7 +509,7 @@ def retype_replaced_columns(
             result[column.name] = converted
             column = new_column
         columns.append(column)
-    return result[list(df.columns)], profile.model_copy(update={"columns": columns})
+    return result, profile.model_copy(update={"columns": columns})
 
 
 def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
@@ -678,6 +689,13 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
         dtype, from_text = Dtype.DATETIME, False
         # A format, so steps that read text, such as training, get dates rather than epoch milliseconds.
         pattern, utc_offset = _typed_datetime_format(series)
+        if not _within_nanosecond_range(series):
+            # Such as a 9999-12-31 "no end date": the text couldn't be read back as pandas datetimes.
+            text = ColumnProfile(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats()).format_datetimes(series)
+            column = ColumnProfile(
+                name=name, dtype=Dtype.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+            )
+            return text, column.model_copy(update={"stats": _stats(text, Dtype.TEXT)})
     elif _holds_only_strings(series):
         values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
         return values, column.model_copy(update={"input_dtype": input_dtype})
@@ -704,6 +722,19 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
         stats=_empty_stats(),
     )
     return series, column.model_copy(update={"stats": _stats(series, dtype)})
+
+
+def _within_nanosecond_range(series: pd.Series) -> bool:
+    """Return whether every value of a datetime column lies where pandas' nanosecond datetimes reach.
+
+    A column stored in microseconds or seconds can hold dates such as 9999-12-31, which text
+    parsed back as ``datetime64[ns]`` can't, so they would come back blank.
+    """
+    present = series.dropna()
+    if present.empty:
+        return True
+    local = present.dt.tz_localize(None) if present.dt.tz is not None else present
+    return bool(local.min() >= _NANOSECOND_MIN and local.max() <= _NANOSECOND_MAX)
 
 
 def _typed_datetime_format(series: pd.Series) -> tuple[str, str | None]:
@@ -829,6 +860,9 @@ def _classify_text(present: pd.Series, *, locale: str | None) -> tuple[Dtype, st
 def _is_integer_text(distinct: pd.Series) -> bool:
     """Return whether every value is a whole number that ``Int64`` holds and prints back exactly."""
     if not distinct.str.fullmatch(_INTEGER_RE).all() or distinct.str.fullmatch(_NEGATIVE_ZERO_RE).any():
+        return False
+    # More than 20 characters can't fit in int64, and int() refuses digit strings over 4,300 characters.
+    if (distinct.str.len() > 20).any():
         return False
     # Values longer than 18 digits may not fit in int64, so they are checked exactly.
     long_values = distinct[distinct.str.len() > 18]

@@ -318,3 +318,14 @@ def test_profile_timestamp_format_survives_a_config_rebuild(tmp_path):
 
     assert builder._nss_config is not None
     assert builder._nss_config.time_series.timestamp_format == "%d/%m/%Y"
+
+
+def test_csv_na_filter_false_keeps_empty_cells_as_values(tmp_path):
+    path = tmp_path / "notes.csv"
+    path.write_text("note,n\nhello,1\n,2\n")
+    builder = ConfigBuilder().with_data_source(str(path))
+
+    builder._resolve_datasource(na_filter=False)
+
+    assert isinstance(builder._data_source, pd.DataFrame)
+    assert builder._data_source["note"].tolist() == ["hello", ""]

@@ -806,7 +806,7 @@ class VllmBackend(GeneratorBackend):
 
 
 def _load_dataset_profile(workdir: Workdir) -> DatasetProfile | None:
-    """Return the saved dataset profile, or None for runs from before it was saved."""
+    """Return the saved dataset profile, or None when the workdir has none."""
     path = workdir.source_dataset.dataset_profile
     return DatasetProfile.load(path) if path.exists() else None
 
@@ -814,7 +814,7 @@ def _load_dataset_profile(workdir: Workdir) -> DatasetProfile | None:
 def _datetime_patterns(profile: DatasetProfile | None) -> dict[str, str]:
     """Return each DATETIME column's strftime pattern from the dataset profile, if any.
 
-    Runs from before the dataset profile was saved have none, and their dates are not checked.
+    Without a saved profile, generated dates are not checked.
     """
     if profile is None:
         return {}
