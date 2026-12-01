@@ -303,6 +303,25 @@ def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
     assert builder._data_source["qty"].tolist() == [1000, 20]
 
 
+def test_profile_timestamp_format_survives_a_config_rebuild(tmp_path):
+    from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
+
+    dataframe = pd.DataFrame({"day": ["01/02/2024", "13/02/2024", "14/02/2024"], "value": ["1", "2", "3"]})
+    builder = (
+        SafeSynthesizer(save_path=tmp_path)
+        .with_data_source(dataframe)
+        .with_time_series(is_timeseries=True, timestamp_column="day")
+    )
+    builder.resolve()
+    builder._use_profile_timestamp_format()
+
+    # PII planning calls resolve() again, which rebuilds the config from its sections.
+    builder.resolve()
+
+    assert builder._nss_config is not None
+    assert builder._nss_config.time_series.timestamp_format == "%d/%m/%Y"
+
+
 def test_sdk_imports_without_pyarrow():
     """Pyarrow comes only with the engine extra, so the SDK and the CLI's utilities must import without it."""
     code = (

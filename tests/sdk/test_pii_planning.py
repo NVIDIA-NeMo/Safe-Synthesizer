@@ -84,7 +84,7 @@ def test_plan_pii_replacement_delegates_full_input_without_pipeline_stages(tmp_p
 
     assert result is expected
     args = resolve_config.call_args.args
-    # Planning sees the input after layer 1, which leaves this input's values and types as they were.
+    # Planning sees the input after it is typed at load, which leaves its values and types as they were.
     pd.testing.assert_frame_equal(args[0], dataframe)
     assert args[1] == config.replace_pii
     assert args[2] == config.data
@@ -236,7 +236,7 @@ def test_replace_pii_accepts_a_csv_source(tmp_path: Path) -> None:
     result = nss.replace_pii(tmp_path / "pii_replaced.csv")
 
     written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
-    # Layer 1 reads the CSV as text, so the ZIP code keeps its leading zero in both forms.
+    # The CSV is read as text, so the ZIP code keeps its leading zero in both forms.
     assert result.transformed_df["zip"].tolist() == ["02054"]
     assert written["zip"].tolist() == ["02054"]
 

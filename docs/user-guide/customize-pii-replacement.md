@@ -502,6 +502,8 @@ Without `--output-file`, the command writes `<input name>_pii_replaced.csv` to
 the run directory, or `.parquet` for Parquet input, such as
 `data_pii_replaced.csv` for `data.csv`. The plan and configuration files are
 always written, as in [Review and Reuse the Plan](#review-and-reuse-the-plan).
+Columns that aren't replaced come back as they were: a CSV's cells as
+written, and a DataFrame's columns in their own types.
 
 The SDK equivalent returns a `TransformResult` and writes only the files you
 name:
