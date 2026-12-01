@@ -435,7 +435,7 @@ def retype_replaced_columns(
             result[column.name] = converted
             column = column.model_copy(update={"dtype": reread.dtype, "pattern": reread.pattern})
         columns.append(column)
-    return result[list(df.columns)], DatasetProfile(columns=columns)
+    return result[list(df.columns)], profile.model_copy(update={"columns": columns})
 
 
 def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
