@@ -327,8 +327,8 @@ def test_normalize_dataframe_carriage_return():
         ]
     )
     normalized_df = normalize_dataframe(df)
-    # Integer columns come back as nullable Int64, which holds large IDs with blanks exactly.
-    pd.testing.assert_frame_equal(df.astype({"count": "Int64"}), normalized_df)
+    # Values keep their parsed types in object columns; apply_dtypes types them later.
+    pd.testing.assert_frame_equal(df.astype(object), normalized_df)
 
     # Ensure the normalized DataFrame writes successfully using our csv writer.
     _run_csv_writer(normalized_df)
