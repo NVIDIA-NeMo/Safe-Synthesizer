@@ -287,3 +287,15 @@ def test_typed_file_extensions_ignore_letter_case(tmp_path):
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["zip"].tolist() == ["02054"]
+
+
+def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
+    path = tmp_path / "prices.csv"
+    path.write_text("price;qty\n1,5;1.000\n2,25;20\n")
+    builder = ConfigBuilder().with_data_source(str(path))
+
+    builder._resolve_datasource(sep=";", decimal=",", thousands=".")
+
+    assert isinstance(builder._data_source, pd.DataFrame)
+    assert builder._data_source["price"].tolist() == [1.5, 2.25]
+    assert builder._data_source["qty"].tolist() == [1000, 20]

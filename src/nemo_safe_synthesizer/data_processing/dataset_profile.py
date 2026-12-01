@@ -59,12 +59,14 @@ __all__ = [
     "ColumnProfile",
     "DatasetProfile",
     "Dtype",
+    "MissingText",
     "apply_dtypes",
     "datetimes_to_text",
     "format_for_output",
     "missing_text_values",
     "read_columns",
     "restore_input_dtypes",
+    "retype_replaced_columns",
     "strptime_pattern",
 ]
 
@@ -104,7 +106,10 @@ _TEXT_DTYPES = ("object", "string", "str")
 
 
 class Dtype(StrEnum):
-    """How a column's values are stored, decided once by layer 1 and never changed later."""
+    """How a column's values are stored, decided by layer 1.
+
+    Only a column PII replacement rewrites is read again, by ``retype_replaced_columns``.
+    """
 
     TEXT = "text"
     """Anything else, such as codes, names and free text. Stored as Python strings."""
@@ -143,7 +148,12 @@ class ColumnProfile(BaseModel):
     """
 
     name: str = Field(description="Column name.")
-    dtype: Dtype = Field(description="How the column's values are stored. Set by layer 1 only; never changed later.")
+    dtype: Dtype = Field(
+        description=(
+            "How the column's values are stored. Set by layer 1; read again only when PII replacement rewrites "
+            "the column."
+        )
+    )
     entity_type: EntityType = Field(
         default=EntityType.OTHER,
         description=(
@@ -230,10 +240,31 @@ class ColumnProfile(BaseModel):
         return text
 
 
+class MissingText(BaseModel):
+    """The cell texts a text input counts as missing, as ``pd.read_csv``'s ``na_values`` options set them."""
+
+    every_column: list[str] = Field(default_factory=list, description="Texts missing in every column, such as 'N/A'.")
+    by_column: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="More texts missing in one column, from a per-column na_values mapping such as {'age': ['-999']}.",
+    )
+
+    def for_column(self, name: str) -> frozenset[str]:
+        """Return the texts that count as missing in the named column."""
+        return frozenset(self.every_column).union(self.by_column.get(name, ()))
+
+
 class DatasetProfile(BaseModel):
     """Every column's profile, in input order. Layer 1 fills it in; later layers add their decisions."""
 
     columns: list[ColumnProfile] = Field(description="One entry per input column, in input order.")
+    missing_text: MissingText = Field(
+        default_factory=MissingText,
+        description=(
+            "Cell texts that counted as missing in a CSV input; generated records' cells with these texts count "
+            "as missing too. Empty for DataFrame and Parquet inputs."
+        ),
+    )
 
     def __getitem__(self, name: str) -> ColumnProfile:
         for column in self.columns:
@@ -262,12 +293,13 @@ class DatasetProfile(BaseModel):
 def missing_text_values(
     na_values: object = None,
     keep_default_na: bool = True,
-) -> frozenset[str]:
+) -> MissingText:
     """Return the cell texts that count as missing, as ``pd.read_csv`` would treat them.
 
     The empty string always counts. Strings such as ``N/A``, ``None`` and ``nan`` count too
     unless ``keep_default_na`` is false, as in pandas. A list or set of ``na_values`` adds to
-    them; a mapping of per-column ``na_values`` is not supported here and adds nothing.
+    them in every column, and a mapping such as ``{"age": ["-999"]}`` adds to them in the
+    columns it names.
 
     Args:
         na_values: The ``na_values`` option a user passed to ``pd.read_csv``.
@@ -275,14 +307,22 @@ def missing_text_values(
     """
     missing = set(DEFAULT_MISSING_TEXT) if keep_default_na else set()
     missing.add("")
+    by_column: dict[str, list[str]] = {}
     match na_values:
-        case str():
-            missing.add(na_values)
-        case Mapping() | None:
+        case Mapping():
+            by_column = {str(name): sorted(_texts(values)) for name, values in na_values.items()}
+        case None:
             pass
-        case Collection():
-            missing.update(str(value) for value in na_values)
-    return frozenset(missing)
+        case _:
+            missing.update(_texts(na_values))
+    return MissingText(every_column=sorted(missing), by_column=by_column)
+
+
+def _texts(values: object) -> set[str]:
+    """Return one ``na_values`` entry, a string or a collection of values, as a set of texts."""
+    if isinstance(values, str) or not isinstance(values, Collection):
+        return {str(values)}
+    return {str(value) for value in values}
 
 
 def read_columns(
@@ -290,7 +330,7 @@ def read_columns(
     *,
     from_text: bool,
     locale: str | None = None,
-    missing_values: Collection[str] | None = None,
+    missing_values: MissingText | None = None,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
     """Give every column of ``df`` a dtype and convert it, one column at a time.
 
@@ -302,28 +342,28 @@ def read_columns(
         from_text: Whether ``df`` holds the raw text of a CSV.
         locale: The dataset's locale, such as ``"en_US"``. Decides whether ``01/02/2024`` is
             day first or month first; with no locale, such a column stays TEXT.
-        missing_values: Cell texts that count as missing in a text input. Defaults to
-            ``missing_text_values()``.
+        missing_values: Cell texts that count as missing in a text input, saved in the profile.
+            Defaults to ``missing_text_values()``.
 
     Returns:
         The converted DataFrame, with the same columns and index as ``df``, and the dataset profile.
         ``df`` itself is not changed.
     """
-    missing = frozenset(missing_values) if missing_values is not None else missing_text_values()
-    remaining = df.copy(deep=False)
+    missing = missing_values if missing_values is not None else missing_text_values()
     converted: dict[str, pd.Series] = {}
     types: list[ColumnProfile] = []
-    for name in list(remaining.columns):
-        # Popping from a shallow copy drops each text column as soon as it is converted, without touching ``df``.
-        series = remaining.pop(name)
+    for name in df.columns:
+        series = df[name]
         if from_text:
-            values, column = _read_text_column(series, name=str(name), missing=missing, locale=locale)
+            values, column = _read_text_column(
+                series, name=str(name), missing=missing.for_column(str(name)), locale=locale
+            )
         else:
             values, column = _read_typed_column(series, name=str(name), locale=locale)
         converted[name] = values
         types.append(column)
     result = pd.DataFrame(converted, index=df.index)
-    return result, DatasetProfile(columns=types)
+    return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
 
 
 def apply_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
@@ -332,15 +372,65 @@ def apply_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     INTEGER columns become ``Int64`` and DECIMAL columns ``Float64``; a whole-number column read
     back as floats, such as ``12345.0``, becomes ``12345``. DATETIME columns read from text are
     parsed with their pattern into ``datetime64``; a value that doesn't match becomes ``NaT``.
-    TEXT columns hold strings. Columns layer 1 did not see, and non-numeric columns whose input
-    types were kept, such as booleans and datetimes, are left as they are.
+    TEXT columns hold strings. In a column read from a CSV, a cell with a text the input counted
+    as missing, such as ``""`` or ``"N/A"``, becomes missing. Columns layer 1 did not see, and
+    non-numeric columns whose input types were kept, such as booleans and datetimes, are left as
+    they are.
     """
     result = df.copy(deep=False)
     for name in df.columns:
         column = profile.get(str(name))
-        if column is not None and _needs_conversion(df[name], column):
-            result[name] = _convert(df[name], column)
+        if column is None or not _needs_conversion(df[name], column):
+            continue
+        values = df[name]
+        missing = profile.missing_text.for_column(column.name) if column.from_text else frozenset()
+        if missing and values.dtype == object:
+            values = values.mask(values.isin(list(missing)), np.nan)
+        result[name] = _convert(values, column)
     return result
+
+
+def retype_replaced_columns(
+    df: pd.DataFrame,
+    profile: DatasetProfile,
+    replaced: Collection[str],
+    *,
+    locale: str | None = None,
+) -> tuple[pd.DataFrame, DatasetProfile]:
+    """Convert PII-replaced records to layer 1 dtypes, re-reading the columns replacement rewrote.
+
+    Replacement can write a column's values another way than the input did, such as ``PT-456503``
+    in an INTEGER column or dates in another format. Each column in ``replaced`` is read again
+    with the text rules, and its profile takes the dtype and pattern of its new values, which are
+    what the model learns and generates. Its counts still describe the input. Every other column
+    is converted as ``apply_dtypes`` does.
+
+    Args:
+        df: The records PII replacement returned, with dates as text.
+        profile: The dataset profile layer 1 made from the input.
+        replaced: Names of the columns replacement changed.
+        locale: The dataset's locale, as for ``read_columns``.
+
+    Returns:
+        The converted records and the profile with the replaced columns' new dtypes and patterns.
+    """
+    result = apply_dtypes(df.drop(columns=[name for name in replaced if name in df.columns]), profile)
+    columns: list[ColumnProfile] = []
+    for column in profile.columns:
+        if column.name in replaced and column.name in df.columns:
+            values = df[column.name]
+            text = values.where(values.isna(), values.astype(str))
+            converted, reread = _read_text_column(text, name=column.name, missing=frozenset(), locale=locale)
+            if (reread.dtype, reread.pattern) != (column.dtype, column.pattern):
+                logger.user.info(
+                    f"PII replacement changed how column {column.name!r} is written; reading it as "
+                    f"{reread.dtype.value} instead of {column.dtype.value}",
+                    extra={"column": column.name, "dtype": reread.dtype.value, "pattern": reread.pattern},
+                )
+            result[column.name] = converted
+            column = column.model_copy(update={"dtype": reread.dtype, "pattern": reread.pattern})
+        columns.append(column)
+    return result[list(df.columns)], DatasetProfile(columns=columns)
 
 
 def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
@@ -456,12 +546,14 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
     """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types."""
     input_dtype = str(series.dtype)
     if isinstance(series.dtype, pd.CategoricalDtype):
-        # A category column's values all have its categories' type, such as object for strings.
-        series = series.astype(series.cat.categories.dtype)
+        series = _from_category(series)
     if series.notna().sum() == 0:
         dtype, from_text = Dtype.EMPTY, False
-    elif pd.api.types.is_bool_dtype(series):
+    elif pd.api.types.is_bool_dtype(series) or pd.api.types.infer_dtype(series, skipna=True) == "boolean":
+        # Booleans with blanks are an object column; they are kept as booleans, as in a bool column.
         dtype, from_text = Dtype.TEXT, False
+        if series.dtype == object:
+            series = series.where(series.notna(), np.nan)
     elif pd.api.types.is_integer_dtype(series):
         dtype, from_text = Dtype.INTEGER, False
     elif pd.api.types.is_float_dtype(series):
@@ -480,6 +572,18 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
         return values, column.model_copy(update={"stats": _stats(values, Dtype.TEXT)})
     column = ColumnProfile(name=name, dtype=dtype, input_dtype=input_dtype, from_text=from_text, stats=_empty_stats())
     return series, column.model_copy(update={"stats": _stats(series, dtype)})
+
+
+def _from_category(series: pd.Series) -> pd.Series:
+    """Return a category column's values with its categories' type, such as object for strings.
+
+    Integer categories with blanks become ``Int64``, which can hold them; boolean categories with
+    blanks become an object column of booleans.
+    """
+    base = series.cat.categories.dtype
+    if pd.api.types.is_integer_dtype(base) and series.isna().any():
+        return series.astype("Int64")
+    return series.astype(base)
 
 
 def _holds_only_strings(series: pd.Series) -> bool:
@@ -663,7 +767,10 @@ def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
         case Dtype.DATETIME:
             return _to_datetimes(values, column)
         case Dtype.TEXT:
-            return values.where(values.isna(), values.astype(str)).astype(object)
+            # Through object first, so a pandas string column's <NA> becomes NaN like every other missing value.
+            text = values.astype(object)
+            is_missing = text.isna()
+            return text.astype(str).astype(object).where(~is_missing, np.nan)
         case Dtype.EMPTY:
             return pd.Series(np.nan, index=values.index, dtype=object)
         case _:

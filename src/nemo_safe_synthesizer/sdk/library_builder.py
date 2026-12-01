@@ -23,12 +23,14 @@ from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
 from ..data_processing.dataset_profile import (
+    ColumnProfile,
     DatasetProfile,
     Dtype,
     apply_dtypes,
     datetimes_to_text,
     format_for_output,
     restore_input_dtypes,
+    retype_replaced_columns,
     strptime_pattern,
 )
 from ..data_processing.record_utils import read_parquet, write_parquet
@@ -708,6 +710,26 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         return apply_dtypes(df, self._dataset_profile)
 
+    def _with_replaced_dtypes(self, df: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
+        """Return PII-replaced records in layer 1 dtypes, re-reading the columns replacement rewrote.
+
+        Replacement writes dates as text, and can write a column another way than the input, such
+        as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new dtypes and
+        patterns, so generation checks and writes them as the model learned them.
+        """
+        if self._dataset_profile is None:
+            return df
+        locale = self._nss_config.data.locale if self._nss_config is not None else None
+        before = self._dataset_profile
+        df, self._dataset_profile = retype_replaced_columns(df, before, replaced, locale=locale)
+        for column in before.columns:
+            if column.dtype == Dtype.DATETIME and self._dataset_profile[column.name].dtype != Dtype.DATETIME:
+                # The original splits still hold this column as datetimes, which the profile no longer
+                # describes; write them as the input did, so every view of the column is text.
+                self._original_training_df = _with_dates_as_text(self._original_training_df, column)
+                self._test_df = _with_dates_as_text(self._test_df, column)
+        return df
+
     def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
         if self._dataset_profile is None:
@@ -870,8 +892,10 @@ class SafeSynthesizer(ConfigBuilder):
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
             ).replace(self._with_text_dates(original_training_df), check_pattern_coverage=False)
-            # Replacement writes dates as text; read them back into the layer 1 dtypes.
-            self._training_df = self._with_profile_dtypes(replacement_result.transformed_df)
+            self._training_df = self._with_replaced_dtypes(
+                replacement_result.transformed_df,
+                {name for name, stats in replacement_result.column_statistics.items() if stats.is_transformed},
+            )
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -1255,6 +1279,17 @@ class SafeSynthesizer(ConfigBuilder):
             except Exception:
                 logger.exception(f"Failed to save evaluation report data to {data_path}; continuing without it.")
         data_path.unlink(missing_ok=True)
+
+
+@overload
+def _with_dates_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
+@overload
+def _with_dates_as_text(df: None, column: ColumnProfile) -> None: ...
+def _with_dates_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
+    """Return ``df`` with one DATETIME column written as text with its pattern."""
+    if df is None or column.name not in df.columns:
+        return df
+    return df.assign(**{column.name: column.format_datetimes(df[column.name])})
 
 
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:

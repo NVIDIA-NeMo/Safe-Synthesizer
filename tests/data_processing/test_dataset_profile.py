@@ -24,6 +24,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     missing_text_values,
     read_columns,
     restore_input_dtypes,
+    retype_replaced_columns,
 )
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_PATTERNS_KEY,
@@ -136,8 +137,22 @@ class TestMissingValues:
         assert df["c"].tolist()[:2] == ["1", "N/A"]
 
     def test_user_na_values_add_to_defaults(self) -> None:
-        assert "-" in missing_text_values(["-"])
-        assert "N/A" in missing_text_values(["-"])
+        missing = missing_text_values(["-"]).for_column("c")
+        assert {"-", "N/A"} <= missing
+
+    def test_per_column_na_values_apply_to_their_column(self) -> None:
+        missing = missing_text_values({"age": ["-999"]})
+        df, profile = read_columns(
+            pd.DataFrame({"age": ["30", "-999"], "score": ["5", "-999"]}), from_text=True, missing_values=missing
+        )
+        assert df["age"].isna().tolist() == [False, True]
+        assert df["score"].tolist() == [5, -999]
+        assert profile.missing_text.by_column == {"age": ["-999"]}
+
+    def test_generated_missing_texts_count_as_missing(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"name": ["Ann", "", "Bo"]}), from_text=True)
+        generated = pd.DataFrame({"name": ["", "None", "Cy"]}, dtype=object)
+        assert apply_dtypes(generated, profile)["name"].isna().tolist() == [True, True, False]
 
 
 @pytest.mark.unit
@@ -187,6 +202,31 @@ class TestTypedInputs:
             Dtype.TEXT,
             Dtype.DATETIME,
         ]
+
+    def test_category_columns_with_blanks_keep_their_values(self) -> None:
+        df = pd.DataFrame(
+            {
+                "code": pd.Categorical([1, 2, None]),
+                "flag": pd.Categorical([True, False, None]),
+            }
+        )
+        converted, types = read_columns(df, from_text=False)
+        assert types["code"].dtype == Dtype.INTEGER
+        assert str(converted["code"].dtype) == "Int64"
+        assert converted["flag"].tolist()[:2] == [True, False]
+        restored = restore_input_dtypes(apply_dtypes(converted, types), types)
+        assert list(restored["flag"].cat.categories) == [False, True]
+
+    def test_booleans_with_blanks_stay_booleans(self) -> None:
+        converted, types = read_columns(pd.DataFrame({"flag": [True, False, None]}, dtype=object), from_text=False)
+        assert types["flag"].dtype == Dtype.TEXT
+        assert converted["flag"].tolist()[:2] == [True, False]
+
+    def test_string_dtype_blanks_become_nan(self) -> None:
+        converted, _ = read_columns(pd.DataFrame({"s": pd.array(["x", None], dtype="string")}), from_text=False)
+        assert converted["s"].dtype == object
+        assert converted["s"].iloc[1] is not pd.NA
+        assert pd.isna(converted["s"].iloc[1])
 
     def test_mixed_object_column_becomes_text(self) -> None:
         converted, types = read_columns(pd.DataFrame({"m": [1, "a", None]}), from_text=False)
@@ -337,3 +377,47 @@ class TestProfileShape:
                 del column[field]
         (tmp_path / "dataset_profile.json").write_text(json.dumps(data))
         assert DatasetProfile.load(tmp_path / "dataset_profile.json") == profile
+
+
+@pytest.mark.unit
+class TestReplacedColumns:
+    """PII replacement can write a column another way than the input; the column is read again."""
+
+    def _profile(self) -> tuple[pd.DataFrame, DatasetProfile]:
+        return read_columns(
+            pd.DataFrame(
+                {
+                    "patient_id": ["10001", "10002", "10003"],
+                    "dob": ["11/18/1982", "01/30/1990", "12/25/1975"],
+                    "visits": ["1", "2", "3"],
+                }
+            ),
+            from_text=True,
+        )
+
+    def test_identifier_pattern_in_integer_column_becomes_text(self) -> None:
+        _, profile = self._profile()
+        replaced = pd.DataFrame(
+            {"patient_id": ["PT-456503", "PT-000017", "PT-912044"], "dob": ["11/18/1982"] * 3, "visits": ["1"] * 3}
+        )
+        df, new_profile = retype_replaced_columns(replaced, profile, {"patient_id"})
+        assert new_profile["patient_id"].dtype == Dtype.TEXT
+        assert df["patient_id"].tolist()[0] == "PT-456503"
+        # Counts still describe the input; the other columns keep their dtypes.
+        assert new_profile["patient_id"].stats == profile["patient_id"].stats
+        assert new_profile["visits"].dtype == Dtype.INTEGER
+        assert str(df["visits"].dtype) == "Int64"
+
+    def test_dates_in_another_format_take_that_format(self) -> None:
+        _, profile = self._profile()
+        replaced = pd.DataFrame(
+            {
+                "patient_id": ["10001", "10002", "10003"],
+                "dob": ["1982-11-18", "1990-01-30", "1975-12-25"],
+                "visits": ["1", "2", "3"],
+            }
+        )
+        df, new_profile = retype_replaced_columns(replaced, profile, {"dob"})
+        assert new_profile["dob"].pattern == "%Y-%m-%d"
+        assert df["dob"].notna().all()
+        assert format_for_output(df, new_profile)["dob"].tolist()[0] == "1982-11-18"

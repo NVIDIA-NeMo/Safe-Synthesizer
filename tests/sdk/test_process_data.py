@@ -31,6 +31,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, Dtype
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.results import GenerateJobResults
 from nemo_safe_synthesizer.generation.utils import GenerationStatus
@@ -400,6 +401,59 @@ class TestProcessDataPiiSeparation:
         # A full pipeline run also leaves the reviewable plan file, naming the sampler it was written for.
         plan_file = (fixture_workdir.run_dir / "pii_replacement_plan.yaml").read_text()
         assert plan_file.startswith("# PII replacement plan for this dataset, written for the faker sampler")
+
+    @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
+    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
+    @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")
+    @patch("nemo_safe_synthesizer.holdout.holdout.Holdout")
+    def test_process_data_reads_replaced_columns_as_replacement_wrote_them(
+        self,
+        mock_holdout_cls,
+        mock_resolver_cls,
+        mock_metadata_cls,
+        mock_preflight,
+        fixture_workdir: Workdir,
+    ) -> None:
+        """An INTEGER ID replaced with ``PT-######`` and dates replaced in another format don't crash or go blank."""
+        rows = 12
+        original_df = pd.DataFrame(
+            {
+                "patient_id": [str(10000 + i) for i in range(rows)],
+                "dob": [f"{month:02d}/{month + 12:02d}/1980" for month in range(1, rows + 1)],
+                "visits": [str(i % 3) for i in range(rows)],
+            }
+        )
+        resolved_pii = ReplacePiiConfig(
+            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
+            replacement_plan=PiiReplacementPlan(
+                columns_to_replace=[
+                    PiiColumnPlan(
+                        column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="PT-######"
+                    ),
+                    PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%Y-%m-%d"),
+                ],
+            ),
+        )
+        builder = SafeSynthesizer(
+            config=SafeSynthesizerParameters(replace_pii=resolved_pii),
+            workdir=fixture_workdir,
+        ).with_data_source(original_df)
+        mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
+        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
+        mock_metadata_cls.from_config.return_value = MagicMock()
+
+        builder.process_data()
+
+        assert builder._dataset_profile is not None
+        assert builder._training_df is not None
+        assert builder._dataset_profile["patient_id"].dtype == Dtype.TEXT
+        assert builder._training_df["patient_id"].str.startswith("PT-").all()
+        assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
+        assert builder._training_df["dob"].notna().all()
+        # Counts still describe the input, and the saved profile has the new dtypes.
+        assert builder._dataset_profile["patient_id"].stats.unique_count == rows
+        saved = DatasetProfile.load(fixture_workdir.dataset.dataset_profile)
+        assert saved["patient_id"].dtype == Dtype.TEXT
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")

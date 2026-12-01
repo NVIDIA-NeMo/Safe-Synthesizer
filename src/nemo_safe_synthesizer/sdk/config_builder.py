@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Self, TypeAlias, TypeVar
+from typing import Any, Self, TypeAlias, TypeVar
 
 import pandas as pd
 
@@ -29,7 +29,7 @@ from ..config.unknown_fields import (
 )
 from ..configurator.parameters import Parameters
 from ..data_processing.csv_source import CsvSource
-from ..data_processing.dataset_profile import DatasetProfile, missing_text_values, read_columns
+from ..data_processing.dataset_profile import DatasetProfile, MissingText, missing_text_values, read_columns
 from ..telemetry import _telemetry_enabled
 
 DataSource = pd.DataFrame | str | CsvSource
@@ -320,7 +320,7 @@ class ConfigBuilder:
         """
         if self._dataset_profile is not None and isinstance(self._data_source, pd.DataFrame):
             return
-        missing_values: frozenset[str] | None = None
+        missing_values: MissingText | None = None
         match self._data_source:
             case pd.DataFrame() as frame:
                 pass
@@ -346,20 +346,29 @@ class ConfigBuilder:
         )
 
 
-def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, frozenset[str] | None]:
+def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]:
     """Read a CSV for layer 1: as text with the cells that count as missing, or typed if the user asked.
 
-    A ``dtype``, ``converters`` or ``parse_dates`` load option asks pandas to type the columns, so
-    the file is then read with them and the result treated like a DataFrame input, with ``None``
-    for the missing values. ``na_values`` and ``keep_default_na`` set which cells count as missing,
-    and ``na_filter=False`` leaves only empty cells missing.
+    A load option that tells pandas how to type or read values, such as ``dtype``,
+    ``parse_dates`` or ``decimal=","``, makes pandas type the columns, so the file is then read
+    with it and the result treated like a DataFrame input, with ``None`` for the missing values.
+    A text read would ignore ``decimal`` and ``thousands``, reading ``1,5`` as text. ``na_values``
+    and ``keep_default_na`` set which cells count as missing, and ``na_filter=False`` leaves only
+    empty cells missing.
     """
-    if any(option in source.load_args for option in ("dtype", "converters", "parse_dates")):
+    if _asks_for_typed_read(source.load_args):
         return source.read(), None
     if source.load_args.get("na_filter", True) is False:
-        return source.read_text(), frozenset({""})
+        return source.read_text(), MissingText(every_column=[""])
     missing_values = missing_text_values(
         source.load_args.get("na_values"),
         keep_default_na=bool(source.load_args.get("keep_default_na", True)),
     )
     return source.read_text(), missing_values
+
+
+def _asks_for_typed_read(load_args: Mapping[str, Any]) -> bool:
+    """Return whether CSV load options set how pandas types or reads values, which a text read ignores."""
+    if any(option in load_args for option in ("dtype", "converters", "parse_dates", "true_values", "false_values")):
+        return True
+    return load_args.get("decimal", ".") != "." or load_args.get("thousands") is not None

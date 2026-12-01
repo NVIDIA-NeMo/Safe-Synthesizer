@@ -24,6 +24,7 @@ import jsonschema
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from ..observability import get_logger
 from .records.json_types import JsonSchema, JsonValue, is_json_object
@@ -601,11 +602,15 @@ def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
 
 
 def _parquet_round_trip(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Write ``dataframe`` to Parquet in memory and read it back."""
+    """Write ``dataframe`` to Parquet in memory and read it back, with integer columns as ``Int64``.
+
+    ``Int64`` holds an integer column with blanks exactly; a plain read gives ``float64``, which
+    changes the last digits of IDs beyond 2**53.
+    """
     buffer = BytesIO()
     dataframe.to_parquet(buffer, index=False)
     buffer.seek(0)
-    return read_parquet(buffer)
+    return _missing_text_as_nan(pq.read_table(buffer).to_pandas(types_mapper=_NULLABLE_INTEGERS.get))
 
 
 def read_parquet(source: Path | BytesIO) -> pd.DataFrame:
@@ -614,10 +619,26 @@ def read_parquet(source: Path | BytesIO) -> pd.DataFrame:
     Parquet reads missing values in text columns back as ``None``; they become ``NaN``, so every
     missing value looks the same whether a DataFrame came from a CSV or from Parquet.
     """
-    result = pd.read_parquet(source)
+    return _missing_text_as_nan(pd.read_parquet(source))
+
+
+def _missing_text_as_nan(result: pd.DataFrame) -> pd.DataFrame:
+    """Return ``result`` with ``NaN`` for the ``None`` values Parquet gives missing text."""
     for name in result.select_dtypes(include="object").columns:
         result[name] = result[name].where(result[name].notna(), np.nan)
     return result
+
+
+_NULLABLE_INTEGERS = {
+    pa.int8(): pd.Int8Dtype(),
+    pa.int16(): pd.Int16Dtype(),
+    pa.int32(): pd.Int32Dtype(),
+    pa.int64(): pd.Int64Dtype(),
+    pa.uint8(): pd.UInt8Dtype(),
+    pa.uint16(): pd.UInt16Dtype(),
+    pa.uint32(): pd.UInt32Dtype(),
+    pa.uint64(): pd.UInt64Dtype(),
+}
 
 
 def _with_text_object_columns(dataframe: pd.DataFrame) -> pd.DataFrame:
