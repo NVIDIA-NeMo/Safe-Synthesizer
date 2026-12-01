@@ -564,6 +564,8 @@ numbers the German way, such as `1,234` (1234 in English, 1.234 in German), stay
 So a locale also changes how numbers written with `.` decimals are read: with `de_DE`, `1.5`
 stays text and `12.345` is read as 12345. If your file writes numbers the English way, such as
 a pandas or database export, leave `data.locale` unset or pick a locale that uses `.` for decimals.
+The locale doesn't change Parquet date and decimal columns, which are always written with `.`
+decimals, so `de_DE` still reads a Parquet decimal `1.234` as 1.234.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
 only its text columns are read with the rules above. Its date columns are written as
