@@ -764,10 +764,10 @@ class SafeSynthesizer(ConfigBuilder):
         self._time_series_config = self._time_series_config.model_copy(update={"timestamp_format": timestamp_format})
 
     def _finalize_profile(self) -> None:
-        """Decide each column's entity type and how every step treats it (layer 4), before holdout.
+        """Decide each column's entity type and set its column flags, before holdout.
 
-        Reads layer 1's profile of the full input and, when PII replacement is on, the resolved plan,
-        which names the columns replaced. Generation and evaluation read the result from the workdir.
+        Reads the profile dtype detection made of the full input and, when PII replacement is on, the
+        resolved plan, which names the columns replaced. Generation and evaluation read the result from the workdir.
         """
         from ..config.replace_pii import PiiReplacementPlan
 

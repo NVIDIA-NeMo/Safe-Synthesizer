@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for layer 4 (``finalize_profile``) and the steps that read its decisions."""
+"""Tests for ``finalize_profile`` and the steps that read its decisions."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def _finalize(
     plan: PiiReplacementPlan | None = None,
     categorical: dict[str, bool] | None = None,
 ) -> DatasetProfile:
-    """Run layers 1 and 4 on a CSV-like input whose cells are all text, with blanks as empty strings."""
+    """Run ``read_columns`` and ``finalize_profile`` on a CSV-like input whose cells are all text, with blanks as empty strings."""
     text = pd.DataFrame(
         {name: ["" if value is None else str(value) for value in values] for name, values in columns.items()}
     )

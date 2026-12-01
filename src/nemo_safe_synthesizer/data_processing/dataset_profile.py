@@ -123,7 +123,7 @@ DEFAULT_MISSING_TEXT = frozenset(
 """Cell texts ``pd.read_csv`` reads as missing by default, besides the empty cell."""
 
 FREE_TEXT_MIN_MEAN_SPACES = 2
-"""Layer 2 heuristic: a TEXT column whose values average more spaces than this is free text."""
+"""Rule-based classification: a TEXT column whose values average more spaces than this is free text."""
 
 MAX_INTEGER_CATEGORIES = 10
 """Most distinct values, blanks not counted, an INTEGER column may have and still be categorical."""
@@ -487,11 +487,11 @@ def finalize_profile(
     plan: PiiReplacementPlan | None = None,
     categorical: Mapping[str, bool] | None = None,
 ) -> DatasetProfile:
-    """Decide each column's entity type, ``categorical``, ``replace`` and ``evaluate_quality`` (layer 4).
+    """Decide each column's entity type and set its column flags: ``categorical``, ``replace`` and ``evaluate_quality``.
 
     Entity types come from the PII replacement plan: each column it replaces and each column those
     depend on. Every other column, or every column when there is no plan, gets its entity type
-    from layer 2's heuristic rules (``_rule_entity_type``): a TEXT column whose values average
+    from rule-based classification (``_rule_entity_type``): a TEXT column whose values average
     more than 2 spaces is ``free_text``, and a column no rule matches is ``other``.
 
     A column is replaced when the plan lists it in ``columns_to_replace``, free text included.
@@ -513,7 +513,7 @@ def finalize_profile(
     DATETIME columns that aren't categorical; true otherwise. Replacement plays no part.
 
     Args:
-        profile: Layer 1's profile of the data.
+        profile: The profile dtype detection (``read_columns``) made of the data.
         plan: The resolved PII replacement plan, or None when PII replacement is off.
         categorical: The user's per-column choice of ``categorical``, by column name.
 
@@ -549,8 +549,8 @@ def finalize_profile(
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> DatasetProfile:
     """Return a profile of every column of ``df``, from ``profile`` where it has the column.
 
-    Columns ``profile`` lacks, or every column when there is no profile, are profiled with layers
-    1 and 4 and no PII plan. Text columns are read with the text rules, so a column of numbers
+    Columns ``profile`` lacks, or every column when there is no profile, get dtype detection
+    (``read_columns``) and column flags (``finalize_profile``), with no PII plan. Text columns are read with the text rules, so a column of numbers
     written as text is INTEGER or DECIMAL. Used when evaluation or training runs on DataFrames
     outside a full job, or on columns added after load.
 
@@ -564,8 +564,8 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> Da
     missing = [name for name in df.columns if profile is None or str(name) not in profile]
     built = DatasetProfile(columns=[])
     if missing:
-        _, layer1 = read_columns(_nested_values_as_text(df[missing]), from_text=False)
-        built = finalize_profile(layer1)
+        _, read = read_columns(_nested_values_as_text(df[missing]), from_text=False)
+        built = finalize_profile(read)
     columns = []
     for name in df.columns:
         column = profile.get(str(name)) if profile is not None else None
@@ -602,11 +602,10 @@ def _plan_entity_types(plan: PiiReplacementPlan | None) -> tuple[dict[str, Entit
 
 
 def _rule_entity_type(column: ColumnProfile) -> EntityType:
-    """Return a column's entity type from layer 2's heuristic rules, or ``other`` when none matches.
+    """Return a column's entity type from rule-based classification, or ``other`` when no rule matches.
 
-    Layer 2 gives each column an entity type with rules only, for columns the PII plan doesn't
-    name. Its one rule so far is free text: a TEXT column whose values average more than 2
-    spaces. More heuristics, such as ID shapes and column names, join this function later.
+    Used for the columns the PII plan doesn't name. The one rule so far is free text: a TEXT column whose values average more than 2
+    spaces. More rules, such as ID shapes and column names, join this function later.
     """
     if column.value_type == ValueType.TEXT and column.stats.mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
         return EntityType.FREE_TEXT
