@@ -541,9 +541,10 @@ class SafeSynthesizer(ConfigBuilder):
             output_path: Optional destination for the replaced data, written as
                 Parquet when it ends in ``.parquet`` and as CSV otherwise.
                 Columns replacement didn't change are as the input had them: a
-                DataFrame or Parquet input's own columns, or a CSV's columns
-                written with their saved formats, where a missing-value marker
-                such as ``N/A`` becomes an empty cell.
+                DataFrame or Parquet input's own columns, or, in a CSV written
+                from a CSV input, the file's own text, such as ``"N/A"``. The
+                returned ``transformed_df`` holds a CSV input's columns with
+                their saved formats and missing values as ``NaN``.
             config_output_path: Optional destination for the complete reusable
                 configuration. Its ``replace_pii.replacement_plan``, with its
                 comments, is also written to
@@ -637,10 +638,34 @@ class SafeSynthesizer(ConfigBuilder):
             if path.suffix.lower() == ".parquet":
                 write_parquet(output, path)
             else:
-                output.to_csv(path, index=False)
+                self._with_csv_text(output, _replaced_columns(result)).to_csv(path, index=False)
             logger.info(f"Saved PII-replaced data to {path}")
         result.transformed_df = output
         return result
+
+    def _with_csv_text(self, output: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
+        """Return replace-only output for a CSV file, with a CSV input's cells as the file wrote them.
+
+        Columns replacement didn't change are the file's text, such as ``"N/A"`` or ``" 77516"``;
+        in replaced columns, cells left blank keep the file's text too. The text is read only now,
+        from the bytes the input was read from. Inputs not read as text are returned as they are.
+        """
+        if self._data_source_csv is None or self._input_frame is not None:
+            return output
+        # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
+        text = self._data_source_csv.read_text().rename(columns=str)
+        if len(text) != len(output):
+            raise InternalError("the text read of the CSV data source has a different row count")
+        text = text.set_axis(output.index)
+        written = output.copy(deep=False)
+        for name in written.columns:
+            if name not in text.columns:
+                continue
+            if name in replaced:
+                written[name] = written[name].astype(object).where(written[name].notna(), text[name])
+            else:
+                written[name] = text[name]
+        return written
 
     def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
         """Return standalone replacement's records in their profile's dtypes, and the profile that describes them.

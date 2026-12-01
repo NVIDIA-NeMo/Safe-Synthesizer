@@ -504,9 +504,8 @@ the run directory, or `.parquet` for Parquet input, such as
 `data_pii_replaced.csv` for `data.csv`. The plan and configuration files are
 always written, as in [Review and Reuse the Plan](#review-and-reuse-the-plan).
 Columns the plan doesn't replace come back as they were: a DataFrame's or
-Parquet file's columns exactly as given, and a CSV's columns written in their
-original formats, except that missing-value markers such as `N/A` become empty
-cells.
+Parquet file's columns exactly as given, and a CSV's cells exactly as the file
+wrote them, including missing-value markers such as `N/A`.
 
 The SDK equivalent returns a `TransformResult` and writes only the files you
 name:
