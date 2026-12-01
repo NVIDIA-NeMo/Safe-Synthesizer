@@ -515,9 +515,11 @@ class TestGeneratedEdgeCases:
         assert error is None and record == {"h": 2**63 + 5}
 
     def test_large_integer_next_to_a_whole_float_stays_exact(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"id": ["9007199254740993", "12", ""]}), from_text=True)
         normalized = normalize_dataframe(pd.DataFrame({"id": [9007199254740993, 12.0, None]}, dtype=object))
-        assert str(normalized["id"].dtype) == "Int64"
-        assert normalized["id"].tolist()[:2] == [9007199254740993, 12]
+        typed = apply_dtypes(normalized, profile)
+        assert str(typed["id"].dtype) == "Int64"
+        assert typed["id"].tolist()[:2] == [9007199254740993, 12]
 
     def test_dates_outside_the_pandas_range_are_rejected(self) -> None:
         schema = {"type": "object", "properties": {"d": {"type": "string"}}, DATETIME_PATTERNS_KEY: {"d": "%Y-%m-%d"}}

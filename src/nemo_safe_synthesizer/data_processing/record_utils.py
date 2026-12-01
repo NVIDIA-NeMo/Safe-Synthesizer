@@ -17,7 +17,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,7 +24,6 @@ import jsonschema
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from ..observability import get_logger
 from .records.json_types import JsonSchema, JsonValue, is_json_object
@@ -577,13 +575,12 @@ def extract_and_validate_timeseries_records(
 
 
 def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a DataFrame of generated records via a Parquet round trip.
+    """Return generated records as object columns, with ``NaN`` for every missing value.
 
-    Standardizes missing-value representations (NaN/None/NA) across columns. Parquet keeps each
-    value's type, so a text value such as ``"02054"`` stays text, where a CSV round trip would
-    read it back as the number ``2054``. If a column can't be written as it is, such as one that
-    mixes numbers and text or holds characters that are not valid UTF-8, its values are written
-    as text with the invalid characters dropped, and the round trip is retried.
+    Each value keeps the type it was parsed with, so an ID beyond 2**53 keeps every digit and
+    ``"02054"`` stays text. ``apply_dtypes`` then gives each column its dtype from the dataset
+    profile. Characters that aren't valid UTF-8, such as the lone surrogates a model sometimes
+    writes, are dropped from text, so the records can be written to a file.
 
     Args:
         dataframe: DataFrame to normalize.
@@ -591,22 +588,26 @@ def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
     Returns:
         DataFrame with missing values normalized.
     """
-    dataframe = _whole_floats_as_integers(dataframe)
-    try:
-        return _parquet_round_trip(dataframe)
-    except _PARQUET_ERRORS as exc_info:
-        logger.warning(
-            "Some generated values could not be stored with their types; storing those columns as text",
-            extra={"error": str(exc_info)},
-        )
-        return _parquet_round_trip(_with_text_object_columns(dataframe))
+    result = dataframe.astype(object)
+    result = result.where(result.notna(), np.nan)
+    for name in result.columns:
+        column = result[name]
+        if any(isinstance(value, str) for value in column):
+            # Built as object directly: map() would re-infer the dtype and turn an int next to a blank into a float.
+            result[name] = pd.Series([_valid_utf8(value) for value in column], index=column.index, dtype=object)
+    return result
+
+
+def _valid_utf8(value: object) -> object:
+    """Return text without characters that aren't valid UTF-8; other values as they are."""
+    return value.encode("utf-8", errors="ignore").decode("utf-8") if isinstance(value, str) else value
 
 
 def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
     """Write ``dataframe`` to a Parquet file, keeping each column's type.
 
     A column Parquet can't hold as it is, such as one that mixes numbers and text, is written
-    as text instead, as ``normalize_dataframe`` does.
+    as text instead.
     """
     try:
         dataframe.to_parquet(path, index=False)
@@ -618,29 +619,13 @@ def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
         _with_text_object_columns(dataframe).to_parquet(path, index=False)
 
 
-def _parquet_round_trip(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Write ``dataframe`` to Parquet in memory and read it back, with integer columns as ``Int64``.
-
-    ``Int64`` holds an integer column with blanks exactly; a plain read gives ``float64``, which
-    changes the last digits of IDs beyond 2**53.
-    """
-    buffer = BytesIO()
-    dataframe.to_parquet(buffer, index=False)
-    buffer.seek(0)
-    return _missing_text_as_nan(pq.read_table(buffer).to_pandas(types_mapper=_NULLABLE_INTEGERS.get))
-
-
-def read_parquet(source: Path | BytesIO) -> pd.DataFrame:
+def read_parquet(source: Path) -> pd.DataFrame:
     """Read a Parquet file written by ``write_parquet``, with ``NaN`` for missing text as a CSV read gives.
 
     Parquet reads missing values in text columns back as ``None``; they become ``NaN``, so every
     missing value looks the same whether a DataFrame came from a CSV or from Parquet.
     """
-    return _missing_text_as_nan(pd.read_parquet(source))
-
-
-def _missing_text_as_nan(result: pd.DataFrame) -> pd.DataFrame:
-    """Return ``result`` with ``NaN`` for the ``None`` values Parquet gives missing text."""
+    result = pd.read_parquet(source)
     for name in result.select_dtypes(include="object").columns:
         result[name] = result[name].where(result[name].notna(), np.nan)
     return result
@@ -670,29 +655,6 @@ def _with_text_object_columns(dataframe: pd.DataFrame) -> pd.DataFrame:
         if column.dtype == object and not _fits_parquet(column):
             text = column.astype(str).str.encode("utf-8", errors="ignore").str.decode("utf-8")
             result[name] = text.where(column.notna())
-    return result
-
-
-def _whole_floats_as_integers(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Return ``dataframe`` with whole floats as ints in object columns that also hold ints.
-
-    Parquet can't store an integer beyond 2**53 next to a float such as ``12.0`` in one column,
-    which would turn the column into text and ``12.0`` into the text "12.0".
-    """
-    result = dataframe
-    for name in dataframe.columns:
-        column = dataframe[name]
-        if column.dtype != object:
-            continue
-        present = column.dropna()
-        numbers = [value for value in present if not isinstance(value, bool)]
-        if len(numbers) != len(present) or not any(isinstance(value, int) for value in numbers):
-            continue
-        if all(isinstance(value, int) or (isinstance(value, float) and value.is_integer()) for value in numbers):
-            if result is dataframe:
-                result = dataframe.copy(deep=False)
-            whole = [int(value) if isinstance(value, float) and not math.isnan(value) else value for value in column]
-            result[name] = pd.Series(whole, index=column.index, dtype=object)
     return result
 
 

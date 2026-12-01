@@ -1068,10 +1068,14 @@ def _to_integers(values: pd.Series) -> pd.Series:
             return pd.to_numeric(values, errors="coerce").astype("Float64")
         data[~is_missing.to_numpy()] = whole.astype(np.int64).to_numpy()
     else:
+        # Generated records arrive as Python values; a whole float such as 12.0 next to exact ints is read as an int.
+        if any(isinstance(value, float) and not value.is_integer() for value in present):
+            logger.runtime.warning("Non-integer values in an INTEGER column; keeping them as decimals")
+            return pd.to_numeric(values, errors="coerce").astype("Float64")
         try:
             data[~is_missing.to_numpy()] = [int(value) for value in present]
         except (ValueError, TypeError, OverflowError):
-            # Only generated records stored as text after a Parquet error get here, such as "13.0"; keep them.
+            # Such as text, or numbers beyond 64 bits; keep them rather than fail.
             logger.runtime.warning("Values in an INTEGER column aren't 64-bit whole numbers; keeping them as written")
             return values
     return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
