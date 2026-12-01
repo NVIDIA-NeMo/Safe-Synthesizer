@@ -193,8 +193,7 @@ def test_replace_pii_writes_unchanged_columns_as_in_the_source_csv(tmp_path: Pat
     assert written.drop(columns="email").to_dict("list") == {
         "zip": ["02054", "10001"],
         "count": ["7", ""],
-        # Missing-value markers are written as empty cells.
-        "note": ["", ""],
+        "note": ["N/A", "None"],
     }
 
 
@@ -263,7 +262,7 @@ def test_replace_pii_keeps_unchanged_columns_of_a_headerless_csv(tmp_path: Path)
     written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
     assert written["0"].tolist() != ["ada@example.com"]
     assert written["1"].tolist() == ["02054"]
-    assert written["2"].tolist() == [""]
+    assert written["2"].tolist() == ["N/A"]
 
 
 @pytest.mark.filterwarnings("ignore:Support for nested sequences for 'parse_dates':FutureWarning")
