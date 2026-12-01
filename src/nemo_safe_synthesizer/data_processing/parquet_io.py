@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+# Errors pyarrow raises for a column it can't store as it is: mixed types, text that isn't valid UTF-8,
+# and integers beyond 64 bits.
+_PARQUET_ERRORS = (pa.ArrowException, UnicodeError, OverflowError)
+
 
 def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
     """Write ``dataframe`` to a Parquet file, keeping each column's type.
@@ -35,12 +39,8 @@ def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
     """
     try:
         dataframe.to_parquet(path, index=False)
-    except (pa.ArrowException, UnicodeError) as exc_info:
-        logger.warning(
-            f"Some values in {path.name} could not be stored with their types "
-            f"({type(exc_info).__name__}); storing those columns as text",
-        )
-        _with_text_object_columns(dataframe).to_parquet(path, index=False)
+    except _PARQUET_ERRORS:
+        _with_text_object_columns(dataframe, path).to_parquet(path, index=False)
 
 
 def _parquet_round_trip(dataframe: pd.DataFrame) -> pd.DataFrame:
@@ -83,12 +83,25 @@ _NULLABLE_INTEGERS = {
 }
 
 
-def _with_text_object_columns(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Return ``dataframe`` with every object column's values as valid UTF-8 text; missing values stay missing."""
+def _with_text_object_columns(dataframe: pd.DataFrame, path: Path) -> pd.DataFrame:
+    """Return ``dataframe`` with each object column Parquet can't hold written as valid UTF-8 text.
+
+    Columns Parquet can hold keep their values, so one bad text value doesn't turn an integer
+    column into text. Missing values stay missing. The warning for each column names only the
+    column and the error's class, since pyarrow's message quotes the cell value.
+    """
     result = dataframe.copy(deep=False)
     for name in dataframe.columns:
         column = dataframe[name]
-        if column.dtype == object:
+        if column.dtype != object:
+            continue
+        try:
+            pa.array(column, from_pandas=True)
+        except _PARQUET_ERRORS as error:
+            logger.warning(
+                f"Column {name!r} in {path.name} could not be stored with its types "
+                f"({type(error).__name__}); storing it as text"
+            )
             text = column.astype(str).str.encode("utf-8", errors="ignore").str.decode("utf-8")
             result[name] = text.where(column.notna())
     return result

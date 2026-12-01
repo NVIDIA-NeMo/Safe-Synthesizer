@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -20,7 +21,6 @@ from typing import Any
 
 import jsonschema
 import pandas as pd
-import pyarrow as pa
 
 from ..observability import get_logger
 from .records.json_types import JsonSchema, JsonValue, is_json_object
@@ -29,6 +29,11 @@ RECORD_REGEX_PATTERN = r"{.+?}(?:\r?\n|$)"
 RECORD_REGEX_PATTERN_LOOKAHEAD = r"{.+?}(?=\r?\n|$)"
 
 logger = get_logger()
+
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+# A day inside pandas' datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
+_DATETIME_MIN = datetime(1677, 9, 22)
+_DATETIME_MAX = datetime(2262, 4, 10)
 
 DATETIME_PATTERNS_KEY = "x-nss-datetime-patterns"
 """Key of the validation schema that maps DATETIME columns to their strftime patterns.
@@ -155,7 +160,7 @@ def is_safe_for_float_conversion(value: JsonValue) -> bool:
 
 
 def check_record_for_large_numbers(record: RecordMapping) -> str | None:
-    """Check if a record contains any numbers that would cause float64 overflow.
+    """Check if a record contains any numbers that would cause float64 or int64 overflow.
 
     Args:
         record: Dictionary of field names to values.
@@ -169,6 +174,9 @@ def check_record_for_large_numbers(record: RecordMapping) -> str | None:
             # If a column contains a value that is too large to convert to float64,
             # then the entire record is invalid
             return f"Value {value} in field '{key}' is too large to convert to float64"
+        if isinstance(value, int) and not isinstance(value, bool) and not _INT64_MIN <= value <= _INT64_MAX:
+            # pandas and Parquet can't store it; the message leaves out the value, so logs carry no data.
+            return f"An integer in field '{key}' is too large to store as a 64-bit integer"
 
     return None
 
@@ -328,9 +336,12 @@ def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[s
         if value is None:
             continue
         try:
-            datetime.strptime(str(value), str(pattern).replace("%!z", "%z"))
+            parsed = datetime.strptime(str(value), str(pattern).replace("%!z", "%z"))
         except ValueError:
             return (f"Value in column {column!r} is not a valid date in the format {pattern!r}", "Invalid date")
+        if not _DATETIME_MIN < parsed.replace(tzinfo=None) < _DATETIME_MAX:
+            # pandas datetimes span the years 1677 to 2262; a date outside them would be left blank.
+            return (f"Value in column {column!r} is a date outside the years 1677 to 2262", "Invalid date")
     return None
 
 
@@ -569,11 +580,11 @@ def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
         DataFrame with missing values normalized.
     """
     # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
-    from .parquet_io import _parquet_round_trip, _with_text_object_columns
+    from .parquet_io import _PARQUET_ERRORS, _parquet_round_trip, _with_text_object_columns
 
     try:
         return _parquet_round_trip(dataframe)
-    except (pa.ArrowException, UnicodeError) as exc_info:
+    except _PARQUET_ERRORS as exc_info:
         logger.warning(
             "Some generated values could not be stored with their types; storing those columns as text",
             extra={"error": str(exc_info)},
@@ -591,9 +602,39 @@ def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordM
         The JSONL string.
     """
     if isinstance(records, pd.DataFrame):
-        return records.to_json(orient="records", lines=True, force_ascii=False)
-    if isinstance(records, list | Mapping):
+        frame = records
+    elif isinstance(records, list | Mapping):
         # Object columns keep each value's own type, so an integer column with a blank stays [1, None]
         # instead of becoming the floats [1.0, NaN], which would be written as 1.0.
-        return pd.DataFrame(records, dtype=object).to_json(orient="records", lines=True, force_ascii=False)
-    raise ValueError(f"Unsupported type: {type(records)}")
+        frame = pd.DataFrame(records, dtype=object)
+    else:
+        raise ValueError(f"Unsupported type: {type(records)}")
+    plain = _plain_jsonl(frame.astype(object))
+    return plain if plain is not None else frame.to_json(orient="records", lines=True, force_ascii=False)
+
+
+def _plain_jsonl(frame: pd.DataFrame) -> str | None:
+    r"""Write an object DataFrame of plain JSON values as JSONL, or return None if a value isn't one.
+
+    Floats are written in their shortest exact form, such as ``0.123456789012``; ``to_json``
+    keeps only 10 decimal places, or prints binary noise such as ``33.329999999999998`` at more.
+    The rest of the text is what ``to_json`` writes: no spaces and ``/`` escaped as ``\/``.
+    A value such as a datetime returns None, so the caller falls back to ``to_json``.
+    """
+    names = [str(name) for name in frame.columns]
+    lines = []
+    for row in frame.itertuples(index=False, name=None):
+        record = {name: _json_value(value) for name, value in zip(names, row)}
+        try:
+            lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+        except (TypeError, ValueError):
+            return None
+    # "/" appears in JSON text only inside strings, where to_json escapes it.
+    return "".join(f"{line}\n" for line in lines).replace("/", "\\/")
+
+
+def _json_value(value: object) -> object:
+    """Return ``value`` with every kind of missing value, and infinities as to_json writes them, as None."""
+    if value is None or value is pd.NA or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    return value

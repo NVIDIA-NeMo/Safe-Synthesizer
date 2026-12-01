@@ -326,6 +326,33 @@ def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path)
     assert not set(written["email"]) & {"ada@example.com", "grace@example.com"}
 
 
+def test_replace_pii_returns_untouched_dataframe_columns_as_given(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame(
+        {
+            "email": ["ada@example.com", "grace@example.com"],
+            "code": ["0", "1"],
+            "price": ["12.50", "3.10"],
+        }
+    )
+    resolved = ReplacePiiConfig(
+        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
+        replacement_plan=PiiReplacementPlan(
+            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
+        ),
+    )
+    output = tmp_path / "pii_replaced.parquet"
+    nss = SafeSynthesizer(
+        config=SafeSynthesizerParameters(replace_pii=resolved),
+        save_path=tmp_path / "artifacts",
+    ).with_data_source(dataframe)
+
+    result = nss.replace_pii(output)
+
+    for frame in (result.transformed_df, pd.read_parquet(output)):
+        assert frame["code"].tolist() == ["0", "1"]
+        assert frame["price"].tolist() == ["12.50", "3.10"]
+
+
 def test_inference_passed_to_the_sdk_reaches_planning_and_stays_out_of_saved_config(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(10)]})
     expected = ReplacePiiConfig(replacement_plan=PiiReplacementPlan())

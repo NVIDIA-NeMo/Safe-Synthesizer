@@ -235,7 +235,8 @@ print(f"Generated {len(results.synthetic_data):,} synthetic admissions.")
 
 # %%
 # Both files hold the same training records in the same order. Each column keeps the type it was
-# given at load, so values appear as written, such as a postal code's leading zero.
+# given at load: a postal code read as text keeps its leading zero, while dates show as timestamps
+# and decimals as numbers, such as 12.5 for 12.50.
 before = pd.read_parquet(builder._workdir.dataset.training)
 after = pd.read_parquet(builder._workdir.dataset.transformed_training)
 shown_columns = [column.column_name for column in reviewed.columns_to_replace] + ["attending_physician"]
