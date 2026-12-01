@@ -364,7 +364,7 @@ class TestProcessDataPiiSeparation:
         splits: list[pd.DataFrame] = []
 
         def split(loaded: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-            # Split the input as layer 1 stored it, with dates as datetimes, as Holdout does.
+            # Split the input as it was stored at load, with dates as datetimes, as Holdout does.
             splits.extend([loaded.head(100).copy(), loaded.tail(100).copy()])
             return splits[0], splits[1]
 
@@ -447,6 +447,9 @@ class TestProcessDataPiiSeparation:
         assert builder._dataset_profile is not None
         assert builder._training_df is not None
         assert builder._dataset_profile["patient_id"].dtype == Dtype.TEXT
+        # The original split holds the input's IDs as text too, so evaluation compares text with text.
+        assert builder._original_training_df is not None
+        assert builder._original_training_df["patient_id"].tolist()[0] == "10000"
         assert builder._training_df["patient_id"].str.startswith("PT-").all()
         assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
         assert builder._training_df["dob"].notna().all()

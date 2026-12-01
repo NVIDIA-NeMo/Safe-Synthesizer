@@ -405,7 +405,7 @@ class Workdir:
         - dataset/
           - training.parquet
           - test.parquet
-          - dataset_profile.json            (each column's dtype and pattern, from layer 1)
+          - dataset_profile.json            (each column's dtype and pattern, decided at load)
           - transformed_training.parquet (when PII replacement transforms the data)
         - logs/
           - <phase>.jsonl                (e.g. end_to_end.jsonl or train.jsonl)
