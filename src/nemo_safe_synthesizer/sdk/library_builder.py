@@ -661,12 +661,15 @@ class SafeSynthesizer(ConfigBuilder):
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
+        typed, profile = self._replaced_with_profile(result)
+        # Columns replacement left alone come back in the input's own types, with dates as text.
+        in_input_types = typed if profile is None else datetimes_to_text(restore_input_dtypes(typed, profile), profile)
 
         self._stage = RunStageEnum.SAVING
         if output_path is not None and Path(output_path).suffix.lower() == ".parquet":
-            # Parquet stores column types, so the replaced frame is written as is.
+            # Parquet stores column types, so the replaced frame is written in the input's types.
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            result.transformed_df.to_parquet(output_path, index=False)
+            write_parquet(in_input_types, Path(output_path))
             logger.info(f"Saved PII-replaced data to {output_path}")
         elif output_path is not None:
             replacement_output_path = Path(output_path)
@@ -680,13 +683,26 @@ class SafeSynthesizer(ConfigBuilder):
                 if len(source_text) != len(dataframe):
                     raise InternalError("the text read of the CSV data source has a different row count")
             output = (
-                self._for_output(result.transformed_df)
+                (typed if profile is None else format_for_output(typed, profile))
                 if source_text is None
                 else _restore_unchanged_text(text_input, result.transformed_df, source_text)
             )
             output.to_csv(replacement_output_path, index=False)
             logger.info(f"Saved PII-replaced data to {replacement_output_path}")
+        result.transformed_df = in_input_types
         return result
+
+    def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
+        """Return standalone replacement's records in layer 1 dtypes, and the profile that describes them.
+
+        Columns replacement rewrote are read again, as in ``process_data``; the saved profile is not
+        changed, since a standalone run trains nothing.
+        """
+        if self._dataset_profile is None:
+            return result.transformed_df, None
+        replaced = {name for name, stats in result.column_statistics.items() if stats.is_transformed}
+        locale = self._nss_config.data.locale if self._nss_config is not None else None
+        return retype_replaced_columns(result.transformed_df, self._dataset_profile, replaced, locale=locale)
 
     @overload
     def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...

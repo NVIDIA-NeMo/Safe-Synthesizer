@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import datetime
+import decimal
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -28,6 +30,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
 )
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_PATTERNS_KEY,
+    _parse_and_validate_json,
     dataset_to_pandas,
     extract_and_validate_records,
     normalize_dataframe,
@@ -35,6 +38,7 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     records_to_jsonl,
     write_parquet,
 )
+from nemo_safe_synthesizer.errors import DataError
 from nemo_safe_synthesizer.generation.processors import create_processor
 
 
@@ -428,3 +432,66 @@ class TestReplacedColumns:
         assert new_profile["dob"].pattern == "%Y-%m-%d"
         assert df["dob"].notna().all()
         assert format_for_output(df, new_profile)["dob"].tolist()[0] == "1982-11-18"
+
+
+@pytest.mark.unit
+class TestGeneratedEdgeCases:
+    def test_integers_beyond_64_bits_are_rejected(self) -> None:
+        schema = {"type": "object", "properties": {"id": {"type": ["integer", "null"]}}}
+        record, error = _parse_and_validate_json(json.dumps({"id": 10**19}), schema)
+        assert record is None
+        assert error is not None and "64-bit" in error[0]
+
+    def test_one_bad_text_value_leaves_other_columns_typed(self) -> None:
+        records = pd.DataFrame({"id": [13.0, 4.0], "name": ["ok", "\ud800"]}, dtype=object)
+        normalized = normalize_dataframe(records)
+        assert normalized["id"].tolist() == [13.0, 4.0]
+
+    def test_text_that_isnt_a_whole_number_is_kept_in_an_integer_column(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"id": ["1", "2"]}), from_text=True)
+        converted = apply_dtypes(pd.DataFrame({"id": ["13.0", "4"]}, dtype=object), profile)
+        assert converted["id"].tolist() == ["13.0", "4"]
+
+    def test_generated_offsets_take_the_input_offset(self) -> None:
+        _, profile = read_columns(
+            pd.DataFrame({"t": ["2024-02-01T09:00:00+05:00", "2024-02-02T09:00:00+05:00"]}), from_text=True
+        )
+        assert profile["t"].utc_offset == "+05:00"
+        generated = pd.DataFrame({"t": ["2024-02-01T09:00:00+05:00", "2024-02-03T09:00:00Z"]}, dtype=object)
+        written = format_for_output(apply_dtypes(generated, profile), profile)
+        assert written["t"].tolist() == ["2024-02-01T09:00:00+05:00", "2024-02-03T14:00:00+05:00"]
+
+    def test_dates_outside_the_pandas_range_are_rejected(self) -> None:
+        schema = {"type": "object", "properties": {"d": {"type": "string"}}, DATETIME_PATTERNS_KEY: {"d": "%Y-%m-%d"}}
+        record, error = _parse_and_validate_json(json.dumps({"d": "2300-01-01"}), schema)
+        assert record is None
+        assert error is not None and "1677 to 2262" in error[0]
+
+    def test_training_text_keeps_every_decimal_digit(self) -> None:
+        jsonl = records_to_jsonl({"x": [0.123456789012, 33.33, None], "d": ["01/02/2024", "a", "b"]})
+        assert jsonl.splitlines() == [
+            '{"x":0.123456789012,"d":"01\\/02\\/2024"}',
+            '{"x":33.33,"d":"a"}',
+            '{"x":null,"d":"b"}',
+        ]
+
+
+@pytest.mark.unit
+class TestParquetObjectColumns:
+    def test_dates_and_decimals_are_typed_and_restored(self) -> None:
+        df = pd.DataFrame(
+            {
+                "d": [datetime.date(2024, 1, 15), None, datetime.date(2024, 2, 1)],
+                "amt": [decimal.Decimal("12.50"), decimal.Decimal("3.10"), None],
+            }
+        )
+        converted, profile = read_columns(df, from_text=False)
+        assert (profile["d"].dtype, profile["d"].pattern) == (Dtype.DATETIME, "%Y-%m-%d")
+        assert (profile["amt"].dtype, profile["amt"].pattern) == (Dtype.DECIMAL, "0.00")
+        restored = restore_input_dtypes(apply_dtypes(converted, profile), profile)
+        assert restored["d"].tolist()[::2] == [datetime.date(2024, 1, 15), datetime.date(2024, 2, 1)]
+        assert restored["amt"].tolist()[:2] == [decimal.Decimal("12.50"), decimal.Decimal("3.10")]
+
+    def test_duplicate_column_names_raise_a_data_error(self) -> None:
+        with pytest.raises(DataError, match="appear more than once: a"):
+            read_columns(pd.DataFrame([[1, 2]], columns=["a", "a"]), from_text=False)

@@ -37,6 +37,8 @@ Example:
 
 from __future__ import annotations
 
+import datetime
+import decimal
 import random
 import re
 import warnings
@@ -50,6 +52,7 @@ from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-im
 from pydantic import BaseModel, Field
 
 from ..config.replace_pii import EntityType
+from ..errors import DataError
 from ..observability import get_logger
 from .actions.dates import strftime_extra
 
@@ -103,6 +106,9 @@ _YEAR_DIRECTIVES = ("%Y", "%y")
 # day first. Used only to break a day-first versus month-first tie, as for 01/02/2024.
 _MONTH_FIRST_REGIONS = frozenset({"US", "PH", "AS", "GU", "MP", "PR", "UM", "VI", "FM", "MH", "PW"})
 _TEXT_DTYPES = ("object", "string", "str")
+# ``input_dtype`` of an object column of Python dates or Decimals, as Parquet date and decimal columns read.
+_DATE_KIND = "object[date]"
+_DECIMAL_KIND = "object[decimal]"
 
 
 class Dtype(StrEnum):
@@ -183,6 +189,13 @@ class ColumnProfile(BaseModel):
             "for DECIMAL, such as '0.00' for two decimal places. None when the values carry their own format."
         ),
     )
+    utc_offset: str | None = Field(
+        default=None,
+        description=(
+            "The UTC offset every value of a DATETIME column with an offset had, such as '+05:00'. Generated "
+            "values with another offset are written with this one. None for columns without an offset."
+        ),
+    )
     input_dtype: str | None = Field(
         default=None,
         description=(
@@ -224,6 +237,9 @@ class ColumnProfile(BaseModel):
             parsed = pd.to_datetime(values, format=strptime_pattern(self.pattern), errors="coerce")
         if not pd.api.types.is_datetime64_any_dtype(parsed):
             parsed = pd.to_datetime(values, format=strptime_pattern(self.pattern), errors="coerce", utc=True)
+            if self.utc_offset is not None:
+                # The same moments, written with the input's offset, so one generated "Z" doesn't make every value UTC.
+                parsed = parsed.dt.tz_convert(self.utc_offset)
         return parsed
 
     def format_datetimes(self, values: pd.Series) -> pd.Series:
@@ -348,7 +364,12 @@ def read_columns(
     Returns:
         The converted DataFrame, with the same columns and index as ``df``, and the dataset profile.
         ``df`` itself is not changed.
+
+    Raises:
+        DataError: If two columns have the same name.
     """
+    if duplicates := sorted({str(name) for name in df.columns[df.columns.duplicated()]}):
+        raise DataError(f"Column names must be unique; these appear more than once: {', '.join(duplicates)}")
     missing = missing_values if missing_values is not None else missing_text_values()
     converted: dict[str, pd.Series] = {}
     types: list[ColumnProfile] = []
@@ -428,7 +449,9 @@ def retype_replaced_columns(
                     extra={"column": column.name, "dtype": reread.dtype.value, "pattern": reread.pattern},
                 )
             result[column.name] = converted
-            column = column.model_copy(update={"dtype": reread.dtype, "pattern": reread.pattern})
+            column = column.model_copy(
+                update={"dtype": reread.dtype, "pattern": reread.pattern, "utc_offset": reread.utc_offset}
+            )
         columns.append(column)
     return result[list(df.columns)], profile.model_copy(update={"columns": columns})
 
@@ -506,6 +529,8 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: 
         series = column.format_datetimes(series)
     if input_dtype == "category":
         return series.astype("category")
+    if input_dtype in (_DATE_KIND, _DECIMAL_KIND):
+        return _to_object_kind(series, input_dtype)
     if str(series.dtype) == input_dtype or (input_dtype in _TEXT_DTYPES and column.from_text):
         return series.astype("string") if input_dtype == "string" else series
     if series.isna().any() and not pd.api.types.is_float_dtype(input_dtype):
@@ -539,6 +564,9 @@ def _read_text_column(
     dtype, pattern = _classify_text(present, locale=locale)
     column = ColumnProfile(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats())
     values = _convert(text.where(~is_missing), column)
+    if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
+        # Layer 1 keeps a column with mixed offsets as TEXT, so a DATETIME column has one offset.
+        column.utc_offset = values.dropna().iloc[0].strftime("%:z")
     return values, column.model_copy(update={"stats": _stats(values, column.dtype, text=present)})
 
 
@@ -563,6 +591,12 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
     elif _holds_only_strings(series):
         values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
         return values, column.model_copy(update={"input_dtype": input_dtype})
+    elif (kind := _object_kind(series)) is not None:
+        # Parquet date and decimal columns read as Python dates and Decimals. Their text, such as
+        # "2024-01-15" and "12.50", is read with the text rules; output turns it back into the same kind.
+        text = series.map(str, na_action="ignore")
+        values, column = _read_text_column(text, name=name, missing=frozenset(), locale=locale)
+        return values, column.model_copy(update={"input_dtype": kind})
     else:
         # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
         values = series.where(series.isna(), series.astype(str))
@@ -584,6 +618,30 @@ def _from_category(series: pd.Series) -> pd.Series:
     if pd.api.types.is_integer_dtype(base) and series.isna().any():
         return series.astype("Int64")
     return series.astype(base)
+
+
+def _object_kind(series: pd.Series) -> str | None:
+    """Return "date" or "decimal" for an object column of only Python dates or only Decimals, else None."""
+    if series.dtype != object:
+        return None
+    present = series.dropna()
+    if all(isinstance(value, datetime.date) and not isinstance(value, datetime.datetime) for value in present):
+        return _DATE_KIND
+    if all(isinstance(value, decimal.Decimal) for value in present):
+        return _DECIMAL_KIND
+    return None
+
+
+def _to_object_kind(text: pd.Series, kind: str) -> pd.Series:
+    """Return a column written as text as Python dates or Decimals; a value that doesn't parse stays text."""
+
+    def convert(value: str) -> object:
+        try:
+            return datetime.date.fromisoformat(value) if kind == _DATE_KIND else decimal.Decimal(value)
+        except (ValueError, decimal.InvalidOperation):
+            return value
+
+    return text.map(convert, na_action="ignore").astype(object)
 
 
 def _holds_only_strings(series: pd.Series) -> bool:
@@ -807,7 +865,12 @@ def _to_integers(values: pd.Series) -> pd.Series:
             return pd.to_numeric(values, errors="coerce").astype("Float64")
         data[~is_missing.to_numpy()] = whole.astype(np.int64).to_numpy()
     else:
-        data[~is_missing.to_numpy()] = [int(value) for value in present]
+        try:
+            data[~is_missing.to_numpy()] = [int(value) for value in present]
+        except (ValueError, TypeError, OverflowError):
+            # Only generated records stored as text after a Parquet error get here, such as "13.0"; keep them.
+            logger.runtime.warning("Values in an INTEGER column aren't 64-bit whole numbers; keeping them as written")
+            return values
     return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
 
 
