@@ -545,14 +545,14 @@ class TestReplacedColumns:
     def test_numbers_in_a_date_column_become_text(self) -> None:
         df, profile = read_columns(pd.DataFrame({"day": ["2024-01-05", "2024-02-06"]}), from_text=True)
         replaced = df.assign(day=[20240105, 20240206])
-        df, new_profile = retype_replaced_columns(replaced, profile, {"day"})
+        df, new_profile = retype_replaced_columns(replaced, df, profile, {"day"})
         assert new_profile["day"].dtype == Dtype.TEXT
         assert df["day"].tolist() == ["20240105", "20240206"]
 
     def test_replaced_formatted_numbers_become_text_and_the_input_keeps_its_format(self) -> None:
         df, profile = read_columns(pd.DataFrame({"price": ["1.234,50 €", "2,00 €"]}), from_text=True, locale="de_DE")
         replaced = df.assign(price=pd.Series([4321.5, 7.0], dtype="Float64"))
-        converted, new_profile = retype_replaced_columns(replaced, profile, {"price"})
+        converted, new_profile = retype_replaced_columns(replaced, df, profile, {"price"})
         assert (new_profile["price"].dtype, new_profile["price"].pattern) == (Dtype.TEXT, None)
         assert converted["price"].tolist() == ["4321.5", "7.0"]
         assert column_as_text(df["price"], profile["price"], "de_DE").tolist() == ["1.234,50 €", "2,00 €"]
