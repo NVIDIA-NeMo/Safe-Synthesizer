@@ -539,7 +539,7 @@ def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None 
         case ValueType.DATETIME:
             values = column.format_datetimes(values)
         case Dtype.INTEGER | Dtype.DECIMAL:
-            values = _write_numbers(values, column, babel_locale(locale))
+            values = _write_numbers(values, column, _number_locale(column, babel_locale(locale)))
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
 
@@ -628,8 +628,7 @@ def _restore_input_dtype(
 ) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
     if column.from_text and column.dtype in (Dtype.INTEGER, Dtype.DECIMAL):
-        # Dates and Decimals were read from Python's own text, with no locale, so they are written the same way.
-        series = _write_numbers(series, column, None if input_dtype in (_DATE_KIND, _DECIMAL_KIND) else locale)
+        series = _write_numbers(series, column, _number_locale(column, locale))
     elif column.from_text and column.dtype == Dtype.DATETIME:
         series = column.format_datetimes(series)
     if input_dtype == "category":
@@ -1139,6 +1138,14 @@ def _format_decimals(values: pd.Series, places: int) -> pd.Series:
     text = pd.Series(np.nan, index=values.index, dtype=object)
     text[~is_missing] = [f"{float(value):.{places}f}" for value in values[~is_missing]]
     return text
+
+
+def _number_locale(column: ColumnProfile, locale: Locale | None) -> Locale | None:
+    """Return the locale a column's numbers are written in: none for Parquet dates and Decimals.
+
+    Their text, such as ``12.50``, is Python's own, read with no locale, so it is written the same way.
+    """
+    return None if column.input_dtype in (_DATE_KIND, _DECIMAL_KIND) else locale
 
 
 def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:

@@ -725,7 +725,9 @@ class SafeSynthesizer(ConfigBuilder):
             if self._dataset_profile[column.name].value_type != column.value_type:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
                 # input did, so evaluation compares text with text.
-                self._original_training_df = _with_column_as_text(self._original_training_df, column, self._data_locale())
+                self._original_training_df = _with_column_as_text(
+                    self._original_training_df, column, self._data_locale()
+                )
                 self._test_df = _with_column_as_text(self._test_df, column, self._data_locale())
         return df
 
