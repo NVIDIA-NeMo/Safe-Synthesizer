@@ -76,7 +76,7 @@ from .number_patterns import (
     DetectedNumbers,
     babel_locale,
     detect_number_pattern,
-    format_number,
+    format_numbers,
     is_plain_decimal_pattern,
 )
 
@@ -689,8 +689,7 @@ def _read_text_column(
     kept = source.where(~is_missing)
     if numbers is not None:
         # Formatted numbers such as $1,234.50 are swapped for the numbers they stand for before converting.
-        to_number = int if dtype == Dtype.INTEGER else float
-        kept = kept.map(lambda value: to_number(numbers.values[value]), na_action="ignore")
+        kept = kept.map(numbers.numbers)
     values = _convert(kept, column)
     if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
         # A column with mixed offsets is kept as TEXT, so a DATETIME column has one offset.
@@ -1051,17 +1050,23 @@ def _pick_by_locale(first: str, second: str, locale: Locale | None) -> str | Non
 
 
 def _is_month_first(locale: Locale | None) -> bool | None:
-    """Return whether the locale's CLDR short date format, such as ``M/d/yy`` for ``en_US``, puts the month first.
+    """Return whether the locale's CLDR date formats, such as ``M/d/yy`` for ``en_US``, put the month first.
 
-    Returns None with no locale, or if the format has no day or month.
+    The short format decides. When it starts with the year, as ``y-MM-dd`` for ``en_CA`` does, it
+    says nothing about how the locale orders day and month without a year in front, so the medium
+    and long formats are tried: ``MMM d, y`` makes ``en_CA`` month first, and ``d MMM y`` makes
+    ``sv_SE`` day first. Returns None with no locale, or if every format starts with the year, as
+    in ``ja_JP``, or has no day or month.
     """
     if locale is None:
         return None
-    pattern = re.sub(r"'[^']*'", "", get_date_format("short", locale=locale).pattern)
-    month, day = re.search(r"[ML]", pattern), pattern.find("d")
-    if month is None or day < 0:
-        return None
-    return month.start() < day
+    for width in ("short", "medium", "long"):
+        pattern = re.sub(r"'[^']*'", "", get_date_format(width, locale=locale).pattern)
+        year, month, day = pattern.find("y"), re.search(r"[ML]", pattern), pattern.find("d")
+        if month is None or day < 0 or 0 <= year < min(month.start(), day):
+            continue
+        return month.start() < day
+    return None
 
 
 def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
@@ -1159,7 +1164,7 @@ def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | No
     if column.pattern is None:
         text[~is_missing] = [str(value) for value in present]
     else:
-        text[~is_missing] = [format_number(value, column.pattern, locale) for value in present]
+        text[~is_missing] = format_numbers(present, column.pattern, locale)
     return text
 
 

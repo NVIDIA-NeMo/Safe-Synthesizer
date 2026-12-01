@@ -115,6 +115,10 @@ class TestValueTypeRules:
             ("de_DE", Dtype.DATETIME, "%d/%m/%Y"),
             ("en-GB.UTF-8", Dtype.DATETIME, "%d/%m/%Y"),
             ("en", Dtype.DATETIME, "%m/%d/%Y"),  # CLDR's short date for en is M/d/yy
+            # A short date that starts with the year says nothing; the medium date decides.
+            ("en_CA", Dtype.DATETIME, "%m/%d/%Y"),  # y-MM-dd, then MMM d, y
+            ("sv_SE", Dtype.DATETIME, "%d/%m/%Y"),  # y-MM-dd, then d MMM y
+            ("ja_JP", Dtype.TEXT, None),  # every format starts with the year
             ("xx_nope", Dtype.TEXT, None),  # unknown locale: can't tell
         ],
     )
@@ -139,6 +143,7 @@ class TestFormattedNumbers:
             (["$1,234,567", "$5"], None, Dtype.INTEGER, "$#,##0", [1234567, 5]),
             (["12%", "5.5%"], None, Dtype.DECIMAL, "0.0%", [0.12, 0.055]),
             (["1.5E3", "2.0E-1"], None, Dtype.DECIMAL, "0.0E0", [1500.0, 0.2]),
+            (["1.23E+05", "4.50E-03"], None, Dtype.DECIMAL, "0.00E+00", [123000.0, 0.0045]),
             (["(5.00)", "1,234.00"], None, Dtype.DECIMAL, "#,##0.00;(#,##0.00)", [-5.0, 1234.0]),
             (["1.234", "5"], "de_DE", Dtype.INTEGER, "#,##0", [1234, 5]),
             (["1,5", "2,25"], "de_DE", Dtype.DECIMAL, "0.00", [1.5, 2.25]),

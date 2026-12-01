@@ -521,7 +521,10 @@ Spaces around a number or date, as in a file written with `, ` between fields, a
 
 A date such as `01/02/2024` can be read day first or month first. If every value fits both,
 the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first). The locale's short date format in the Unicode CLDR data decides which.
+`de_DE` (day first). The locale's short date format in the Unicode CLDR data decides which. If
+that format starts with the year, as `y-MM-dd` does for `en_CA` and `sv_SE`, the locale's longer
+date formats decide instead: `en_CA` is month first and `sv_SE` day first. A locale whose every
+date format starts with the year, such as `ja_JP`, can't tell, and the column stays text.
 A column whose dates have different UTC offsets is kept as text. In a
 column with one offset, a generated date with another offset is written with the column's, so
 `09:00Z` becomes `14:00+05:00`.
@@ -544,15 +547,23 @@ syntax spreadsheet number formats also use:
 | `12.5%`, `5.0%` | decimal | `0.0%` | 0.125, 0.05 |
 | `(5.00)`, `1,234.00` | decimal | `#,##0.00;(#,##0.00)` | -5.0, 1234.0 |
 | `1.5E3`, `2.0E-1` | decimal | `0.0E0` | 1500.0, 0.2 |
+| `1.23E+05`, `4.50E-03` | decimal | `0.00E+00` | 123000.0, 0.0045 |
+| `1.5e3`, `2.25e-1` | decimal | `0.00e0` | 1500.0, 0.225 |
 
 The text before or after the number may only be a currency sign such as `$` or `€`, a currency
 code such as `USD`, or `%`, so codes such as `Q1` or `Room 5` stay text. Every value must be
-written back exactly by the pattern, apart from added trailing zeros.
+written back exactly by the pattern, apart from added trailing zeros. A lowercase `e`, as in
+`0.00e0`, is not part of the Unicode pattern syntax; it writes the exponent with a lowercase `e`,
+as Excel's `0.00e+00` format does. Every number must also fit in a 64-bit float: at most 15
+significant digits, and no larger than about `1.8E308` or smaller than `1E-307`, apart from zero.
 
 The pattern says where separators go; `data.locale` decides which characters they are. With no
 locale, `,` separates thousands and `.` starts the decimals, and a column that reads as other
 numbers the German way, such as `1,234` (1234 in English, 1.234 in German), stays text. With
 `data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5, and they are written back the same way.
+So a locale also changes how numbers written with `.` decimals are read: with `de_DE`, `1.5`
+stays text and `12.345` is read as 12345. If your file writes numbers the English way, such as
+a pandas or database export, leave `data.locale` unset or pick a locale that uses `.` for decimals.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
 only its text columns are read with the rules above. Its date columns are written as
