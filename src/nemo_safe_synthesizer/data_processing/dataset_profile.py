@@ -628,7 +628,8 @@ def _restore_input_dtype(
 ) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
     if column.from_text and column.dtype in (Dtype.INTEGER, Dtype.DECIMAL):
-        series = _write_numbers(series, column, locale)
+        # Dates and Decimals were read from Python's own text, with no locale, so they are written the same way.
+        series = _write_numbers(series, column, None if input_dtype in (_DATE_KIND, _DECIMAL_KIND) else locale)
     elif column.from_text and column.dtype == Dtype.DATETIME:
         series = column.format_datetimes(series)
     if input_dtype == "category":
@@ -726,8 +727,9 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
     elif (kind := _object_kind(series)) is not None:
         # Parquet date and decimal columns read as Python dates and Decimals. Their text, such as
         # "2024-01-15" and "12.50", is read with the text rules; output turns it back into the same kind.
+        # Python writes that text the same way in every locale, so it is read with no locale.
         text = series.map(str, na_action="ignore")
-        values, column = _read_text_column(text, name=name, missing=frozenset(), locale=locale)
+        values, column = _read_text_column(text, name=name, missing=frozenset(), locale=None)
         return values, column.model_copy(update={"input_dtype": kind})
     else:
         # Mixed values, such as numbers next to strings, are kept as text so every column has one type.

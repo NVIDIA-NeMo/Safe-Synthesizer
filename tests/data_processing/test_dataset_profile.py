@@ -649,6 +649,15 @@ class TestParquetObjectColumns:
         assert restored["d"].tolist()[::2] == [datetime.date(2024, 1, 15), datetime.date(2024, 2, 1)]
         assert restored["amt"].tolist()[:2] == [decimal.Decimal("12.50"), decimal.Decimal("3.10")]
 
+    def test_decimals_ignore_the_data_locale(self) -> None:
+        # Python writes Decimals with a "." in every locale, so de_DE mustn't read 1.234 as 1234.
+        df = pd.DataFrame({"amt": [decimal.Decimal("1.234"), decimal.Decimal("5.678"), None]})
+        converted, profile = read_columns(df, from_text=False, locale="de_DE")
+        assert (profile["amt"].dtype, profile["amt"].pattern) == (Dtype.DECIMAL, "0.000")
+        assert converted["amt"].tolist()[:2] == [1.234, 5.678]
+        restored = restore_input_dtypes(apply_dtypes(converted, profile), profile, locale="de_DE")
+        assert restored["amt"].tolist()[:2] == [decimal.Decimal("1.234"), decimal.Decimal("5.678")]
+
     def test_duplicate_column_names_raise_a_data_error(self) -> None:
         with pytest.raises(DataError, match="appear more than once: a"):
             read_columns(pd.DataFrame([[1, 2]], columns=["a", "a"]), from_text=False)
