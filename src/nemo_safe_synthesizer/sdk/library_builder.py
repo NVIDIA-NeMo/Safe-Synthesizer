@@ -725,8 +725,8 @@ class SafeSynthesizer(ConfigBuilder):
             if self._dataset_profile[column.name].value_type != column.value_type:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
                 # input did, so evaluation compares text with text.
-                self._original_training_df = _with_column_as_text(self._original_training_df, column)
-                self._test_df = _with_column_as_text(self._test_df, column)
+                self._original_training_df = _with_column_as_text(self._original_training_df, column, self._data_locale())
+                self._test_df = _with_column_as_text(self._test_df, column, self._data_locale())
         return df
 
     def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -1303,14 +1303,14 @@ def _plan_date_patterns(result: TransformResult) -> dict[str, str]:
 
 
 @overload
-def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
+def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile, locale: str | None) -> pd.DataFrame: ...
 @overload
-def _with_column_as_text(df: None, column: ColumnProfile) -> None: ...
-def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
+def _with_column_as_text(df: None, column: ColumnProfile, locale: str | None) -> None: ...
+def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile, locale: str | None) -> pd.DataFrame | None:
     """Return ``df`` with one column written as text the way the input wrote it."""
     if df is None or column.name not in df.columns:
         return df
-    return df.assign(**{column.name: column_as_text(df[column.name], column)})
+    return df.assign(**{column.name: column_as_text(df[column.name], column, locale)})
 
 
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:

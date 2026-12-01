@@ -20,9 +20,10 @@ With no locale, the English characters (``,`` between thousands, ``.`` before de
 and a column whose values read as other numbers the German way, such as ``1,234`` (1.234 in
 German), stays TEXT.
 
-Numbers are written with Python's decimal formatting, which rounds as Babel does (half to even)
-and is about 20 times faster than Babel's formatter; a pattern this module didn't build, such as
-``#,##,##0``, is written by Babel.
+Numbers are written with Python's decimal formatting, which gives exactly what Babel's formatter
+gives, rounding half to even, and is about 20 times faster; a pattern this module didn't build,
+such as ``#,##,##0``, is written by Babel. The one difference: infinity and NaN, which no column
+read here holds, are written ``inf`` and ``nan`` rather than Babel's ``∞`` and ``NaN``.
 
 Example:
     found = detect_number_pattern(["$1,234.50", "$5"], locale=None)
@@ -205,16 +206,15 @@ def format_numbers(values: Iterable[object], pattern: str, locale: Locale | None
 def _detect_with(values: list[str], locale: Locale) -> DetectedNumbers | None:
     """Return the pattern that writes every value back with this locale's separators, or None."""
     symbols = _symbols(locale)
-    if _split(values[:_PROBE_SIZE], symbols) is None:
-        return None  # the first values already include one that isn't a number
+    # The first values already reject most columns that aren't numbers, such as names or text with
+    # one number in it, before the whole column is split.
+    probe = _split(values[:_PROBE_SIZE], symbols)
+    if probe is None or _shared_affixes(probe) is None:
+        return None
     parts = _split(values, symbols)
-    if parts is None:
+    if parts is None or (affixes := _shared_affixes(parts)) is None:
         return None
     prefix, suffix = parts["prefix"].fillna(""), parts["suffix"].fillna("")
-    if prefix.nunique() != 1 or suffix.nunique() != 1:
-        return None  # mixed formats, such as $5 next to USD 5
-    if not (_is_number_affix(prefix.iloc[0]) and _is_number_affix(suffix.iloc[0])):
-        return None  # a code such as Q1 or Room 5 is text, not a number
     letters = parts["e"].dropna().unique()
     if len(letters) > 1 or (len(letters) == 1 and parts["e"].isna().any()):
         return None  # an exponent on only some values, or E next to e
@@ -222,17 +222,19 @@ def _detect_with(values: list[str], locale: Locale) -> DetectedNumbers | None:
     exponent = None
     if len(letters) == 1:
         written = parts["exponent"].str.lstrip("+-")
+        # Exponents are padded only if a value shows it, as E05 does; E10 alone pads nothing.
+        padded = bool((written.str.startswith("0") & (written.str.len() > 1)).any())
         exponent = _Exponent(
             plus=bool(parts["exponent"].str.startswith("+").any()),
-            digits=int(written.str.len().min()),
+            digits=int(written.str.len().min()) if padded else 1,
             lowercase=letters[0] == "e",
         )
     shape = _Shape(
-        prefix=prefix.iloc[0],
-        suffix=suffix.iloc[0],
+        prefix=affixes[0],
+        suffix=affixes[1],
         grouped=bool(parts["integer"].str.contains(symbols.group, regex=False).any()),
         places=int(fraction.str.len().max()),
-        percent="%" in prefix.iloc[0] + suffix.iloc[0],
+        percent="%" in affixes[0] + affixes[1],
         accounting=bool(parts["open"].notna().any()),
         exponent=exponent,
     )
@@ -246,6 +248,16 @@ def _detect_with(values: list[str], locale: Locale) -> DetectedNumbers | None:
         return None  # written another way than the pattern writes it, as 1234 next to 1,234
     is_integer = shape.places == 0 and exponent is None and not shape.percent
     return DetectedNumbers(pattern=pattern, is_integer=is_integer, numbers=pd.Series(numbers, index=values))
+
+
+def _shared_affixes(parts: pd.DataFrame) -> tuple[str, str] | None:
+    """Return the prefix and suffix every value has, or None if they differ or aren't a currency or percent."""
+    prefix, suffix = parts["prefix"].fillna(""), parts["suffix"].fillna("")
+    if prefix.nunique() != 1 or suffix.nunique() != 1:
+        return None  # mixed formats, such as $5 next to USD 5
+    if not (_is_number_affix(prefix.iloc[0]) and _is_number_affix(suffix.iloc[0])):
+        return None  # a code such as Q1 or Room 5 is text, not a number
+    return prefix.iloc[0], suffix.iloc[0]
 
 
 def _split(values: list[str], symbols: _Symbols) -> pd.DataFrame | None:
@@ -276,16 +288,22 @@ def _value_regex(decimal_symbol: str, group_symbol: str) -> re.Pattern[str]:
 
 
 def _numbers(parts: pd.DataFrame, fraction: pd.Series, shape: _Shape, symbols: _Symbols) -> np.ndarray | None:
-    """Return the number each value stands for, or None if one doesn't fit in ``Float64``."""
+    """Return the number each value stands for, or None if one doesn't fit in ``Float64`` or is negative zero.
+
+    Negative zero, such as ``-$0``, is rejected as the plain INTEGER and DECIMAL rules reject ``-0``:
+    a stored ``-0.0`` is written back ``$0`` by an INTEGER pattern.
+    """
     digits = parts["integer"].str.replace(symbols.group, "", regex=False) + fraction
     if (digits.str.lstrip("0").str.len().clip(lower=1) > MAX_SIGNIFICANT_DIGITS).any():
         return None
     power = parts["exponent"].fillna("0").astype(int) - fraction.str.len() - (2 if shape.percent else 0)
-    # A number too big or too small for a float, such as 1.5E400, comes back blank here.
-    numbers = pd.to_numeric(digits + "e" + power.astype(str), errors="coerce").to_numpy(dtype=float)
+    # NumPy reads text with Python's float(), which rounds correctly; pd.to_numeric can be one step off.
+    numbers = np.array(digits + "e" + power.astype(str), dtype=object).astype(np.float64)
     negative = (parts["open"].notna() | parts["minus"].notna()).to_numpy()
     numbers = np.where(negative, -numbers, numbers)
     is_zero = (digits.str.strip("0") == "").to_numpy()
+    if (negative & is_zero).any():
+        return None
     with np.errstate(invalid="ignore"):
         # Neither 1.5E400 nor 1E-400 could be written back.
         too_big_or_small = ~np.isfinite(numbers) | (~is_zero & (np.abs(numbers) < _SMALLEST_NUMBER))

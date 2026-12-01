@@ -36,6 +36,8 @@ class TestDetectNumberPattern:
             (["1.5e3", "2.25e-1"], "0.00e0", False),
             (["1E3", "2E5"], "0E0", False),
             (["1.5E300", "2E1"], "0.0E0", False),
+            (["1.5E10", "2.0E12"], "0.0E0", False),  # two-digit exponents aren't padding
+            (["1E-307", "2E1"], "0E0", False),  # the smallest size allowed
             (["€5", "€10.25"], "€0.00", False),
         ],
     )
@@ -69,6 +71,9 @@ class TestDetectNumberPattern:
             ["1.5E400", "2E1"],  # too big for a float
             ["1E-400", "2E1"],  # too small for a float
             ["1E-310", "2E1"],  # a float would drop digits
+            ["-$0", "$5"],  # negative zero, as the plain rules reject -0
+            ["(0)", "1,000,000"],
+            ["lorem 5 end", "ipsum 6 end"],  # text with one number in it
             ["$1,234.50", "$5", "Alice"],  # one value isn't a number
             ["5", "12"],  # plain numbers are the INTEGER rule's
             [],
@@ -76,6 +81,12 @@ class TestDetectNumberPattern:
     )
     def test_rejected(self, values: list[str]) -> None:
         assert detect_number_pattern(values, locale=None) is None
+
+    def test_numbers_are_read_exactly(self) -> None:
+        # pd.to_numeric would read 465623e-23 one float step off, as 4.656230000000001e-18.
+        found = detect_number_pattern(["4.65623E-18", "1.035333E152", "1.0E0"], locale=None)
+        assert found is not None
+        assert found.numbers.tolist() == [4.65623e-18, 1.035333e152, 1.0]
 
     def test_german_locale(self) -> None:
         found = detect_number_pattern(["1.234,50 €", "5,00 €"], locale=babel_locale("de_DE"))

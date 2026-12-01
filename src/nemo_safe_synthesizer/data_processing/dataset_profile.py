@@ -529,30 +529,20 @@ def retype_replaced_columns(
     return result, profile.model_copy(update={"columns": columns})
 
 
-def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
-    """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
-    if column.value_type in (ValueType.EMPTY, ValueType.TEXT):
-        return {}
-    if column.value_type == ValueType.DATETIME:
-        distinct = pd.Series(text.dropna().unique(), dtype=object)
-        for pattern in (column.pattern, plan_pattern):
-            if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
-                return {"pattern": pattern}
-    return {"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None}
-
-
-def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
+def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None = None) -> pd.Series:
     """Return one column's values as text written the way the input wrote them; missing values stay missing.
 
-    Dates and decimals use the column's pattern, such as ``"01/15/2024"`` and ``"12.50"``.
+    Dates and numbers use the column's pattern, such as ``"01/15/2024"``, ``"12.50"`` and
+    ``"$1,234.50"``. ``locale`` is the dataset's locale, as for ``format_for_output``.
     """
     match column.value_type:
         case ValueType.DATETIME:
             values = column.format_datetimes(values)
-        case ValueType.INTEGER | ValueType.DECIMAL:
-            values = _numbers_to_text(values, column)
+        case Dtype.INTEGER | Dtype.DECIMAL:
+            values = _write_numbers(values, column, babel_locale(locale))
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
+
 
 
 def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
@@ -895,8 +885,8 @@ def _classify_text(present: pd.Series, *, locale: Locale | None) -> tuple[Dtype,
         return Dtype.DECIMAL, "0" if places == 0 else "0." + "0" * places, None
     if (date_format := _datetime_format(distinct, locale=locale)) is not None:
         return Dtype.DATETIME, date_format, None
-    # No probe here: it already stops at the first value that isn't a number, and a probe could look
-    # ambiguous (1,234 alone) where the whole column is not (a later 1,234,567).
+    # No probe here: detection checks its own first values only to reject non-numbers, since the
+    # English-or-German check needs every value (1,234 alone is ambiguous; a later 1,234,567 isn't).
     if (numbers := detect_number_pattern(distinct, locale)) is not None:
         return (Dtype.INTEGER if numbers.is_integer else Dtype.DECIMAL), numbers.pattern, numbers
     return Dtype.TEXT, None, None
@@ -1153,8 +1143,8 @@ def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | No
     """Write an INTEGER or DECIMAL column as text with its pattern, as it was written in a text input.
 
     A plain pattern such as ``0.00`` is written with an f-string when the locale uses ``.`` for
-    decimals; any other pattern, such as ``$#,##0.00``, is written by Babel with the locale's
-    separators. A column with no pattern is written with ``str``.
+    decimals; any other pattern, such as ``$#,##0.00``, is written by ``format_numbers`` with the
+    locale's separators. A column with no pattern is written with ``str``.
     """
     if column.decimal_places is not None and _uses_decimal_point(locale):
         return _format_decimals(values, column.decimal_places)

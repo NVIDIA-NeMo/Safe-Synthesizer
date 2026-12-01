@@ -541,6 +541,21 @@ class TestReplacedColumns:
         assert new_profile["patient_id"].value_type == ValueType.TEXT
         assert df["patient_id"].tolist() == fakes
 
+    def test_replaced_numbers_keep_an_ambiguous_pattern(self) -> None:
+        # $4,321 alone reads as 4.321 in German, so reading it again would make the column TEXT.
+        df, profile = read_columns(pd.DataFrame({"price": ["$1,234,567", "$5", ""]}), from_text=True)
+        replaced = df.assign(price=pd.Series([4321, pd.NA, 7], dtype="Int64"))
+        df, new_profile = retype_replaced_columns(replaced, profile, {"price"})
+        assert (new_profile["price"].dtype, new_profile["price"].pattern) == (Dtype.INTEGER, "$#,##0")
+        assert format_for_output(df, new_profile)["price"].tolist() == ["$4,321", np.nan, "$7"]
+
+    def test_numbers_in_a_date_column_are_read_as_numbers(self) -> None:
+        df, profile = read_columns(pd.DataFrame({"day": ["2024-01-05", "2024-02-06"]}), from_text=True)
+        replaced = df.assign(day=[20240105, 20240206])
+        df, new_profile = retype_replaced_columns(replaced, profile, {"day"})
+        assert new_profile["day"].dtype == Dtype.INTEGER
+        assert df["day"].tolist() == [20240105, 20240206]
+
 
 @pytest.mark.unit
 class TestGeneratedEdgeCases:
