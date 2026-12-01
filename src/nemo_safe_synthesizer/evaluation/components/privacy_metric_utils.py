@@ -30,7 +30,10 @@ def find_text_fields(df: pd.DataFrame, dataset_profile: DatasetProfile | None = 
         Column names of free-form text, in ``df``'s column order.
     """
     profile = build_profile(df, dataset_profile)
-    return [column.name for column in profile.columns if field_type(column) == FieldType.TEXT]
+    # The profile has one entry per column of df, in order; return df's own labels, which need not be text.
+    return [
+        name for name, column in zip(df.columns, profile.columns, strict=True) if field_type(column) == FieldType.TEXT
+    ]
 
 
 def divide_tabular_text(df: pd.DataFrame, text_fields: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:

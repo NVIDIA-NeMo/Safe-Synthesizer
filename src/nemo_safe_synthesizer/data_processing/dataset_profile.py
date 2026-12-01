@@ -562,17 +562,14 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> Da
         A profile with one entry per column of ``df``, in ``df``'s column order.
     """
     missing = [name for name in df.columns if profile is None or str(name) not in profile]
-    built: DatasetProfile | None = None
+    built = DatasetProfile(columns=[])
     if missing:
         _, layer1 = read_columns(_nested_values_as_text(df[missing]), from_text=False)
         built = finalize_profile(layer1)
     columns = []
     for name in df.columns:
         column = profile.get(str(name)) if profile is not None else None
-        if column is None:
-            assert built is not None
-            column = built[str(name)]
-        columns.append(column)
+        columns.append(column if column is not None else built[str(name)])
     return DatasetProfile(columns=columns)
 
 

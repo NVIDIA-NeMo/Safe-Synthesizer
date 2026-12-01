@@ -43,13 +43,13 @@ def field_type(column: ColumnProfile) -> FieldType:
     return FieldType.OTHER
 
 
-def describe_values(field_name: str, data: Series, type: FieldType) -> FieldFeatures:
-    """Count a column's values for the report; ``type`` comes from ``field_type``.
+def describe_values(field_name: str, data: Series, evaluation_type: FieldType) -> FieldFeatures:
+    """Count a column's values for the report; ``evaluation_type`` comes from ``field_type``.
 
     Args:
         field_name: Column name used as the ``FieldFeatures.name``.
         data: The column data as a pandas Series.
-        type: The column's evaluation type.
+        evaluation_type: The column's evaluation type.
 
     Returns:
         A ``FieldFeatures`` with the column's counts and string lengths.
@@ -63,7 +63,7 @@ def describe_values(field_name: str, data: Series, type: FieldType) -> FieldFeat
     lengths = [len(str(entry)) for entry in non_na_data]
     return FieldFeatures(
         name=field_name,
-        type=type,
+        type=evaluation_type,
         count=non_na_count,
         unique_values_list=unique_values_list,
         unique_count=unique_count,
