@@ -11,6 +11,8 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.artifacts.base.fields import FieldType
+from nemo_safe_synthesizer.config.evaluate import EvaluationParameters
+from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
     EntityType,
@@ -25,11 +27,15 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     read_columns,
 )
 from nemo_safe_synthesizer.errors import ParameterError
+from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
+from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay
 from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import find_text_fields
 from nemo_safe_synthesizer.evaluation.components.sqs_score import SQSScore
 from nemo_safe_synthesizer.evaluation.components.text_structure_similarity import TextStructureSimilarity
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
+from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
+from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
 
 
 def _finalize(
@@ -269,3 +275,58 @@ class TestEvaluationReadsTheProfile:
         # The profile names columns as text; callers index df with its own labels.
         df = pd.DataFrame({0: NOTES, 1: ["red", "green"] * 50})
         assert find_text_fields(df) == [0]
+
+
+# 144 rows allow 12 distinct values, so the column is categorical.
+MONTHS = [f"2024-{i % 12 + 1:02d}-01" for i in range(144)]
+# Days after the 12th, so each value reads only month first.
+BIRTH_DATES = [f"{i % 12 + 1:02d}/{i % 15 + 13:02d}/19{i % 40 + 50}" for i in range(120)]
+
+
+def _typed(columns: Mapping[str, Sequence[str]]) -> tuple[pd.DataFrame, DatasetProfile]:
+    """Read a CSV-like input as a job does at load: DATETIME columns become datetimes."""
+    df, profile = read_columns(pd.DataFrame(columns), from_text=True)
+    return df, finalize_profile(profile)
+
+
+@pytest.mark.unit
+class TestEvaluationReadsDatetimes:
+    def test_report_fields_show_dates_as_the_input_wrote_them(self):
+        df, profile = _typed({"month": MONTHS})
+        assert pd.api.types.is_datetime64_any_dtype(df["month"])
+        field = EvaluationDatasets.from_dataframes(df, df.copy(), dataset_profile=profile).evaluation_fields[0]
+        assert field.training_field_features.type == FieldType.CATEGORICAL
+        assert sorted(field.training_field_features.unique_values_list) == sorted(set(MONTHS))
+        assert field.distribution_distance == 0
+
+    def test_attribute_inference_treats_datetime_columns_as_labels(self):
+        df, profile = _typed(
+            {"month": MONTHS, "color": ["red", "green", "blue"] * 48, "age": [str(i % 50 + 20) for i in range(144)]}
+        )
+        synthetic = df.sample(frac=1, random_state=0).reset_index(drop=True)
+        datasets = EvaluationDatasets.from_dataframes(df, synthetic, dataset_profile=profile, enable_sampling=False)
+        attribute_inference = AttributeInferenceProtection.from_evaluation_datasets(
+            datasets, SafeSynthesizerParameters()
+        )
+        assert attribute_inference.score.score is not None
+
+    def test_pii_replay_matches_dates_as_detection_found_them(self):
+        # Detection reads dates as text, so replay compares the synthetic datetimes written the same way.
+        training, profile = _typed({"birth_date": BIRTH_DATES})
+        synthetic, _ = _typed({"birth_date": BIRTH_DATES[:30] + [f"01/13/18{i % 90 + 10}" for i in range(90)]})
+        statistics = {
+            "birth_date": ColumnStatistics(
+                assigned_type="text",
+                assigned_entity="date_of_birth",
+                detected_entity_counts={"date_of_birth": len(BIRTH_DATES)},
+                detected_entity_values={"date_of_birth": set(BIRTH_DATES)},
+            )
+        }
+        config = SafeSynthesizerParameters(evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False))
+        report = MultimodalReport.from_dataframes(
+            training, synthetic, column_statistics=statistics, config=config, dataset_profile=profile
+        )
+        replay = next(component for component in report.components if isinstance(component, PIIReplay))
+        [datum] = replay.pii_replay_data
+        assert datum.total_synthetic_data == 30
+        assert datum.unique_synthetic_data == 30

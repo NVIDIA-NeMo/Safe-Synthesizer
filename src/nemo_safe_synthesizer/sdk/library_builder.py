@@ -693,8 +693,9 @@ class SafeSynthesizer(ConfigBuilder):
     def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
         """Return ``df`` with its DATETIME columns written as text in the input's format.
 
-        DATETIME columns are stored as datetimes. PII replacement, preflight, autoconfig,
-        training and evaluation read dates as text, so each gets this view.
+        DATETIME columns are stored as datetimes. PII replacement and PII detection, preflight,
+        autoconfig and training read dates as text, so each gets this view. Evaluation reads the
+        datetimes.
         """
         if df is None or self._dataset_profile is None:
             return df
@@ -1147,15 +1148,16 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._column_statistics is None
                 and self._pii_replay_skipped_reason is None
             ):
+                # Detection reads dates as text, as PII replacement does, so PII replay matches the same values.
                 self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
-            # Evaluation reads dates as text, as it did before dates were stored as datetimes.
+            # Evaluation reads each column in its profile's dtype, so DATETIME columns are datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
-                generate_results=self._with_text_dates(self.generator.gen_results.df),
+                generate_results=self.generator.gen_results.df,
                 pii_replacer_time=self._pii_replacer_time,
                 column_statistics=self._column_statistics,
-                training_df=self._with_text_dates(self._original_training_df),
-                test_df=self._with_text_dates(self._test_df),
+                training_df=self._original_training_df,
+                test_df=self._test_df,
                 workdir=self._workdir,
                 pii_replay_skipped_reason=self._pii_replay_skipped_reason,
                 dataset_profile=self._dataset_profile,

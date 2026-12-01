@@ -107,11 +107,13 @@ class EvaluationDatasets(BaseModel):
         column_statistics: dict[str, ColumnStatistics] = self.column_statistics if self.column_statistics else dict()
         evaluation_fields: list[EvaluationField] = []
         for col in self.training.columns:
+            # Datetimes are written with the column's pattern, so the report shows values as the input wrote them.
+            profile = self.dataset_profile[str(col)]
             evaluation_fields.append(
                 EvaluationField.from_series(
                     name=col,
-                    training=self.training[col],
-                    synthetic=self.synthetic[col],
+                    training=profile.format_datetimes(self.training[col]),
+                    synthetic=profile.format_datetimes(self.synthetic[col]),
                     field_type=field_types[str(col)],
                     column_statistics=column_statistics.get(col),
                 )

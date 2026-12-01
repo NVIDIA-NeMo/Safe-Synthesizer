@@ -13,7 +13,7 @@ from ....config.evaluate import (
     DEFAULT_SQS_REPORT_COLUMNS,
 )
 from ....config.parameters import SafeSynthesizerParameters
-from ....data_processing.dataset_profile import DatasetProfile, build_profile
+from ....data_processing.dataset_profile import DatasetProfile, build_profile, datetimes_to_text
 from ....evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from ....evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from ....evaluation.components.column_distribution import (
@@ -149,11 +149,12 @@ class MultimodalReport(EvaluationReport):
             and config.get("pii_replay_enabled")
             and (column_statistics or config.get("pii_replay_columns"))
         ):
-            # PII Replay requires full df's. Make a one-off dataset for that call.
+            # PII Replay requires full df's. Make a one-off dataset for that call. Detection found PII in the
+            # text of the training data, dates included, so dates are compared as text written with their pattern.
             pii_replay = PIIReplay.from_evaluation_datasets(
                 EvaluationDatasets.from_dataframes(
-                    training=training,
-                    synthetic=synthetic,
+                    training=datetimes_to_text(training, dataset_profile),
+                    synthetic=datetimes_to_text(synthetic, dataset_profile),
                     test=test,
                     column_statistics=column_statistics,
                     dataset_profile=dataset_profile,
