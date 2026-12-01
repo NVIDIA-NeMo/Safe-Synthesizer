@@ -123,7 +123,7 @@ _DECIMAL_KIND = "object[decimal]"
 class Dtype(StrEnum):
     """How a column's values are stored, set by dtype detection.
 
-    Only a column PII replacement rewrites is read again, by ``retype_replaced_columns``.
+    Only a column PII replacement rewrites can change dtype, by the rules in ``retype_replaced_columns``.
     """
 
     TEXT = "text"
@@ -165,8 +165,8 @@ class ColumnProfile(BaseModel):
     name: str = Field(description="Column name.")
     dtype: Dtype = Field(
         description=(
-            "How the column's values are stored. Set by dtype detection at load; read again only when PII "
-            "replacement rewrites the column."
+            "How the column's values are stored. Set by dtype detection at load; changed only when PII "
+            "replacement rewrites the column, by fixed rules."
         )
     )
     entity_type: EntityType = Field(
@@ -322,8 +322,8 @@ def missing_text_values(
 ) -> MissingText:
     """Return the cell texts that count as missing, as ``pd.read_csv`` would treat them.
 
-    The empty string always counts. Strings such as ``N/A``, ``None`` and ``nan`` count too
-    unless ``keep_default_na`` is false, as in pandas. A list or set of ``na_values`` adds to
+    The empty string and strings such as ``N/A``, ``None`` and ``nan`` count unless
+    ``keep_default_na`` is false, as in pandas, which then keeps ``""`` as a value. A list or set of ``na_values`` adds to
     them in every column, and a mapping such as ``{"age": ["-999"]}`` adds to them in the
     columns it names.
 
@@ -331,8 +331,7 @@ def missing_text_values(
         na_values: The ``na_values`` option a user passed to ``pd.read_csv``.
         keep_default_na: The ``keep_default_na`` option a user passed to ``pd.read_csv``.
     """
-    missing = set(DEFAULT_MISSING_TEXT) if keep_default_na else set()
-    missing.add("")
+    missing = set(DEFAULT_MISSING_TEXT) | {""} if keep_default_na else set()
     by_column: dict[str, list[str]] = {}
     match na_values:
         case Mapping():
@@ -372,6 +371,7 @@ def read_columns(
     from_text: bool,
     locale: str | None = None,
     missing_values: MissingText | None = None,
+    consume: bool = False,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
     """Give every column of ``df`` a dtype and convert it, one column at a time.
 
@@ -385,10 +385,13 @@ def read_columns(
             day first or month first; with no locale, such a column stays TEXT.
         missing_values: Cell texts that count as missing in a text input, saved in the profile.
             Defaults to ``missing_text_values()``.
+        consume: Remove each column from ``df`` as soon as it is converted, so its text is freed
+            and memory peaks at about one column more than the text table. ``df`` ends up with
+            no columns. Pass it only for a table nothing else uses, such as a CSV's text read.
 
     Returns:
         The converted DataFrame, with the same columns and index as ``df``, and the dataset profile.
-        ``df`` itself is not changed.
+        ``df`` itself is not changed unless ``consume`` is true.
 
     Raises:
         DataError: If two columns have the same name.
@@ -398,8 +401,16 @@ def read_columns(
     missing = missing_values if missing_values is not None else missing_text_values()
     converted: dict[str, pd.Series] = {}
     types: list[ColumnProfile] = []
-    for name in df.columns:
-        series = df[name]
+    index = df.index
+    if consume:
+        # pandas keeps a frame's text columns in one shared array, so dropping one column frees nothing.
+        # Each column gets its own copy, which points at the same strings, and ``df`` drops the shared one.
+        pending = {name: df[name].copy() for name in df.columns}
+        df.drop(columns=list(df.columns), inplace=True)
+    else:
+        pending = {name: df[name] for name in df.columns}
+    for name in list(pending):
+        series = pending.pop(name)
         if from_text:
             values, column = _read_text_column(
                 series, name=str(name), missing=missing.for_column(str(name)), locale=locale
@@ -408,7 +419,8 @@ def read_columns(
             values, column = _read_typed_column(series, name=str(name), locale=locale)
         converted[name] = values
         types.append(column)
-    result = pd.DataFrame(converted, index=df.index)
+        del series
+    result = pd.DataFrame(converted, index=index)
     return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
 
 
@@ -441,23 +453,27 @@ def retype_replaced_columns(
     profile: DatasetProfile,
     replaced: Collection[str],
     *,
-    locale: str | None = None,
+    date_patterns: Mapping[str, str] | None = None,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
-    """Convert PII-replaced records to their profile's dtypes, re-reading the columns replacement rewrote.
+    """Convert PII-replaced records to their profile's dtypes, deciding the replaced columns' dtypes by rule.
 
     Replacement can write a column's values another way than the input did, such as ``PT-456503``
-    in an INTEGER column or dates in another format. Each column in ``replaced`` is read again
-    with the text rules. A column keeps its dtype when its new values fit it, taking their pattern,
-    such as a new date format; otherwise it becomes TEXT, never another number or date dtype, so
-    the outcome doesn't hang on which fake values were drawn. Its counts still describe the input.
-    Every other column is converted as ``apply_dtypes`` does. When a column becomes TEXT, write
-    the input's values of it with ``column_as_text`` so both sides of evaluation hold text.
+    in an INTEGER column or dates in another format. The replaced columns' dtypes follow fixed
+    rules, so they never depend on which fake values were drawn:
+
+    - A DATETIME column stays DATETIME when every new value reads and prints back with its saved
+      pattern, or else with its ``date_patterns`` entry, the replacement plan's date format.
+    - Every other replaced column becomes TEXT, as does a DATETIME column neither pattern fits.
+
+    A replaced column's counts still describe the input. Every other column is converted as
+    ``apply_dtypes`` does. When a column becomes TEXT, write the input's values of it with
+    ``column_as_text`` so both sides of evaluation hold text.
 
     Args:
         df: The records PII replacement returned, with dates as text.
         profile: The dataset profile ``read_columns`` made from the input.
         replaced: Names of the columns replacement changed.
-        locale: The dataset's locale, as for ``read_columns``.
+        date_patterns: The replacement plan's strftime pattern for each column it writes dates in.
 
     Returns:
         The converted records and the profile with the replaced columns' new dtypes and patterns.
@@ -468,17 +484,11 @@ def retype_replaced_columns(
         if column.name in replaced and column.name in df.columns:
             values = df[column.name]
             text = values.where(values.isna(), values.astype(str))
-            converted, reread = _read_text_column(text, name=column.name, missing=frozenset(), locale=locale)
-            if reread.dtype == column.dtype:
-                update = {"pattern": reread.pattern, "utc_offset": reread.utc_offset}
-            elif reread.dtype == Dtype.EMPTY or (column.dtype, reread.dtype) == (Dtype.DECIMAL, Dtype.INTEGER):
-                # The new values fit the column as it is, such as whole numbers in a DECIMAL column.
-                converted, update = _convert(text, column), {}
-            else:
-                # Values the dtype can't hold, such as PT-456503 in an INTEGER column.
-                update = {"dtype": Dtype.TEXT, "pattern": None, "utc_offset": None}
-                converted = _convert(text, column.model_copy(update=update))
-            new_column = column.model_copy(update=update)
+            plan_pattern = (date_patterns or {}).get(column.name)
+            new_column = column.model_copy(update=_replaced_column_update(text, column, plan_pattern))
+            converted = _convert(text, new_column)
+            if isinstance(getattr(converted.dtype, "tz", None), datetime.tzinfo) and converted.notna().any():
+                new_column.utc_offset = _offset_text(converted.dropna().iloc[0].utcoffset())
             if (new_column.dtype, new_column.pattern) != (column.dtype, column.pattern):
                 logger.user.info(
                     f"PII replacement changed how column {column.name!r} is written; reading it as "
@@ -489,6 +499,18 @@ def retype_replaced_columns(
             column = new_column
         columns.append(column)
     return result[list(df.columns)], profile.model_copy(update={"columns": columns})
+
+
+def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
+    """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
+    if column.dtype in (Dtype.EMPTY, Dtype.TEXT):
+        return {}
+    if column.dtype == Dtype.DATETIME:
+        distinct = pd.Series(text.dropna().unique(), dtype=object)
+        for pattern in (column.pattern, plan_pattern):
+            if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
+                return {"pattern": pattern}
+    return {"dtype": Dtype.TEXT, "pattern": None, "utc_offset": None}
 
 
 def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
@@ -585,14 +607,18 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: 
         return _to_object_kind(series, input_dtype)
     if str(series.dtype) == input_dtype or (input_dtype in _TEXT_DTYPES and column.from_text):
         return series.astype("string") if input_dtype == "string" else series
-    if series.isna().any() and not pd.api.types.is_float_dtype(input_dtype):
+    try:
+        target = pd.api.types.pandas_dtype(input_dtype)
+    except (TypeError, ValueError):
+        return series
+    if isinstance(target, pd.DatetimeTZDtype) and isinstance(series.dtype, pd.DatetimeTZDtype):
+        # astype can't move between time zones; the same moments are written in the input's zone.
+        # Blanks are fine here: they stay NaT.
+        return series.dt.tz_convert(target.tz)
+    if series.isna().any() and not pd.api.types.is_float_dtype(target):
         # Casting would turn blanks into False or fail, as for bool and int64 inputs.
         return series
     try:
-        target = pd.api.types.pandas_dtype(input_dtype)
-        if isinstance(target, pd.DatetimeTZDtype) and isinstance(series.dtype, pd.DatetimeTZDtype):
-            # astype can't move between time zones; the same moments are written in the input's zone.
-            return series.dt.tz_convert(target.tz)
         return series.astype(target)
     except (TypeError, ValueError):
         return series
@@ -701,17 +727,24 @@ def _typed_datetime_format(series: pd.Series) -> tuple[str, str | None]:
 
 
 def _typed_objects(series: pd.Series) -> pd.Series:
-    """Return an object column of only Python ints as ``Int64``, or of only datetimes as ``datetime64``.
+    """Return an object column of Python numbers or datetimes in the matching pandas dtype.
 
-    Other object columns, and ones these types can't hold, such as ints beyond 64 bits or
-    datetimes with different offsets, are returned as they are.
+    Only ints become ``Int64``; floats, alone or with ints, become ``Float64``; only datetimes
+    become ``datetime64``. Other object columns, and ones these types can't hold, such as ints
+    beyond 64 bits, ints beyond 2**53 next to floats, or datetimes with different offsets, are
+    returned as they are.
     """
     present = series.dropna()
     if present.empty:
         return series
     try:
-        if all(isinstance(value, int) and not isinstance(value, bool) for value in present):
-            return series.astype("Int64")
+        numbers = [value for value in present if isinstance(value, int | float) and not isinstance(value, bool)]
+        if len(numbers) == len(present):
+            if all(isinstance(value, int) for value in numbers):
+                return series.astype("Int64")
+            if all(isinstance(value, float) or abs(value) <= 2**53 for value in numbers):
+                return series.astype("Float64")
+            return series
         if all(isinstance(value, datetime.datetime) for value in present):
             converted = pd.to_datetime(series)
             return converted if pd.api.types.is_datetime64_any_dtype(converted) else series

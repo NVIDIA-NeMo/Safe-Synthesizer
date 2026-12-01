@@ -709,14 +709,15 @@ def dataset_to_pandas(dataset: Dataset) -> pd.DataFrame:
     """Return a Hugging Face dataset as a DataFrame, keeping integer columns with blanks as integers.
 
     ``Dataset.to_pandas`` reads an integer column with missing values back as floats, so
-    ``12345`` would be written to the model as ``12345.0``. Such columns become pandas ``Int64``;
-    every other column is as ``Dataset.to_pandas`` returns it.
+    ``12345`` would be written to the model as ``12345.0``. Such columns become the matching
+    nullable pandas type, such as ``Int64`` or ``UInt64``; every other column is as
+    ``Dataset.to_pandas`` returns it.
     """
     table = dataset.with_format("arrow")[:]
     df = table.to_pandas()
     for name, column in zip(table.column_names, table.columns):
         if pa.types.is_integer(column.type) and column.null_count > 0:
-            df[name] = column.to_pandas(types_mapper=lambda _: pd.Int64Dtype())
+            df[name] = column.to_pandas(types_mapper=_NULLABLE_INTEGERS.get)
     return df
 
 

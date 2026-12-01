@@ -525,9 +525,9 @@ the column is kept as text unless you set `data.locale`, such as `en_US` (month 
 column with one offset, a generated date with another offset is written with the column's, so
 `09:00Z` becomes `14:00+05:00`.
 
-A column that PII replacement rewrites keeps its type when the new values fit it, taking their
-format, such as dates replaced in another format. Otherwise it becomes text, such as
-`PT-456503` replacing integer IDs, and evaluation compares the original column as text too.
+A column that PII replacement rewrites becomes text, such as `PT-456503` replacing integer IDs,
+and evaluation compares the original column as text too. A date column stays a date column when
+its new dates are written in its own format or in the replacement plan's date format.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
 only its text columns are read with the rules above. Its date columns are written as

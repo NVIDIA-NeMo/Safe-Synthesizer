@@ -664,7 +664,13 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_replacer_time = result.replacement_time_seconds
         typed, profile = self._replaced_with_profile(result)
         # Columns replacement left alone come back in the input's own types, with dates as text.
-        in_input_types = typed if profile is None else datetimes_to_text(restore_input_dtypes(typed, profile), profile)
+        in_input_types = typed
+        if profile is not None:
+            # Only dates read from text go back to text; a DataFrame's datetime columns keep their type.
+            from_text = profile.model_copy(
+                update={"columns": [column for column in profile.columns if column.from_text]}
+            )
+            in_input_types = datetimes_to_text(restore_input_dtypes(typed, profile), from_text)
 
         self._stage = RunStageEnum.SAVING
         if output_path is not None and Path(output_path).suffix.lower() == ".parquet":
@@ -696,14 +702,17 @@ class SafeSynthesizer(ConfigBuilder):
     def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
         """Return standalone replacement's records in their profile's dtypes, and the profile that describes them.
 
-        Columns replacement rewrote are read again, as in ``process_data``; the saved profile is not
+        Columns replacement rewrote get dtypes as in ``process_data``; the saved profile is not
         changed, since a standalone run trains nothing.
         """
         if self._dataset_profile is None:
             return result.transformed_df, None
-        replaced = {name for name, stats in result.column_statistics.items() if stats.is_transformed}
-        locale = self._nss_config.data.locale if self._nss_config is not None else None
-        return retype_replaced_columns(result.transformed_df, self._dataset_profile, replaced, locale=locale)
+        return retype_replaced_columns(
+            result.transformed_df,
+            self._dataset_profile,
+            _replaced_columns(result),
+            date_patterns=_plan_date_patterns(result),
+        )
 
     @overload
     def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...
@@ -727,18 +736,21 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         return apply_dtypes(df, self._dataset_profile)
 
-    def _with_replaced_dtypes(self, df: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
-        """Return PII-replaced records in their profile's dtypes, re-reading the columns replacement rewrote.
+    def _with_replaced_dtypes(self, result: TransformResult) -> pd.DataFrame:
+        """Return PII-replaced records in their profile's dtypes, deciding the replaced columns' dtypes by rule.
 
         Replacement writes dates as text, and can write a column another way than the input, such
         as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new dtypes and
-        patterns, so generation checks and writes them as the model learned them.
+        patterns (see ``retype_replaced_columns``), so generation checks and writes them as the model
+        learned them.
         """
+        df = result.transformed_df
         if self._dataset_profile is None:
             return df
-        locale = self._nss_config.data.locale if self._nss_config is not None else None
         before = self._dataset_profile
-        df, self._dataset_profile = retype_replaced_columns(df, before, replaced, locale=locale)
+        df, self._dataset_profile = retype_replaced_columns(
+            df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
+        )
         for column in before.columns:
             if self._dataset_profile[column.name].dtype != column.dtype:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
@@ -911,10 +923,7 @@ class SafeSynthesizer(ConfigBuilder):
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
             ).replace(self._with_text_dates(original_training_df), check_pattern_coverage=False)
-            self._training_df = self._with_replaced_dtypes(
-                replacement_result.transformed_df,
-                {name for name, stats in replacement_result.column_statistics.items() if stats.is_transformed},
-            )
+            self._training_df = self._with_replaced_dtypes(replacement_result)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -1298,6 +1307,23 @@ class SafeSynthesizer(ConfigBuilder):
             except Exception:
                 logger.exception(f"Failed to save evaluation report data to {data_path}; continuing without it.")
         data_path.unlink(missing_ok=True)
+
+
+def _replaced_columns(result: TransformResult) -> set[str]:
+    """Return the names of the columns PII replacement changed."""
+    return {name for name, stats in result.column_statistics.items() if stats.is_transformed}
+
+
+def _plan_date_patterns(result: TransformResult) -> dict[str, str]:
+    """Return the replacement plan's strftime pattern for each column it writes dates in."""
+    plan = result.resolved_config.inline_plan
+    if plan is None:
+        return {}
+    return {
+        column.column_name: column.pattern
+        for column in plan.columns_to_replace
+        if column.pattern is not None and "%" in column.pattern
+    }
 
 
 @overload

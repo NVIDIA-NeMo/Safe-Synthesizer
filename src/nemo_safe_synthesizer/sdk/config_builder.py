@@ -343,6 +343,9 @@ class ConfigBuilder:
             from_text=missing_values is not None,
             locale=data_config.locale,
             missing_values=missing_values,
+            # A table read here has no other user, so each column's text is freed once it is converted;
+            # a DataFrame the user passed in is left as it is.
+            consume=not isinstance(self._data_source, pd.DataFrame),
         )
 
 

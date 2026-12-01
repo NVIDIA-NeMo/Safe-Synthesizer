@@ -88,6 +88,7 @@ engine = [
     "dateparser",
     "faker>=20.0",
     "datasets>=5.0.1",
+    "pyarrow>=21.0.0",
     "json-repair>=0.60.1",
     "nameparser[ja]>=2.8.0,<3",
     "outlines-core==0.2.14",

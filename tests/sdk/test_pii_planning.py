@@ -332,6 +332,7 @@ def test_replace_pii_returns_untouched_dataframe_columns_as_given(tmp_path: Path
             "email": ["ada@example.com", "grace@example.com"],
             "code": ["0", "1"],
             "price": ["12.50", "3.10"],
+            "seen": pd.to_datetime(["2024-01-01 09:00", "2024-01-02 10:00"]).tz_localize("America/New_York"),
         }
     )
     resolved = ReplacePiiConfig(
@@ -351,6 +352,7 @@ def test_replace_pii_returns_untouched_dataframe_columns_as_given(tmp_path: Path
     for frame in (result.transformed_df, pd.read_parquet(output)):
         assert frame["code"].tolist() == ["0", "1"]
         assert frame["price"].tolist() == ["12.50", "3.10"]
+        assert str(frame["seen"].dtype) == "datetime64[ns, America/New_York]"
 
 
 def test_inference_passed_to_the_sdk_reaches_planning_and_stays_out_of_saved_config(tmp_path: Path) -> None:

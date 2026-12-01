@@ -134,11 +134,12 @@ class TestMissingValues:
         assert dtype == Dtype.INTEGER
         assert values.isna().sum() == 4
 
-    def test_keep_default_na_false_counts_only_empty_cells(self) -> None:
+    def test_keep_default_na_false_counts_nothing_as_missing(self) -> None:
+        # As in pandas, an empty cell is then the value "".
         missing = missing_text_values(keep_default_na=False)
         df, types = read_columns(pd.DataFrame({"c": ["1", "N/A", ""]}), from_text=True, missing_values=missing)
         assert types["c"].dtype == Dtype.TEXT
-        assert df["c"].tolist()[:2] == ["1", "N/A"]
+        assert df["c"].tolist() == ["1", "N/A", ""]
 
     def test_user_na_values_add_to_defaults(self) -> None:
         missing = missing_text_values(["-"]).for_column("c")
@@ -419,19 +420,41 @@ class TestReplacedColumns:
         generated = pd.DataFrame({"a": ["N/A"], "name": ["s"]}, dtype=object)
         assert apply_dtypes(generated, new_profile)["a"].isna().all()
 
-    def test_dates_in_another_format_take_that_format(self) -> None:
+    def _with_dob(self, dob: list[str]) -> pd.DataFrame:
+        return pd.DataFrame({"patient_id": ["10001", "10002", "10003"], "dob": dob, "visits": ["1", "2", "3"]})
+
+    def test_dates_in_the_plans_format_take_that_format(self) -> None:
         _, profile = self._profile()
-        replaced = pd.DataFrame(
-            {
-                "patient_id": ["10001", "10002", "10003"],
-                "dob": ["1982-11-18", "1990-01-30", "1975-12-25"],
-                "visits": ["1", "2", "3"],
-            }
-        )
-        df, new_profile = retype_replaced_columns(replaced, profile, {"dob"})
+        replaced = self._with_dob(["1982-11-18", "1990-01-30", "1975-12-25"])
+        df, new_profile = retype_replaced_columns(replaced, profile, {"dob"}, date_patterns={"dob": "%Y-%m-%d"})
         assert new_profile["dob"].pattern == "%Y-%m-%d"
         assert df["dob"].notna().all()
         assert format_for_output(df, new_profile)["dob"].tolist()[0] == "1982-11-18"
+
+    def test_dates_in_the_saved_format_keep_it_even_when_ambiguous(self) -> None:
+        # Days of 12 or less would leave day and month order open if the values were read afresh.
+        _, profile = self._profile()
+        df, new_profile = retype_replaced_columns(
+            self._with_dob(["01/02/1975", "03/04/1990", "05/06/1964"]), profile, {"dob"}
+        )
+        assert (new_profile["dob"].dtype, new_profile["dob"].pattern) == (Dtype.DATETIME, "%m/%d/%Y")
+        assert df["dob"].notna().all()
+
+    def test_dates_neither_format_fits_become_text(self) -> None:
+        _, profile = self._profile()
+        _, new_profile = retype_replaced_columns(
+            self._with_dob(["1982-11-18", "1990-01-30", "1975-12-25"]), profile, {"dob"}
+        )
+        assert new_profile["dob"].dtype == Dtype.TEXT
+
+    @pytest.mark.parametrize("fakes", [["94333", "99685", "12345"], ["04333", "99685", "12345"]])
+    def test_replaced_integer_column_is_always_text(self, fakes: list[str]) -> None:
+        # Whether a fake ID has a leading zero doesn't change the outcome.
+        _, profile = self._profile()
+        replaced = pd.DataFrame({"patient_id": fakes, "dob": ["11/18/1982"] * 3, "visits": ["1", "2", "3"]})
+        df, new_profile = retype_replaced_columns(replaced, profile, {"patient_id"})
+        assert new_profile["patient_id"].dtype == Dtype.TEXT
+        assert df["patient_id"].tolist() == fakes
 
 
 @pytest.mark.unit
@@ -580,8 +603,9 @@ class TestThirdReviewCases:
                 ),
             }
         )
+        df["f"] = pd.Series([1.5, None, 2], dtype=object)
         _, profile = read_columns(df, from_text=False)
-        assert (profile["i"].dtype, profile["d"].dtype) == (Dtype.INTEGER, Dtype.DATETIME)
+        assert [profile[name].dtype for name in ("i", "d", "f")] == [Dtype.INTEGER, Dtype.DATETIME, Dtype.DECIMAL]
 
     def test_numeric_na_values_match_their_float_spelling(self) -> None:
         missing = missing_text_values([-999])
@@ -593,3 +617,26 @@ class TestThirdReviewCases:
         replaced = pd.DataFrame({"phone": ["5550142", "5550177"]})
         _, new_profile = retype_replaced_columns(replaced, profile, {"phone"})
         assert new_profile["phone"].dtype == Dtype.TEXT
+
+
+@pytest.mark.unit
+class TestFourthReviewCases:
+    def test_time_zone_survives_a_blank_in_generated_values(self) -> None:
+        df = pd.DataFrame(
+            {"t": pd.to_datetime(["2024-03-09 10:00", "2024-03-11 10:00"]).tz_localize("America/New_York")}
+        )
+        _, profile = read_columns(df, from_text=False)
+        generated = pd.DataFrame({"t": ["2024-03-09 10:00:00-05:00", None, "2024-03-11 10:00:00-04:00"]}, dtype=object)
+        restored = restore_input_dtypes(apply_dtypes(generated, profile), profile)
+        assert str(restored["t"].dtype) == "datetime64[ns, America/New_York]"
+        assert restored["t"].iloc[2].hour == 10
+
+    def test_unsigned_integers_with_blanks_reach_training_exactly(self) -> None:
+        df = pd.DataFrame({"h": pd.array([2**63 + 5, None], dtype="UInt64")})
+        assert dataset_to_pandas(Dataset.from_pandas(df))["h"].tolist()[0] == 2**63 + 5
+
+    def test_consume_empties_the_text_table(self) -> None:
+        text = pd.DataFrame({"n": ["1", "2"], "s": ["a", "b"]})
+        df, _ = read_columns(text, from_text=True, consume=True)
+        assert list(text.columns) == []
+        assert df["n"].tolist() == [1, 2]
