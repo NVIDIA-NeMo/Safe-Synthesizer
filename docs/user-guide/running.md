@@ -524,7 +524,7 @@ the column is kept as text unless you set `data.locale`, such as `en_US` (month 
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
 only its text columns are read with the rules above. To have every column typed by these rules,
-load it with `pd.read_csv(path, dtype=str, keep_default_na=False)`. A pandas `category` column
+load it with `pd.read_csv(path, dtype=str)`. A pandas `category` column
 is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
 it as `category` again.
 
