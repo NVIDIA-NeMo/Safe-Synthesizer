@@ -110,7 +110,7 @@ def test_batch_to_dataframe(fixture_mock_processor):
 
 # Purpose: Ensures Batch.to_dataframe keeps every digit of large integer IDs in a column with blanks.
 # Data: One record with a 19-digit ID and one with no ID.
-# Asserts: The ID column is Int64 and holds the exact ID, where float64 would change its last digits.
+# Asserts: The ID column holds the exact Python int, where float64 would change its last digits.
 def test_batch_to_dataframe_keeps_large_integers_exact():
     records = [{"id": 4111111111111111111}, {"id": None}]
     processor = MagicMock()
@@ -122,8 +122,9 @@ def test_batch_to_dataframe_keeps_large_integers_exact():
     batch.process(prompt_number=1, text="stub text")
     df = batch.to_dataframe()
     assert df is not None
-    assert str(df["id"].dtype) == "Int64"
+    # The exact Python int, not a float64 that changes the last digits.
     assert df["id"].iloc[0] == 4111111111111111111
+    assert type(df["id"].iloc[0]) is int
     assert pd.isna(df["id"].iloc[1])
 
 

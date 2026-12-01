@@ -568,13 +568,12 @@ def extract_and_validate_timeseries_records(
 
 
 def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a DataFrame of generated records via a Parquet round trip.
+    """Return generated records as object columns, with ``NaN`` for every missing value.
 
-    Standardizes missing-value representations (NaN/None/NA) across columns. Parquet keeps each
-    value's type, so a text value such as ``"02054"`` stays text, where a CSV round trip would
-    read it back as the number ``2054``. If a column can't be written as it is, such as one that
-    mixes numbers and text or holds characters that are not valid UTF-8, its values are written
-    as text with the invalid characters dropped, and the round trip is retried.
+    Each value keeps the type it was parsed with, so an ID beyond 2**53 keeps every digit and
+    ``"02054"`` stays text. ``apply_dtypes`` then gives each column its dtype from the dataset
+    profile. Characters that aren't valid UTF-8, such as the lone surrogates a model sometimes
+    writes, are dropped from text, so the records can be written to a file.
 
     Args:
         dataframe: DataFrame to normalize.
@@ -582,41 +581,19 @@ def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
     Returns:
         DataFrame with missing values normalized.
     """
-    # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
-    from .parquet_io import _PARQUET_ERRORS, _parquet_round_trip, _with_text_object_columns
-
-    dataframe = _whole_floats_as_integers(dataframe)
-    try:
-        return _parquet_round_trip(dataframe)
-    except _PARQUET_ERRORS as exc_info:
-        logger.warning(
-            "Some generated values could not be stored with their types; storing those columns as text",
-            extra={"error": str(exc_info)},
-        )
-        return _parquet_round_trip(_with_text_object_columns(dataframe))
-
-
-def _whole_floats_as_integers(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Return ``dataframe`` with whole floats as ints in object columns that also hold ints.
-
-    Parquet can't store an integer beyond 2**53 next to a float such as ``12.0`` in one column,
-    which would turn the column into text and ``12.0`` into the text "12.0".
-    """
-    result = dataframe
-    for name in dataframe.columns:
-        column = dataframe[name]
-        if column.dtype != object:
-            continue
-        present = column.dropna()
-        numbers = [value for value in present if not isinstance(value, bool)]
-        if len(numbers) != len(present) or not any(isinstance(value, int) for value in numbers):
-            continue
-        if all(isinstance(value, int) or (isinstance(value, float) and value.is_integer()) for value in numbers):
-            if result is dataframe:
-                result = dataframe.copy(deep=False)
-            whole = [int(value) if isinstance(value, float) and not math.isnan(value) else value for value in column]
-            result[name] = pd.Series(whole, index=column.index, dtype=object)
+    result = dataframe.astype(object)
+    result = result.where(result.notna(), np.nan)
+    for name in result.columns:
+        column = result[name]
+        if any(isinstance(value, str) for value in column):
+            # Built as object directly: map() would re-infer the dtype and turn an int next to a blank into a float.
+            result[name] = pd.Series([_valid_utf8(value) for value in column], index=column.index, dtype=object)
     return result
+
+
+def _valid_utf8(value: object) -> object:
+    """Return text without characters that aren't valid UTF-8; other values as they are."""
+    return value.encode("utf-8", errors="ignore").decode("utf-8") if isinstance(value, str) else value
 
 
 def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping) -> str:

@@ -10,14 +10,12 @@ these helpers inside the functions that use them.
 
 from __future__ import annotations
 
-from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from ..observability import get_logger
 
@@ -35,7 +33,7 @@ def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
     """Write ``dataframe`` to a Parquet file, keeping each column's type.
 
     A column Parquet can't hold as it is, such as one that mixes numbers and text, is written
-    as text instead, as ``normalize_dataframe`` does.
+    as text instead.
     """
     try:
         dataframe.to_parquet(path, index=False)
@@ -43,29 +41,13 @@ def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
         _with_text_object_columns(dataframe, path).to_parquet(path, index=False)
 
 
-def _parquet_round_trip(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Write ``dataframe`` to Parquet in memory and read it back, with integer columns as ``Int64``.
-
-    ``Int64`` holds an integer column with blanks exactly; a plain read gives ``float64``, which
-    changes the last digits of IDs beyond 2**53.
-    """
-    buffer = BytesIO()
-    dataframe.to_parquet(buffer, index=False)
-    buffer.seek(0)
-    return _missing_text_as_nan(pq.read_table(buffer).to_pandas(types_mapper=_NULLABLE_INTEGERS.get))
-
-
-def read_parquet(source: Path | BytesIO) -> pd.DataFrame:
+def read_parquet(source: Path) -> pd.DataFrame:
     """Read a Parquet file written by ``write_parquet``, with ``NaN`` for missing text as a CSV read gives.
 
     Parquet reads missing values in text columns back as ``None``; they become ``NaN``, so every
     missing value looks the same whether a DataFrame came from a CSV or from Parquet.
     """
-    return _missing_text_as_nan(pd.read_parquet(source))
-
-
-def _missing_text_as_nan(result: pd.DataFrame) -> pd.DataFrame:
-    """Return ``result`` with ``NaN`` for the ``None`` values Parquet gives missing text."""
+    result = pd.read_parquet(source)
     for name in result.select_dtypes(include="object").columns:
         result[name] = result[name].where(result[name].notna(), np.nan)
     return result
