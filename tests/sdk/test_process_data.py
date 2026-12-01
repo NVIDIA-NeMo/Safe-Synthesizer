@@ -1127,21 +1127,13 @@ class TestLoadFromSavePathHoldoutZero:
         self,
         tmp_path: Path,
         fixture_sample_patient_dataframe: pd.DataFrame,
-        *,
-        legacy: bool = False,
     ) -> tuple[Workdir, pd.DataFrame]:
-        """Create a workdir with only a training split (no test split), simulating holdout=0.
-
-        ``legacy`` writes the training split as ``training.csv``, as runs did before Parquet.
-        """
+        """Create a workdir with only a training split (no test split), simulating holdout=0."""
         workdir = Workdir(base_path=tmp_path, config_name="test", dataset_name="data")
         workdir.ensure_directories()
 
         train_split = fixture_sample_patient_dataframe.copy()
-        if legacy:
-            train_split.to_csv(workdir.dataset.legacy_training, index=False)
-        else:
-            train_split.to_parquet(workdir.dataset.training, index=False)
+        train_split.to_parquet(workdir.dataset.training, index=False)
 
         config = SafeSynthesizerParameters()
         config_path = workdir.config
@@ -1197,45 +1189,14 @@ class TestLoadFromSavePathHoldoutZero:
         tmp_path,
         fixture_sample_patient_dataframe,
     ):
-        """Resume succeeds when ``test.csv`` does not exist on disk.
+        """Resume succeeds when ``test.parquet`` does not exist on disk.
 
-        Prepares a workdir that only contains ``training.csv`` (no
-        ``test.csv``), simulating a new run with ``holdout=0``.  Verifies
+        Prepares a workdir that only contains ``training.parquet`` (no
+        ``test.parquet``), simulating a run with ``holdout=0``.  Verifies
         that ``load_from_save_path`` loads the training split, sets
         ``_test_df`` to ``None``, and marks the load as complete.
         """
         workdir, train_split = self._prepare_workdir_no_holdout(tmp_path, fixture_sample_patient_dataframe)
-        mock_metadata_cls.from_metadata_json.return_value = MagicMock()
-
-        builder = SafeSynthesizer(config=SafeSynthesizerParameters(), workdir=workdir)
-        builder.load_from_save_path()
-
-        assert builder._original_training_df is not None
-        pd.testing.assert_frame_equal(builder._original_training_df, train_split)
-        assert builder._test_df is None
-        assert builder._loaded_from_save_path is True
-
-    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
-    def test_load_handles_empty_test_csv_from_old_runs(
-        self,
-        mock_metadata_cls,
-        tmp_path,
-        fixture_sample_patient_dataframe,
-    ):
-        """Resume succeeds when ``test.csv`` is an empty 0-byte file.
-
-        Before the fix, ``process_data`` called ``touch()`` to create an
-        empty ``test.csv`` when there was no holdout.  Saved run directories
-        from those older runs still have the empty file on disk.  This test
-        ensures ``load_from_save_path`` treats it the same as a missing file
-        rather than crashing with ``EmptyDataError``.
-        """
-        workdir, train_split = self._prepare_workdir_no_holdout(tmp_path, fixture_sample_patient_dataframe, legacy=True)
-        # Simulate old behavior: CSV splits and an empty 0-byte test.csv
-        test_csv = workdir.dataset.legacy_test
-        assert isinstance(test_csv, Path)
-        test_csv.touch()
-
         mock_metadata_cls.from_metadata_json.return_value = MagicMock()
 
         builder = SafeSynthesizer(config=SafeSynthesizerParameters(), workdir=workdir)
