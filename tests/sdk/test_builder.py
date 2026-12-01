@@ -10,6 +10,7 @@ import pytest
 
 from nemo_safe_synthesizer.config import GenerateParameters, SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.evaluation_report_data import EvaluationReportData
+from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
     LLMConfig,
@@ -577,6 +578,18 @@ class TestTelemetryEmission:
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 
         assert (event.pii_planning_llm_mode, event.pii_planning_llm_model) == (expected_mode, expected_model)
+
+    def test_build_telemetry_event_reports_the_planning_route_passed_to_the_sdk(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("NSS_INFERENCE_ENDPOINT", raising=False)
+        builder = _builder_for_telemetry()
+        builder._inference = InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="acme/planner-7b")
+        builder._nss_config = SafeSynthesizerParameters(
+            emit_telemetry=True, replace_pii=ReplacePiiConfig(replacement_plan="auto_discovery")
+        )
+
+        event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
+
+        assert (event.pii_planning_llm_mode, event.pii_planning_llm_model) == ("endpoint", "acme/planner-7b")
 
     @pytest.mark.parametrize(
         ("model_id", "expected_model"),

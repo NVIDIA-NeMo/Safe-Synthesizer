@@ -96,11 +96,14 @@ def _pii_plan_source(config: ReplacePiiConfig) -> str:
     return "auto_discovery" if config.is_auto_discovery else "provided"
 
 
-def _pii_planning_llm_usage(config: ReplacePiiConfig, plan_source: str) -> tuple[str, str]:
+def _pii_planning_llm_usage(
+    config: ReplacePiiConfig, plan_source: str, inference: InferenceEnvironment | None
+) -> tuple[str, str]:
     """Return the telemetry ``(mode, model)`` labels for LLM-assisted PII planning.
 
-    Resolves where planning runs the same way plan discovery does, without
-    launching a server. The model goes through the same
+    Resolves where planning runs the same way plan discovery does, including
+    settings passed as ``SafeSynthesizer(inference=...)``, without launching a
+    server. The model goes through the same
     ``sanitize_model_for_telemetry`` check as ``training.pretrained_model``, so
     local model paths are reported as ``"local_path"``, and a repo ID the
     telemetry schema does not accept is reported as ``"other"``. A local server reports
@@ -112,13 +115,13 @@ def _pii_planning_llm_usage(config: ReplacePiiConfig, plan_source: str) -> tuple
     from ..pii_replacer.local_inference import LocalServerRequest, resolve_planning_inference
 
     try:
-        inference = resolve_planning_inference(config.llm)
+        resolved = resolve_planning_inference(config.llm, inference=inference)
     except ValueError:
         # ParameterError is a ValueError; a malformed endpoint URL raises a plain ValueError from urlparse.
         return "invalid", "undefined"
-    if isinstance(inference, LocalServerRequest):
-        return "local", sanitize_model_for_telemetry(inference.profile.model_id)
-    return "endpoint", sanitize_model_for_telemetry(inference.model_id)
+    if isinstance(resolved, LocalServerRequest):
+        return "local", sanitize_model_for_telemetry(resolved.profile.model_id)
+    return "endpoint", sanitize_model_for_telemetry(resolved.model_id)
 
 
 def _build_telemetry_event(
@@ -159,7 +162,9 @@ def _build_telemetry_event(
         # A config loaded from a save path was already resolved by an earlier run, so its source is unknown.
         if ss._pii_plan_source is not None or not ss._loaded_from_save_path:
             pii_plan_source = ss._pii_plan_source or _pii_plan_source(replace_pii_config)
-            pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(replace_pii_config, pii_plan_source)
+            pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(
+                replace_pii_config, pii_plan_source, ss._inference
+            )
     dp_enabled = cfg is not None and cfg.privacy is not None and cfg.privacy.dp_enabled
     ts_enabled = cfg is not None and cfg.time_series.is_timeseries
     group_by = cfg is not None and cfg.data.group_training_examples_by is not None
