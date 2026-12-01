@@ -408,6 +408,13 @@ class TestReplacedColumns:
         assert new_profile["visits"].dtype == Dtype.INTEGER
         assert str(df["visits"].dtype) == "Int64"
 
+    def test_missing_texts_are_kept(self) -> None:
+        df, profile = read_columns(pd.DataFrame({"a": ["1", "N/A", "3"], "name": ["x", "y", "z"]}), from_text=True)
+        _, new_profile = retype_replaced_columns(df.assign(name=["p", "q", "r"]), profile, {"name"})
+        assert new_profile.missing_text == profile.missing_text
+        generated = pd.DataFrame({"a": ["N/A"], "name": ["s"]}, dtype=object)
+        assert apply_dtypes(generated, new_profile)["a"].isna().all()
+
     def test_dates_in_another_format_take_that_format(self) -> None:
         _, profile = self._profile()
         replaced = pd.DataFrame(
