@@ -236,7 +236,7 @@ class ColumnProfile(BaseModel):
     @property
     def decimal_places(self) -> int | None:
         """Decimal places of a DECIMAL column's plain pattern such as ``0.00``, or None for any other pattern."""
-        if self.dtype != Dtype.DECIMAL or self.pattern is None or not is_plain_decimal_pattern(self.pattern):
+        if self.value_type != ValueType.DECIMAL or self.pattern is None or not is_plain_decimal_pattern(self.pattern):
             return None
         _, _, decimals = self.pattern.partition(".")
         return len(decimals)
@@ -531,14 +531,14 @@ def retype_replaced_columns(
 
 def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
     """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
-    if column.dtype in (Dtype.EMPTY, Dtype.TEXT):
+    if column.value_type in (ValueType.EMPTY, ValueType.TEXT):
         return {}
-    if column.dtype == Dtype.DATETIME:
+    if column.value_type == ValueType.DATETIME:
         distinct = pd.Series(text.dropna().unique(), dtype=object)
         for pattern in (column.pattern, plan_pattern):
             if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
                 return {"pattern": pattern}
-    return {"dtype": Dtype.TEXT, "pattern": None, "utc_offset": None}
+    return {"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None}
 
 
 def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None = None) -> pd.Series:
@@ -550,7 +550,7 @@ def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None 
     match column.value_type:
         case ValueType.DATETIME:
             values = column.format_datetimes(values)
-        case Dtype.INTEGER | Dtype.DECIMAL:
+        case ValueType.INTEGER | ValueType.DECIMAL:
             values = _write_numbers(values, column, _number_locale(column, babel_locale(locale)))
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
@@ -593,7 +593,11 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile, locale: str | N
     result = datetimes_to_text(df, profile)
     for name in df.columns:
         column = profile.get(str(name))
-        if column is not None and column.dtype in (Dtype.INTEGER, Dtype.DECIMAL) and column.pattern is not None:
+        if (
+            column is not None
+            and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
+            and column.pattern is not None
+        ):
             result[name] = _write_numbers(df[name], column, parsed_locale)
     return result
 
@@ -638,9 +642,9 @@ def _restore_input_dtype(
     series: pd.Series, column: ColumnProfile, input_dtype: str, locale: Locale | None
 ) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
-    if column.from_text and column.dtype in (Dtype.INTEGER, Dtype.DECIMAL):
+    if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         series = _write_numbers(series, column, _number_locale(column, locale))
-    elif column.from_text and column.dtype == Dtype.DATETIME:
+    elif column.from_text and column.value_type == ValueType.DATETIME:
         series = column.format_datetimes(series)
     if input_dtype == "category":
         return series.astype("category")
@@ -684,9 +688,10 @@ def _read_text_column(
     """Apply the text rules to one column whose cells are all strings."""
     is_missing = text.isin(list(missing)) | text.isna()
     present = text[~is_missing].astype(str)
-    dtype, pattern, numbers = _classify_text(present.str.strip(), locale=locale)
-    column = ColumnProfile(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats())
-    source = text if dtype == Dtype.TEXT else text.where(is_missing, text.astype(str).str.strip())
+    # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
+    value_type, pattern, numbers = _classify_text(present.str.strip(), locale=locale)
+    column = ColumnProfile(name=name, value_type=value_type, pattern=pattern, stats=_empty_stats())
+    source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
     kept = source.where(~is_missing)
     if numbers is not None:
         # Formatted numbers such as $1,234.50 are swapped for the numbers they stand for before converting.
@@ -877,31 +882,33 @@ def _holds_only_strings(series: pd.Series) -> bool:
     return all(isinstance(value, str) for value in series.dropna().unique())
 
 
-def _classify_text(present: pd.Series, *, locale: Locale | None) -> tuple[Dtype, str | None, DetectedNumbers | None]:
-    """Return the first dtype whose rule every non-missing value meets, and the column's pattern.
+def _classify_text(
+    present: pd.Series, *, locale: Locale | None
+) -> tuple[ValueType, str | None, DetectedNumbers | None]:
+    """Return the first value type whose rule every non-missing value meets, and the column's pattern.
 
     For a column of formatted numbers, also return the number each distinct value stands for.
     """
     if present.empty:
-        return Dtype.EMPTY, None, None
+        return ValueType.EMPTY, None, None
     distinct = pd.Series(present.unique(), dtype=object)
     # A probe of the first distinct values rejects most non-number columns, such as names, without a full scan.
     probe = distinct.iloc[:RULE_PROBE_SIZE]
     if _is_integer_text(probe) and _is_integer_text(distinct):
-        return Dtype.INTEGER, None, None
+        return ValueType.INTEGER, None, None
     if (
         _uses_decimal_point(locale)
         and _decimal_places(probe) is not None
         and (places := _decimal_places(distinct)) is not None
     ):
-        return Dtype.DECIMAL, "0" if places == 0 else "0." + "0" * places, None
+        return ValueType.DECIMAL, "0" if places == 0 else "0." + "0" * places, None
     if (date_format := _datetime_format(distinct, locale=locale)) is not None:
-        return Dtype.DATETIME, date_format, None
+        return ValueType.DATETIME, date_format, None
     # No probe here: detection checks its own first values only to reject non-numbers, since the
     # English-or-German check needs every value (1,234 alone is ambiguous; a later 1,234,567 isn't).
     if (numbers := detect_number_pattern(distinct, locale)) is not None:
-        return (Dtype.INTEGER if numbers.is_integer else Dtype.DECIMAL), numbers.pattern, numbers
-    return Dtype.TEXT, None, None
+        return (ValueType.INTEGER if numbers.is_integer else ValueType.DECIMAL), numbers.pattern, numbers
+    return ValueType.TEXT, None, None
 
 
 def _uses_decimal_point(locale: Locale | None) -> bool:

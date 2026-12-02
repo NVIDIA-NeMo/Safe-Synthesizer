@@ -3,7 +3,7 @@
 
 """Read formatted numbers such as ``$1,234.50``, ``12%`` and ``(5.00)``, and write them back.
 
-Dtype detection (``dataset_profile.read_columns``) tries this on a column of raw text before it
+Value type detection (``dataset_profile.read_columns``) tries this on a column of raw text before it
 falls back to TEXT. A column qualifies when every
 non-empty value is a number with the same prefix and suffix, which may be a currency sign or code
 (``$``, ``€``, ``USD``) or a percent sign, optionally with thousands separators, accounting
