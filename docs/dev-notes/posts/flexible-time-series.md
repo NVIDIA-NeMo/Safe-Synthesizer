@@ -17,7 +17,7 @@ That requirement is gone now. As of release `v0.1.15`, time series mode accepts 
 
 In this dev note, we cover why the old rules existed, what the workaround cost, how flexible processing works, and the experiments that decided how the model learns when a sequence ends.
 
-## How Time Series Mode Used to Work
+## Why We Built Flexible Time Series
 
 Time series mode was built for a simple setting. If every group shares the same start time, stop time, interval, and length, the generator can calculate exactly how many rows each synthetic group needs. It starts at the common start timestamp, steps forward by the interval, and stops at the common stop timestamp. The model never has to decide when a sequence is finished.
 
@@ -55,7 +55,7 @@ During training preprocessing, NeMo Safe Synthesizer checks the four conditions 
 - Do all groups stop at the same timestamp?
 - Is there one consistent interval within and across groups?
 
-If every answer is yes, the library keeps to the original code path for deterministic sequence timing. The endpoint can be calculated directly, so there is nothing for the model to learn about stopping. If any answer is no, the library takes the flexible path. We call this check routing.
+If every answer is yes, the library keeps to the original code path for deterministic sequence timing. Where each sequence ends can be calculated directly, so there is nothing for the model to learn about stopping. If any answer is no, the library takes the flexible path. We call this check routing.
 
 ### Teaching the model where each sequence ends
 
@@ -118,7 +118,7 @@ We tested both approaches on four datasets. Two come from earlier dev notes. The
 | Telecom KPI, variable length | 14,340 | 240 cells | 24 to 96, median 60 | Every 15 minutes |
 | [ABCD conversations](abcd-conversations-to-synthetic-training-data.md) | 176,434 | 8,034 conversations | 6 to 75, median 21 | Turn position |
 
-The two telecom datasets act as a controlled pair. The fixed-length version meets all four conditions, so in production it takes the deterministic path. We ran both approaches on it anyway to see whether learning the endpoint helps when the endpoint is already known. The variable-length version keeps one contiguous subwindow from each group, so groups start and stop at different times and have different lengths, while every interval stays exactly 15 minutes. That separates the effect of variable length from the effect of irregular timing.
+The two telecom datasets act as a controlled pair. The fixed-length version meets all four conditions, so in production it takes the deterministic path. We ran both approaches on it anyway to see whether learning where sequences end helps when the ending is already known. The variable-length version keeps one contiguous subwindow from each group, so groups start and stop at different times and have different lengths, while every interval stays exactly 15 minutes. That separates the effect of variable length from the effect of irregular timing.
 
 Both approaches ran under the same conditions.
 
@@ -139,7 +139,7 @@ Lower is better in both panels. Padding used 23% more generation tokens per acco
 
 ABCD has the widest spread of lengths, from 6 to 75 turns, and that is where padding cost the most.
 
-![On ABCD, padding grew the training data from 141,119 to 482,025 rows, and in the same time budget it generated 4,633 of 6,427 conversations while idx_last generated nearly all of them](assets/flexible-time-series/abcd-padding-cost.png){: style="max-width: 820px; width: 100%; display: block; margin: 1.25rem auto;"}
+![On ABCD, padding training took 47.6 minutes against 20.4 for idx_last, and within the same time limit padding generated 72% of the 6,427 requested conversations while idx_last generated nearly all of them](assets/flexible-time-series/abcd-padding-cost.png){: style="max-width: 820px; width: 100%; display: block; margin: 1.25rem auto;"}
 
 Padding extended all 6,427 training conversations to the 75-turn maximum, increasing the training data from 141,119 to 482,025 rows. Padding was also slower. Training took 47.6 minutes, compared with 20.4 minutes for `idx_last`. Both approaches ran with the same time budget. The final-row marker finished all three runs within it, completing generation in about 38 minutes at 2,094 generation tokens per conversation, with about one conversation per run failing to finish. The first padding run timed out after generating 4,633 of the 6,427 conversations, about 72%, so we did not run padding again.
 
@@ -162,12 +162,12 @@ The final-row marker also tracked training lengths more closely when lengths var
 
 The fixed-length telecom dataset is the control. Every group has exactly 96 records, so padding adds no rows at all. The two approaches came out nearly tied, with generation tokens within 2% of each other. Neither reproduced the length exactly. The final-row marker averaged 92.1 records per group, and padding averaged 90.5.
 
-The deterministic path does not have to guess. It calculates each group's endpoint from the shared start, stop, and interval. When all four checks pass, learning the endpoint adds work without a benefit, so NeMo Safe Synthesizer keeps the deterministic path for fixed-shape data and uses the final-row marker for everything else.
+The deterministic path does not have to guess. It calculates where each group ends from the shared start, stop, and interval. When all four checks pass, learning where sequences end adds work without a benefit, so NeMo Safe Synthesizer keeps the deterministic path for fixed-shape data and uses the final-row marker for everything else.
 
 ## Takeaways
 
 - Time series mode now accepts sequences as they are. Groups can differ in length, start time, stop time, and interval, with no new configuration.
-- Routing is automatic. Fixed-shape data keeps deterministic generation, and everything else learns its own endpoint through a final-row marker.
+- Routing is automatic. Fixed-shape data keeps deterministic generation, and everything else learns where each sequence ends through a final-row marker.
 - No padding is needed. In our experiments, the final-row marker used fewer generation tokens and failed less often than padding on every dataset where both completed. On ABCD, with the same time budget, the final-row marker finished while padding timed out after generating 72% of the conversations.
 
 ## Try It
