@@ -31,7 +31,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, Dtype
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, ValueType
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.results import GenerateJobResults
 from nemo_safe_synthesizer.generation.utils import GenerationStatus
@@ -446,17 +446,17 @@ class TestProcessDataPiiSeparation:
 
         assert builder._dataset_profile is not None
         assert builder._training_df is not None
-        assert builder._dataset_profile["patient_id"].dtype == Dtype.TEXT
+        assert builder._dataset_profile["patient_id"].value_type == ValueType.TEXT
         # The original split holds the input's IDs as text too, so evaluation compares text with text.
         assert builder._original_training_df is not None
         assert builder._original_training_df["patient_id"].tolist()[0] == "10000"
         assert builder._training_df["patient_id"].str.startswith("PT-").all()
         assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
         assert builder._training_df["dob"].notna().all()
-        # Counts still describe the input, and the saved profile has the new dtypes.
+        # Counts still describe the input, and the saved profile has the new value types.
         assert builder._dataset_profile["patient_id"].stats.unique_count == rows
         saved = DatasetProfile.load(fixture_workdir.dataset.dataset_profile)
-        assert saved["patient_id"].dtype == Dtype.TEXT
+        assert saved["patient_id"].value_type == ValueType.TEXT
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
