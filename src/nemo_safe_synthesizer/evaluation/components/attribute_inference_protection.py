@@ -23,6 +23,7 @@ from sklearn.preprocessing import QuantileTransformer
 
 from ...config.evaluate import QUASI_IDENTIFIER_COUNT
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import DatasetProfile
 from ...observability import get_logger
 from ..components.component import Component
 from ..data_model.evaluation_datasets import EvaluationDatasets
@@ -31,6 +32,14 @@ from ..nearest_neighbors import NearestNeighborSearch
 from .privacy_metric_utils import divide_tabular_text, embed_text, find_text_fields
 
 logger = get_logger(__name__)
+
+
+def _nominal_columns(df: pd.DataFrame) -> list[str]:
+    """Return the columns the attack treats as labels, compared by exact match.
+
+    Dates count as labels, as they did when evaluation read them as text.
+    """
+    return df.select_dtypes(include=["object", "category", "bool", "datetime", "datetimetz"]).columns.tolist()
 
 
 class AttributeInferenceProtection(Component):
@@ -63,6 +72,7 @@ class AttributeInferenceProtection(Component):
             training_df=evaluation_datasets.training,
             synthetic_df=evaluation_datasets.synthetic,
             quasi_identifier_count=quasi_identifier_count,
+            dataset_profile=evaluation_datasets.dataset_profile,
         )
         return AttributeInferenceProtection(score=score, col_accuracy_df=col_accuracy_df)
 
@@ -72,7 +82,7 @@ class AttributeInferenceProtection(Component):
         synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
 
-        nominal_columns = df.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
+        nominal_columns = _nominal_columns(df)
         numeric_columns = []
         for column in training_df.columns:
             if column not in nominal_columns:
@@ -100,7 +110,7 @@ class AttributeInferenceProtection(Component):
         synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
 
-        nominal_columns = df.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
+        nominal_columns = _nominal_columns(df)
         numeric_columns = []
         for column in training_df.columns:
             if column not in nominal_columns:
@@ -320,6 +330,7 @@ class AttributeInferenceProtection(Component):
         training_df: pd.DataFrame,
         synthetic_df: pd.DataFrame,
         quasi_identifier_count: int,
+        dataset_profile: DatasetProfile | None = None,
     ) -> tuple[EvaluationScore, pd.DataFrame | None]:
         """Core attribute inference attack implementation.
 
@@ -331,6 +342,7 @@ class AttributeInferenceProtection(Component):
             training_df: Training dataframe.
             synthetic_df: Synthetic dataframe.
             quasi_identifier_count: Number of columns to use as quasi-identifiers.
+            dataset_profile: The job's dataset profile, which says which columns are free text.
 
         Returns:
             Tuple of (overall protection score, per-column accuracy dataframe).
@@ -368,11 +380,11 @@ class AttributeInferenceProtection(Component):
             np.random.shuffle(qi_combos)
 
             # Calculate nominal and numeric columns
-            nominal_columns = list(training_df.select_dtypes(include=["object", "category", "bool"]).columns)
+            nominal_columns = _nominal_columns(training_df)
             numeric_columns = [column for column in training_df.columns if column not in nominal_columns]
 
             # Now separate out the text columns from the nominal
-            text_columns = find_text_fields(training_df[nominal_columns])
+            text_columns = find_text_fields(training_df[nominal_columns], dataset_profile)
             nominal_columns = [x for x in nominal_columns if x not in text_columns]
 
             # If there are text columns, create an embedder

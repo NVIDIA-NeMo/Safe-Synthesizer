@@ -13,6 +13,7 @@ from ....config.evaluate import (
     DEFAULT_SQS_REPORT_COLUMNS,
 )
 from ....config.parameters import SafeSynthesizerParameters
+from ....data_processing.dataset_profile import DatasetProfile, build_profile, datetimes_to_text
 from ....evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from ....evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from ....evaluation.components.column_distribution import (
@@ -82,6 +83,7 @@ class MultimodalReport(EvaluationReport):
         column_statistics: dict[str, ColumnStatistics] | None = None,
         config: SafeSynthesizerParameters | None = None,
         pii_replay_skipped_reason: str | None = None,
+        dataset_profile: DatasetProfile | None = None,
     ) -> MultimodalReport:
         """Build a complete multi-modal evaluation report from dataframes.
 
@@ -95,15 +97,20 @@ class MultimodalReport(EvaluationReport):
             column_statistics: Per-column PII entity metadata.
             config: Pipeline configuration controlling which metrics are enabled.
             pii_replay_skipped_reason: Why PII replay could not run, shown in the report, or ``None``.
+            dataset_profile: The job's dataset profile, which decides how each column is scored.
+                Columns it lacks, or every column when it is None, are profiled from ``training``.
 
         Returns:
             A fully populated ``MultimodalReport`` ready for rendering.
         """
+        # Profile once, on every training row, so subsampling can't change a column's type.
+        dataset_profile = build_profile(training, dataset_profile)
         evaluation_datasets = EvaluationDatasets.from_dataframes(
             training=training,
             synthetic=synthetic,
             test=test,
             column_statistics=column_statistics,
+            dataset_profile=dataset_profile,
             rows=MultimodalReport._get_config_value("sqs_report_rows", DEFAULT_RECORD_COUNT, config),
             cols=MultimodalReport._get_config_value("sqs_report_columns", DEFAULT_SQS_REPORT_COLUMNS, config),
             mandatory_columns=MultimodalReport._get_config_value("mandatory_columns", [], config),
@@ -142,13 +149,15 @@ class MultimodalReport(EvaluationReport):
             and config.get("pii_replay_enabled")
             and (column_statistics or config.get("pii_replay_columns"))
         ):
-            # PII Replay requires full df's. Make a one-off dataset for that call.
+            # PII Replay requires full df's. Make a one-off dataset for that call. Detection found PII in the
+            # text of the training data, dates included, so dates are compared as text written with their pattern.
             pii_replay = PIIReplay.from_evaluation_datasets(
                 EvaluationDatasets.from_dataframes(
-                    training=training,
-                    synthetic=synthetic,
+                    training=datetimes_to_text(training, dataset_profile),
+                    synthetic=datetimes_to_text(synthetic, dataset_profile),
                     test=test,
                     column_statistics=column_statistics,
+                    dataset_profile=dataset_profile,
                     rows=MultimodalReport._get_config_value("sqs_report_rows", DEFAULT_RECORD_COUNT, config),
                     cols=MultimodalReport._get_config_value("sqs_report_columns", DEFAULT_SQS_REPORT_COLUMNS, config),
                     mandatory_columns=MultimodalReport._get_config_value("mandatory_columns", [], config),
@@ -188,6 +197,7 @@ class MultimodalReport(EvaluationReport):
                 synthetic=synthetic,
                 test=test,
                 column_statistics=column_statistics,
+                dataset_profile=dataset_profile,
                 enable_sampling=False,
             )
             components.extend(

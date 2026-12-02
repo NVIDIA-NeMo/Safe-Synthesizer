@@ -5,8 +5,8 @@
 
 Classes:
 
-    FieldType: Enum of column types recognized by the field analyzer.
-    FieldFeatures: Statistical profile of a single DataFrame column.
+    FieldType: How the quality metrics treat a column, read from the dataset profile.
+    FieldFeatures: Summary statistics of a single DataFrame column.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 
 class FieldType(StrEnum):
-    """Column type classification assigned by the field analyzer.
+    """How the quality metrics treat a column, from its dataset profile; see ``field_type``.
 
     Used by ``evaluation`` to dispatch type-specific
     processing logic (e.g., numeric metrics vs. text similarity).
@@ -29,19 +29,18 @@ class FieldType(StrEnum):
     CATEGORICAL = "categorical"
     TEXT = "text"
     OTHER = "other"
-    BINARY = "binary"
 
 
 class FieldFeatures(BaseModel):
-    """Statistical profile of a single DataFrame column.
+    """Summary statistics of a single DataFrame column.
 
-    Captures type classification, value distribution, missing-data rates,
-    string-length statistics, and optional numeric precision. Produced by
-    ``describe_field`` in the ``analyzers.field_features`` module.
+    Captures the column's evaluation type, value counts, missing-data rates and
+    string-length statistics. Produced by ``describe_values`` in the
+    ``analyzers.field_features`` module.
     """
 
     name: str = Field(description="Column name in the source DataFrame.")
-    type: FieldType = Field(description="Inferred column type.")
+    type: FieldType = Field(description="How the quality metrics treat the column, from its dataset profile.")
 
     count: int = Field(description="Number of non-null values.")
 
@@ -58,33 +57,6 @@ class FieldFeatures(BaseModel):
 
     avg_str_length: float = Field(
         description="Mean string-representation length among non-null values.",
-    )
-
-    min_value: int | float | None = Field(
-        default=None,
-        description="Floor power-of-10 of the column minimum (numeric columns only).",
-    )
-    max_value: int | float | None = Field(
-        default=None,
-        description="Floor power-of-10 of the column maximum (numeric columns only).",
-    )
-    min_precision: int | None = Field(
-        default=None,
-        description="Minimum decimal digit count across float values.",
-    )
-    max_precision: int | None = Field(
-        default=None,
-        description="Maximum decimal digit count across float values.",
-    )
-
-    space_count: int | None = Field(
-        default=None,
-        description="Total number of space characters across all non-null values.",
-    )
-
-    classification: dict | None = Field(
-        default=None,
-        description="Optional PII metadata for the column, when available.",
     )
 
     def to_dict(self, **kwargs) -> dict:

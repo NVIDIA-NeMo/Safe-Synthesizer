@@ -14,6 +14,8 @@ from contextlib import suppress
 import numpy as np
 import pandas as pd
 
+from .dataset_profile import DatasetProfile, build_profile
+
 CONVERT_TO_STR_TYPES = [
     "mixed",
     "mixed-integer",
@@ -41,8 +43,6 @@ JSON_TYPE_MAP = {
 }
 
 # schema detection parameters
-SCHEMA_ENUM_MAX_DISTINCT_EXP = 1 / 2
-SCHEMA_ENUM_MAX_SINGLETONS_EXP = 1 / 3
 STRING_LENGTH_MULTIPLE = 1.5
 
 
@@ -80,43 +80,27 @@ def _handle_enum_value(v: object) -> None | int | float | bool | str:
         return str(v)
 
 
-def check_enum_type(
-    series: pd.Series,
-    max_distinct: int | float | None = None,
-    max_singletons: int | float | None = None,
-) -> dict | None:
-    """Return enum schema if the series is an enum, otherwise return None.
-
-    Args:
-        series: Data object to check for enum type.
-        max_distinct: Maximum number of distinct values to be considered an enum.
-        max_singletons: Maximum number of values with a single occurrence to be
-            considered an enum.
-
-    Returns:
-        The enum schema if the series is an enum, otherwise None.
-    """
-    if max_distinct is None:
-        max_distinct = len(series) ** SCHEMA_ENUM_MAX_DISTINCT_EXP
-    if max_singletons is None:
-        max_singletons = len(series) ** SCHEMA_ENUM_MAX_SINGLETONS_EXP
-
+def _enum_schema(series: pd.Series) -> dict:
+    """Return an enum schema listing every value of ``series``, with ``None`` for a blank, sorted."""
     value_counts = series.value_counts(dropna=False)
-
-    is_enum = value_counts.count() <= max_distinct and (value_counts == 1).sum() <= max_singletons
-
-    return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]} if is_enum else None
+    return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]}
 
 
-def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LENGTH_MULTIPLE) -> dict:
+def make_json_schema(
+    df: pd.DataFrame,
+    profile: DatasetProfile | None = None,
+    string_length_multiple: float = STRING_LENGTH_MULTIPLE,
+) -> dict:
     """Generate a JSON schema from the given DataFrame.
 
-    Inspects each column to determine its JSON type, numeric range, string
-    length bounds, or enum values. See https://json-schema.org for the
-    schema specification.
+    A column the dataset profile marks categorical gets an enum of the values in ``df``, so
+    generation accepts only values seen in training. Other columns get their JSON type, numeric
+    range or string length bounds. See https://json-schema.org for the schema specification.
 
     Args:
-        df: DataFrame to derive a JSON schema from.
+        df: DataFrame to derive a JSON schema from, such as the replaced training split.
+        profile: The job's dataset profile, which says which columns are categorical. Columns
+            it lacks, or every column when it is None, are profiled from ``df``.
         string_length_multiple: Multiplier applied to observed string lengths
             to set ``minLength`` (divided) and ``maxLength`` (multiplied)
             bounds in the schema.
@@ -126,10 +110,11 @@ def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LE
         and ``required`` keys.
     """
     schema = {"type": "object", "properties": {}, "required": []}
+    categorical = {column.name for column in build_profile(df, profile).columns if column.categorical}
 
     for col in df.columns:
         series = df[col]
-        col_schema = check_enum_type(series) or {}
+        col_schema = _enum_schema(series) if str(col) in categorical else {}
 
         if not col_schema:
             # Missing values are typed as "null" below; nullable columns would otherwise report pd.NA as a string.

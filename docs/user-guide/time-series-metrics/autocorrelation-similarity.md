@@ -192,8 +192,8 @@ evaluation:
 ```
 
 `value_columns: null` evaluates every column that both datasets share and that
-is inferred as numeric. Set an explicit list to evaluate only selected numeric
-columns. Values are ordered by `time_series.timestamp_column` and split into
+is inferred as numeric, including 0/1 flags and columns of a few whole-number
+codes. Set an explicit list to evaluate only selected numeric columns. Values are ordered by `time_series.timestamp_column` and split into
 sequences by `data.group_training_examples_by`.
 
 If more than `max_groups` groups are shared, the metric evaluates a reproducible
@@ -209,8 +209,9 @@ column and its own past values. Different sequences can have similar
 autocorrelation profiles, so a high score does not mean that individual events,
 amplitudes, or phases match. A single profile can also hide a change in
 behavior partway through a sequence, and irregular sampling intervals can make
-lag comparisons misleading. Binary and categorical columns need different
-measures and are not selected automatically. The metric does not establish
+lag comparisons misleading. For a 0/1 flag, autocorrelation measures how long
+the flag stays on or off. For codes such as 1 to 5, it treats the codes as
+numbers, which is meaningful only when their order is. The metric does not establish
 causality or show whether the synthetic data memorizes training sequences.
 The score summarizes all lags and groups in one number, so it can't tell you
 about a particular lag range or sequence length. To judge whether the

@@ -29,6 +29,7 @@ from ..data_processing.dataset_profile import (
     apply_value_types,
     column_as_text,
     datetimes_to_text,
+    finalize_profile,
     format_for_output,
     restore_input_dtypes,
     retype_replaced_columns,
@@ -692,8 +693,9 @@ class SafeSynthesizer(ConfigBuilder):
     def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
         """Return ``df`` with its DATETIME columns written as text in the input's format.
 
-        DATETIME columns are stored as datetimes. PII replacement, preflight, autoconfig,
-        training and evaluation read dates as text, so each gets this view.
+        DATETIME columns are stored as datetimes. PII replacement and PII detection, preflight,
+        autoconfig and training read dates as text, so each gets this view. Evaluation reads the
+        datetimes.
         """
         if df is None or self._dataset_profile is None:
             return df
@@ -721,6 +723,8 @@ class SafeSynthesizer(ConfigBuilder):
         df, self._dataset_profile = retype_replaced_columns(
             df, self._original_training_df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
         )
+        # evaluate_quality depends on the value type, so set the column flags again for the new value types.
+        self._finalize_profile()
         for column in before.columns:
             if self._dataset_profile[column.name].value_type != column.value_type:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
@@ -759,6 +763,24 @@ class SafeSynthesizer(ConfigBuilder):
         )
         # The time-series section too: ``resolve()``, as PII planning calls it, rebuilds the config from the sections.
         self._time_series_config = self._time_series_config.model_copy(update={"timestamp_format": timestamp_format})
+
+    def _finalize_profile(self) -> None:
+        """Decide each column's entity type and set its column flags, before holdout.
+
+        Reads the profile value type detection made of the full input and, when PII replacement is on, the
+        resolved plan, which names the columns replaced. Generation and evaluation read the result from the workdir.
+        """
+        from ..config.replace_pii import PiiReplacementPlan
+
+        if self._dataset_profile is None:
+            return
+        replace_pii = self._nss_config.replace_pii if self._nss_config is not None else None
+        plan = replace_pii.replacement_plan if replace_pii is not None else None
+        self._dataset_profile = finalize_profile(
+            self._dataset_profile,
+            # A --validate run doesn't resolve an automatic plan, so only a plan the user wrote is read.
+            plan=plan if isinstance(plan, PiiReplacementPlan) else None,
+        )
 
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
@@ -868,6 +890,7 @@ class SafeSynthesizer(ConfigBuilder):
         if not check_only and self._nss_config.replace_pii is not None:
             workdir.ensure_directories()
             self.plan_pii_replacement(output_path=workdir.run_dir / RESOLVED_CONFIG_FILENAME)
+        self._finalize_profile()
 
         self._stage = RunStageEnum.DATA_PROCESSING
         holdout = Holdout(self._nss_config)
@@ -1125,17 +1148,19 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._column_statistics is None
                 and self._pii_replay_skipped_reason is None
             ):
+                # Detection reads dates as text, as PII replacement does, so PII replay matches the same values.
                 self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
-            # Evaluation reads dates as text, as it did before dates were stored as datetimes.
+            # Evaluation reads each column in its profile's value type, so DATETIME columns are datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
-                generate_results=self._with_text_dates(self.generator.gen_results.df),
+                generate_results=self.generator.gen_results.df,
                 pii_replacer_time=self._pii_replacer_time,
                 column_statistics=self._column_statistics,
-                training_df=self._with_text_dates(self._original_training_df),
-                test_df=self._with_text_dates(self._test_df),
+                training_df=self._original_training_df,
+                test_df=self._test_df,
                 workdir=self._workdir,
                 pii_replay_skipped_reason=self._pii_replay_skipped_reason,
+                dataset_profile=self._dataset_profile,
             )
             self.evaluator.evaluate()
             evaluation_time = self.evaluator.evaluation_time
