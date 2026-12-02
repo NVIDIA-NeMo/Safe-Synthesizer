@@ -20,7 +20,9 @@ For paired and new pages, changing both paths must also leave both formats
 present or remove both; an edit on one side cannot mask deletion of the other.
 
 docs/fern/ is Fern infrastructure, not prose, and is not checked. An MDX file
-with a corresponding .ipynb file does not require an .md companion.
+with a corresponding .ipynb file does not require an .md companion. The Dev
+Notes index lists posts by hand in MDX, while the MkDocs blog plugin builds its
+list, so its .mdx may change alone.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from pathlib import Path
 
 DOCS = "docs/"
 EXCLUDED = "docs/fern/"
+MDX_ONLY_EDITS = {"docs/dev-notes/index"}
 
 
 def git(*args: str) -> str:
@@ -71,7 +74,7 @@ def find_violations(*, base_files: set[str], changed: set[str]) -> list[str]:
     violations = []
     for stem in sorted({stem for path in changed if (stem := page_stem(path))}):
         md, mdx = f"{stem}.md", f"{stem}.mdx"
-        if mdx in changed and md not in changed and Path(f"{stem}.ipynb").is_file():
+        if mdx in changed and md not in changed and (stem in MDX_ONLY_EDITS or Path(f"{stem}.ipynb").is_file()):
             continue
         single_format_at_base = (md in base_files) != (mdx in base_files)
         if not single_format_at_base and (md in changed) != (mdx in changed):

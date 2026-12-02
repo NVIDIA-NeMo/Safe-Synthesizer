@@ -51,6 +51,19 @@ def test_single_format_page_at_base_is_not_checked() -> None:
     assert pairs.find_violations(base_files=base, changed=base) == []
 
 
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        ({"docs/dev-notes/index.mdx"}, []),
+        ({"docs/dev-notes/index.md"}, ["docs/dev-notes/index.md changed but docs/dev-notes/index.mdx did not"]),
+    ],
+)
+def test_dev_notes_index_mdx_may_change_alone(changed: set[str], expected: list[str]) -> None:
+    base = {"docs/dev-notes/index.md", "docs/dev-notes/index.mdx"}
+
+    assert pairs.find_violations(base_files=base, changed=changed) == expected
+
+
 def test_fern_infrastructure_and_non_docs_files_are_ignored() -> None:
     changed = {"docs/fern/FERN_MIGRATION.md", "README.md", "docs/fern/docs.yml"}
 
@@ -114,6 +127,23 @@ def test_mixed_edit_delete_pair_fails(repo: Path, deleted_suffix: str, committed
 
     assert result.returncode == 1
     assert f"{remaining} exists but {deleted} is missing" in result.stderr
+
+
+def test_dev_notes_index_mdx_edit_cannot_mask_markdown_deletion(repo: Path) -> None:
+    index = repo / "docs/dev-notes"
+    index.mkdir(parents=True)
+    for suffix in (".md", ".mdx"):
+        (index / f"index{suffix}").write_text("original\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "docs: add dev notes index")
+    _git(repo, "branch", "--quiet", "-f", "main")
+    (index / "index.md").unlink()
+    (index / "index.mdx").write_text("edited\n", encoding="utf-8")
+
+    result = _run_check(repo)
+
+    assert result.returncode == 1
+    assert "docs/dev-notes/index.mdx exists but docs/dev-notes/index.md is missing" in result.stderr
 
 
 def test_deleting_both_formats_passes(repo: Path) -> None:
