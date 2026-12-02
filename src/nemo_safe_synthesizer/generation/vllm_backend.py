@@ -30,7 +30,7 @@ from ..config.generate import (
     structural_tag_backend_error_message,
 )
 from ..data_processing.dataset import relax_numeric_bounds
-from ..data_processing.dataset_profile import DatasetProfile, Dtype
+from ..data_processing.dataset_profile import DatasetProfile, ValueType
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
@@ -821,5 +821,5 @@ def _datetime_patterns(profile: DatasetProfile | None) -> dict[str, str]:
     return {
         column.name: column.pattern
         for column in profile.columns
-        if column.dtype == Dtype.DATETIME and column.pattern is not None
+        if column.value_type == ValueType.DATETIME and column.pattern is not None
     }

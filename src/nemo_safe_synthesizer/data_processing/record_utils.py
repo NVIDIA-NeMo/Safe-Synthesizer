@@ -578,7 +578,7 @@ def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
     """Return generated records as object columns, with ``NaN`` for every missing value.
 
     Each value keeps the type it was parsed with, so an ID beyond 2**53 keeps every digit and
-    ``"02054"`` stays text. ``apply_dtypes`` then gives each column its dtype from the dataset
+    ``"02054"`` stays text. ``apply_value_types`` then gives each column its value type from the dataset
     profile. Characters that aren't valid UTF-8, such as the lone surrogates a model sometimes
     writes, are dropped from text, so the records can be written to a file.
 

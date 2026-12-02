@@ -404,7 +404,7 @@ class Workdir:
         - dataset/
           - training.parquet
           - test.parquet
-          - dataset_profile.json            (each column's dtype and pattern, decided at load)
+          - dataset_profile.json            (each column's value type and pattern, decided at load)
           - validation.csv               (when training.validation_ratio > 0)
           - transformed_training.parquet (when PII replacement transforms the data)
         - logs/

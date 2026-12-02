@@ -504,10 +504,10 @@ Data source options:
 
 ### Column types
 
-Safe Synthesizer decides once, when it loads the data, how each column's values are stored:
+Safe Synthesizer decides once, when it loads the data, how each column's values are stored. This is the column's value type:
 
-| Type | Values |
-| ---- | ------ |
+| Value type | Values |
+| ---------- | ------ |
 | empty | Every value is missing. |
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
 | decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
@@ -1205,7 +1205,7 @@ safe-synthesizer run --config config.yaml --data-source data.csv --run-path ./my
 ├── dataset/
 │   ├── training.parquet
 │   ├── test.parquet
-│   ├── dataset_profile.json            # each column's dtype and format, decided at load
+│   ├── dataset_profile.json            # each column's value type and format, decided at load
 │   ├── validation.csv               # when training.validation_ratio > 0
 │   └── transformed_training.parquet # when PII replacement transforms the data
 └── logs/

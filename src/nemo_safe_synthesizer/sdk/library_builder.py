@@ -25,8 +25,8 @@ from ..configurator.parameters import Parameters
 from ..data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
-    Dtype,
-    apply_dtypes,
+    ValueType,
+    apply_value_types,
     column_as_text,
     datetimes_to_text,
     format_for_output,
@@ -667,9 +667,9 @@ class SafeSynthesizer(ConfigBuilder):
         return written
 
     def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
-        """Return standalone replacement's records in their profile's dtypes, and the profile that describes them.
+        """Return standalone replacement's records in their profile's value types, and the profile that describes them.
 
-        Columns replacement rewrote get dtypes as in ``process_data``; the saved profile is not
+        Columns replacement rewrote get value types as in ``process_data``; the saved profile is not
         changed, since a standalone run trains nothing.
         """
         if self._dataset_profile is None:
@@ -699,17 +699,17 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         return datetimes_to_text(df, self._dataset_profile)
 
-    def _with_profile_dtypes(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Return ``df``, such as replaced or generated records, with the dtype the profile gives each column."""
+    def _with_profile_value_types(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Return ``df``, such as replaced or generated records, with the value type the profile gives each column."""
         if self._dataset_profile is None:
             return df
-        return apply_dtypes(df, self._dataset_profile)
+        return apply_value_types(df, self._dataset_profile)
 
-    def _with_replaced_dtypes(self, result: TransformResult) -> pd.DataFrame:
-        """Return PII-replaced records in their profile's dtypes, deciding the replaced columns' dtypes by rule.
+    def _with_replaced_value_types(self, result: TransformResult) -> pd.DataFrame:
+        """Return PII-replaced records in their profile's value types, deciding the replaced columns' value types by rule.
 
         Replacement writes dates as text, and can write a column another way than the input, such
-        as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new dtypes and
+        as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new value types and
         patterns (see ``retype_replaced_columns``), so generation checks and writes them as the model
         learned them.
         """
@@ -722,7 +722,7 @@ class SafeSynthesizer(ConfigBuilder):
             df, self._original_training_df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
         )
         for column in before.columns:
-            if self._dataset_profile[column.name].dtype != column.dtype:
+            if self._dataset_profile[column.name].value_type != column.value_type:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
                 # input did, so evaluation compares text with text.
                 self._original_training_df = _with_column_as_text(self._original_training_df, column)
@@ -748,7 +748,7 @@ class SafeSynthesizer(ConfigBuilder):
         if not time_series.is_timeseries or time_series.timestamp_format is not None:
             return
         column = self._dataset_profile.get(time_series.timestamp_column or "")
-        if column is None or column.dtype != Dtype.DATETIME or column.pattern is None:
+        if column is None or column.value_type != ValueType.DATETIME or column.pattern is None:
             return
         timestamp_format = strptime_pattern(column.pattern)
         logger.info(f"Using timestamp format {timestamp_format!r} for time-series column {column.name!r}")
@@ -893,7 +893,7 @@ class SafeSynthesizer(ConfigBuilder):
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
             ).replace(self._with_text_dates(original_training_df), check_pattern_coverage=False)
-            self._training_df = self._with_replaced_dtypes(replacement_result)
+            self._training_df = self._with_replaced_value_types(replacement_result)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -972,7 +972,7 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         self._workdir.ensure_directories()
         # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
-        # each column's dtype from the dataset profile, so resuming reads the same values back.
+        # each column's value type from the dataset profile, so resuming reads the same values back.
         write_parquet(self._original_training_df, self._workdir.dataset.training)
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
@@ -1087,8 +1087,8 @@ class SafeSynthesizer(ConfigBuilder):
             self.generator.teardown()
         gen_results = self.generator.gen_results
         if gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
-            # Generated records are read from JSON; give each column the dtype the profile gives the input.
-            gen_results.df = self._with_profile_dtypes(gen_results.df)
+            # Generated records are read from JSON; give each column the value type the profile gives the input.
+            gen_results.df = self._with_profile_value_types(gen_results.df)
         self._generated = True
         return self
 

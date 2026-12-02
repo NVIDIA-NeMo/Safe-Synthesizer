@@ -1,21 +1,21 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The dataset profile: each column's dtype, read from raw text at load so no value is lost.
+"""The dataset profile: each column's value type, read from raw text at load so no value is lost.
 
 Columns are classified once, at load, and every later step reads the saved ``DatasetProfile``
 instead of guessing again. Four steps fill in each ``ColumnProfile``; code and docs refer to
 them by these names:
 
-- Dtype detection (``read_columns``, in this module): reads the raw text and sets ``dtype``, the
+- Value type detection (``read_columns``, in this module): reads the raw text and sets ``value_type``, the
   format ``pattern`` and the counts in ``stats``.
 - Rule-based classification: sets ``entity_type`` from rules on the values and the column name.
 - LLM classification: the PII planner revises ``entity_type``.
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
 
-Only dtype detection runs so far; the other fields keep their defaults.
+Only value type detection runs so far; the other fields keep their defaults.
 
-Dtype detection decides the dtype from the text of the cells. A CSV is read with every cell as text
+Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
 (``CsvSource.read_text``), and each column is converted on its own. Spaces around a number or
 date are ignored. The first rule that matches wins:
 
@@ -39,7 +39,7 @@ converted to their base type at load, and ``restore_input_dtypes`` turns them ba
 Example:
     text = CsvSource.load("patients.csv").read_text()
     df, profile = read_columns(text, from_text=True)
-    profile["zip"].dtype  # Dtype.TEXT, values such as "02054" kept as written
+    profile["zip"].value_type  # ValueType.TEXT, values such as "02054" kept as written
 """
 
 from __future__ import annotations
@@ -69,9 +69,9 @@ __all__ = [
     "ColumnStats",
     "ColumnProfile",
     "DatasetProfile",
-    "Dtype",
+    "ValueType",
     "MissingText",
-    "apply_dtypes",
+    "apply_value_types",
     "column_as_text",
     "datetimes_to_text",
     "format_for_output",
@@ -123,10 +123,10 @@ _DATE_KIND = "object[date]"
 _DECIMAL_KIND = "object[decimal]"
 
 
-class Dtype(StrEnum):
-    """How a column's values are stored, set by dtype detection.
+class ValueType(StrEnum):
+    """How a column's values are stored, set by value type detection.
 
-    Only a column PII replacement rewrites can change dtype, by the rules in ``retype_replaced_columns``.
+    Only a column PII replacement rewrites can change value type, by the rules in ``retype_replaced_columns``.
     """
 
     TEXT = "text"
@@ -159,16 +159,16 @@ class ColumnStats(BaseModel):
 class ColumnProfile(BaseModel):
     """One column's profile. Holds no data values, so it is safe to save in the workdir.
 
-    Dtype detection (``read_columns``) fills in ``dtype``, ``pattern``, ``utc_offset``, ``stats``,
+    Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
     ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column
     flags, which set ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``, don't
     run yet, so those fields keep their defaults.
     """
 
     name: str = Field(description="Column name.")
-    dtype: Dtype = Field(
+    value_type: ValueType = Field(
         description=(
-            "How the column's values are stored. Set by dtype detection at load; changed only when PII "
+            "How the column's values are stored. Set by value type detection at load; changed only when PII "
             "replacement rewrites the column, by fixed rules."
         )
     )
@@ -218,14 +218,14 @@ class ColumnProfile(BaseModel):
     )
     from_text: bool = Field(
         default=True,
-        description="Whether the dtype was decided from the text of the cells, rather than taken from the input.",
+        description="Whether the value type was decided from the text of the cells, rather than taken from the input.",
     )
     stats: ColumnStats = Field(description="Counts of the column's values.")
 
     @property
     def decimal_places(self) -> int | None:
         """Decimal places of a DECIMAL column's pattern, or None when no pattern was saved."""
-        if self.dtype != Dtype.DECIMAL or self.pattern is None:
+        if self.value_type != ValueType.DECIMAL or self.pattern is None:
             return None
         _, _, decimals = self.pattern.partition(".")
         return len(decimals)
@@ -240,7 +240,7 @@ class ColumnProfile(BaseModel):
         Raises:
             ValueError: If the column is not DATETIME or has no pattern.
         """
-        if self.dtype != Dtype.DATETIME or self.pattern is None:
+        if self.value_type != ValueType.DATETIME or self.pattern is None:
             raise ValueError(f"column {self.name!r} is not a DATETIME column with a pattern")
         if pd.api.types.is_datetime64_any_dtype(values):
             return values
@@ -381,7 +381,7 @@ def read_columns(
     missing_values: MissingText | None = None,
     consume: bool = False,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
-    """Give every column of ``df`` a dtype and convert it, one column at a time.
+    """Give every column of ``df`` a value type and convert it, one column at a time.
 
     Args:
         df: The input. With ``from_text`` true, every cell must be the string written in the
@@ -432,8 +432,8 @@ def read_columns(
     return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
 
 
-def apply_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
-    """Convert each column of ``df`` to the dtype its profile gives it, such as for generated records.
+def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+    """Convert each column of ``df`` to the value type its profile gives it, such as for generated records.
 
     INTEGER columns become ``Int64`` and DECIMAL columns ``Float64``; a whole-number column read
     back as floats, such as ``12345.0``, becomes ``12345``. DATETIME columns read from text are
@@ -464,10 +464,10 @@ def retype_replaced_columns(
     *,
     date_patterns: Mapping[str, str] | None = None,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
-    """Convert PII-replaced records to their profile's dtypes, deciding the replaced columns' dtypes by rule.
+    """Convert PII-replaced records to their profile's value types, deciding the replaced columns' value types by rule.
 
     Replacement can write a column's values another way than the input did, such as ``PT-456503``
-    in an INTEGER column or dates in another format. The replaced columns' dtypes follow fixed
+    in an INTEGER column or dates in another format. The replaced columns' value types follow fixed
     rules, so they never depend on which fake values were drawn:
 
     - A DATETIME column stays DATETIME when every new value reads and prints back with its saved
@@ -480,14 +480,14 @@ def retype_replaced_columns(
 
     Args:
         df: The records PII replacement returned, with dates as text.
-        original: The records given to replacement, in the profile's dtypes, before their dates
+        original: The records given to replacement, in the profile's value types, before their dates
             were written as text; the same rows as ``df``.
         profile: The dataset profile ``read_columns`` made from the input.
         replaced: Names of the columns replacement changed.
         date_patterns: The replacement plan's strftime pattern for each column it writes dates in.
 
     Returns:
-        The converted records and the profile with the replaced columns' new dtypes and patterns.
+        The converted records and the profile with the replaced columns' new value types and patterns.
     """
     result = original.copy(deep=False)
     columns: list[ColumnProfile] = []
@@ -500,11 +500,15 @@ def retype_replaced_columns(
             converted = _convert(text, new_column)
             if isinstance(getattr(converted.dtype, "tz", None), datetime.tzinfo) and converted.notna().any():
                 new_column.utc_offset = _offset_text(converted.dropna().iloc[0].utcoffset())
-            if (new_column.dtype, new_column.pattern) != (column.dtype, column.pattern):
+            if (new_column.value_type, new_column.pattern) != (column.value_type, column.pattern):
                 logger.user.info(
                     f"PII replacement changed how column {column.name!r} is written; reading it as "
-                    f"{new_column.dtype.value} instead of {column.dtype.value}",
-                    extra={"column": column.name, "dtype": new_column.dtype.value, "pattern": new_column.pattern},
+                    f"{new_column.value_type.value} instead of {column.value_type.value}",
+                    extra={
+                        "column": column.name,
+                        "value_type": new_column.value_type.value,
+                        "pattern": new_column.pattern,
+                    },
                 )
             result[column.name] = converted
             column = new_column
@@ -514,14 +518,14 @@ def retype_replaced_columns(
 
 def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
     """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
-    if column.dtype in (Dtype.EMPTY, Dtype.TEXT):
+    if column.value_type in (ValueType.EMPTY, ValueType.TEXT):
         return {}
-    if column.dtype == Dtype.DATETIME:
+    if column.value_type == ValueType.DATETIME:
         distinct = pd.Series(text.dropna().unique(), dtype=object)
         for pattern in (column.pattern, plan_pattern):
             if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
                 return {"pattern": pattern}
-    return {"dtype": Dtype.TEXT, "pattern": None, "utc_offset": None}
+    return {"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None}
 
 
 def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
@@ -529,29 +533,29 @@ def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
 
     Dates and decimals use the column's pattern, such as ``"01/15/2024"`` and ``"12.50"``.
     """
-    match column.dtype:
-        case Dtype.DATETIME:
+    match column.value_type:
+        case ValueType.DATETIME:
             values = column.format_datetimes(values)
-        case Dtype.INTEGER | Dtype.DECIMAL:
+        case ValueType.INTEGER | ValueType.DECIMAL:
             values = _numbers_to_text(values, column)
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
 
 
 def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
-    """Return whether ``apply_dtypes`` converts a column.
+    """Return whether ``apply_value_types`` converts a column.
 
     Columns read from text always are. A numeric column whose type came from a DataFrame input is
     converted only when its values lost that type, as generated whole numbers read back as floats.
     """
     if column.from_text:
         return True
-    if column.dtype == Dtype.DATETIME:
+    if column.value_type == ValueType.DATETIME:
         # Generated values of a typed datetime column with a format arrive as text.
         return column.pattern is not None and not pd.api.types.is_datetime64_any_dtype(values)
-    if column.dtype == Dtype.INTEGER:
+    if column.value_type == ValueType.INTEGER:
         return not pd.api.types.is_integer_dtype(values)
-    if column.dtype == Dtype.DECIMAL:
+    if column.value_type == ValueType.DECIMAL:
         return not pd.api.types.is_float_dtype(values)
     return False
 
@@ -584,7 +588,7 @@ def datetimes_to_text(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     result = df.copy(deep=False)
     for name in df.columns:
         column = profile.get(str(name))
-        if column is not None and column.dtype == Dtype.DATETIME:
+        if column is not None and column.value_type == ValueType.DATETIME:
             result[name] = column.format_datetimes(df[name])
     return result
 
@@ -608,9 +612,9 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFr
 
 def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
-    if column.from_text and column.dtype in (Dtype.INTEGER, Dtype.DECIMAL):
+    if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         series = _numbers_to_text(series, column)
-    elif column.from_text and column.dtype == Dtype.DATETIME:
+    elif column.from_text and column.value_type == ValueType.DATETIME:
         series = column.format_datetimes(series)
     if input_dtype == "category":
         return series.astype("category")
@@ -655,14 +659,14 @@ def _read_text_column(
     is_missing = text.isin(list(missing)) | text.isna()
     present = text[~is_missing].astype(str)
     # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
-    dtype, pattern = _classify_text(present.str.strip(), locale=locale)
-    column = ColumnProfile(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats())
-    source = text if dtype == Dtype.TEXT else text.where(is_missing, text.astype(str).str.strip())
+    value_type, pattern = _classify_text(present.str.strip(), locale=locale)
+    column = ColumnProfile(name=name, value_type=value_type, pattern=pattern, stats=_empty_stats())
+    source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
     values = _convert(source.where(~is_missing), column)
     if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
         # A column with mixed offsets is kept as TEXT, so a DATETIME column has one offset.
         column.utc_offset = _offset_text(values.dropna().iloc[0].utcoffset())
-    return values, column.model_copy(update={"stats": _stats(values, column.dtype, text=present)})
+    return values, column.model_copy(update={"stats": _stats(values, column.value_type, text=present)})
 
 
 def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> tuple[pd.Series, ColumnProfile]:
@@ -675,27 +679,29 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
     pattern: str | None = None
     utc_offset: str | None = None
     if series.notna().sum() == 0:
-        dtype, from_text = Dtype.EMPTY, False
+        value_type, from_text = ValueType.EMPTY, False
     elif pd.api.types.is_bool_dtype(series) or pd.api.types.infer_dtype(series, skipna=True) == "boolean":
         # Booleans with blanks are an object column; they are kept as booleans, as in a bool column.
-        dtype, from_text = Dtype.TEXT, False
+        value_type, from_text = ValueType.TEXT, False
         if series.dtype == object:
             series = series.where(series.notna(), np.nan)
     elif pd.api.types.is_integer_dtype(series):
-        dtype, from_text = Dtype.INTEGER, False
+        value_type, from_text = ValueType.INTEGER, False
     elif pd.api.types.is_float_dtype(series):
-        dtype, from_text = Dtype.DECIMAL, False
+        value_type, from_text = ValueType.DECIMAL, False
     elif pd.api.types.is_datetime64_any_dtype(series):
-        dtype, from_text = Dtype.DATETIME, False
+        value_type, from_text = ValueType.DATETIME, False
         # A format, so steps that read text, such as training, get dates rather than epoch milliseconds.
         pattern, utc_offset = _typed_datetime_format(series)
         if not _within_nanosecond_range(series):
             # Such as a 9999-12-31 "no end date": the text couldn't be read back as pandas datetimes.
-            text = ColumnProfile(name=name, dtype=dtype, pattern=pattern, stats=_empty_stats()).format_datetimes(series)
+            text = ColumnProfile(
+                name=name, value_type=value_type, pattern=pattern, stats=_empty_stats()
+            ).format_datetimes(series)
             column = ColumnProfile(
-                name=name, dtype=Dtype.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+                name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
             )
-            return text, column.model_copy(update={"stats": _stats(text, Dtype.TEXT)})
+            return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
     elif _holds_only_strings(series):
         values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
         return values, column.model_copy(update={"input_dtype": input_dtype})
@@ -709,19 +715,19 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
         # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
         values = series.where(series.isna(), series.astype(str))
         column = ColumnProfile(
-            name=name, dtype=Dtype.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+            name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
         )
-        return values, column.model_copy(update={"stats": _stats(values, Dtype.TEXT)})
+        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
     column = ColumnProfile(
         name=name,
-        dtype=dtype,
+        value_type=value_type,
         pattern=pattern,
         utc_offset=utc_offset,
         input_dtype=input_dtype,
         from_text=from_text,
         stats=_empty_stats(),
     )
-    return series, column.model_copy(update={"stats": _stats(series, dtype)})
+    return series, column.model_copy(update={"stats": _stats(series, value_type)})
 
 
 def _within_nanosecond_range(series: pd.Series) -> bool:
@@ -841,20 +847,20 @@ def _holds_only_strings(series: pd.Series) -> bool:
     return all(isinstance(value, str) for value in series.dropna().unique())
 
 
-def _classify_text(present: pd.Series, *, locale: str | None) -> tuple[Dtype, str | None]:
-    """Return the first dtype whose rule every non-missing value meets, and the column's pattern."""
+def _classify_text(present: pd.Series, *, locale: str | None) -> tuple[ValueType, str | None]:
+    """Return the first value type whose rule every non-missing value meets, and the column's pattern."""
     if present.empty:
-        return Dtype.EMPTY, None
+        return ValueType.EMPTY, None
     distinct = pd.Series(present.unique(), dtype=object)
     # A probe of the first distinct values rejects most non-number columns, such as names, without a full scan.
     probe = distinct.iloc[:RULE_PROBE_SIZE]
     if _is_integer_text(probe) and _is_integer_text(distinct):
-        return Dtype.INTEGER, None
+        return ValueType.INTEGER, None
     if _decimal_places(probe) is not None and (places := _decimal_places(distinct)) is not None:
-        return Dtype.DECIMAL, "0" if places == 0 else "0." + "0" * places
+        return ValueType.DECIMAL, "0" if places == 0 else "0." + "0" * places
     if (date_format := _datetime_format(distinct, locale=locale)) is not None:
-        return Dtype.DATETIME, date_format
-    return Dtype.TEXT, None
+        return ValueType.DATETIME, date_format
+    return ValueType.TEXT, None
 
 
 def _is_integer_text(distinct: pd.Series) -> bool:
@@ -1010,23 +1016,23 @@ def _locale_region(locale: str | None) -> str | None:
 
 
 def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
-    """Convert a column's values to the pandas dtype for ``column.dtype``; missing values stay missing."""
-    match column.dtype:
-        case Dtype.INTEGER:
+    """Convert a column's values to the pandas dtype for ``column.value_type``; missing values stay missing."""
+    match column.value_type:
+        case ValueType.INTEGER:
             return _to_integers(values)
-        case Dtype.DECIMAL:
+        case ValueType.DECIMAL:
             return pd.to_numeric(values, errors="coerce").astype("Float64")
-        case Dtype.DATETIME:
+        case ValueType.DATETIME:
             return _to_datetimes(values, column)
-        case Dtype.TEXT:
+        case ValueType.TEXT:
             # Through object first, so a pandas string column's <NA> becomes NaN like every other missing value.
             text = values.astype(object)
             is_missing = text.isna()
             return text.astype(str).astype(object).where(~is_missing, np.nan)
-        case Dtype.EMPTY:
+        case ValueType.EMPTY:
             return pd.Series(np.nan, index=values.index, dtype=object)
         case _:
-            raise ValueError(f"unknown dtype {column.dtype!r}")
+            raise ValueError(f"unknown value type {column.value_type!r}")
 
 
 def _to_datetimes(values: pd.Series, column: ColumnProfile) -> pd.Series:
@@ -1099,12 +1105,12 @@ def _numbers_to_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
     return text
 
 
-def _stats(values: pd.Series, dtype: Dtype, text: pd.Series | None = None) -> ColumnStats:
+def _stats(values: pd.Series, value_type: ValueType, text: pd.Series | None = None) -> ColumnStats:
     """Count a converted column's values; spaces are counted in ``text``, the values as written, when given."""
     present = values.dropna()
     counts = present.value_counts()
     written = text if text is not None else present
-    is_text = dtype in (Dtype.TEXT, Dtype.DATETIME) and len(written) > 0
+    is_text = value_type in (ValueType.TEXT, ValueType.DATETIME) and len(written) > 0
     if is_text and pd.api.types.infer_dtype(written, skipna=True) != "string":
         written = written.astype(str)  # booleans kept from a DataFrame input are labeled TEXT
     mean_spaces = float(written.str.count(" ").mean()) if is_text else 0.0
