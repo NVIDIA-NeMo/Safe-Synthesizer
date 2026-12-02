@@ -513,7 +513,7 @@ def finalize_profile(
     DATETIME columns that aren't categorical; true otherwise. Replacement plays no part.
 
     Args:
-        profile: The profile dtype detection (``read_columns``) made of the data.
+        profile: The profile value type detection (``read_columns``) made of the data.
         plan: The resolved PII replacement plan, or None when PII replacement is off.
         categorical: The user's per-column choice of ``categorical``, by column name.
 
@@ -549,7 +549,7 @@ def finalize_profile(
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> DatasetProfile:
     """Return a profile of every column of ``df``, from ``profile`` where it has the column.
 
-    Columns ``profile`` lacks, or every column when there is no profile, get dtype detection
+    Columns ``profile`` lacks, or every column when there is no profile, get value type detection
     (``read_columns``) and column flags (``finalize_profile``), with no PII plan. Text columns are read with the text rules, so a column of numbers
     written as text is INTEGER or DECIMAL. Used when evaluation or training runs on DataFrames
     outside a full job, or on columns added after load.

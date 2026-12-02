@@ -767,7 +767,7 @@ class SafeSynthesizer(ConfigBuilder):
     def _finalize_profile(self) -> None:
         """Decide each column's entity type and set its column flags, before holdout.
 
-        Reads the profile dtype detection made of the full input and, when PII replacement is on, the
+        Reads the profile value type detection made of the full input and, when PII replacement is on, the
         resolved plan, which names the columns replaced. Generation and evaluation read the result from the workdir.
         """
         from ..config.replace_pii import PiiReplacementPlan
@@ -1150,7 +1150,7 @@ class SafeSynthesizer(ConfigBuilder):
             ):
                 # Detection reads dates as text, as PII replacement does, so PII replay matches the same values.
                 self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
-            # Evaluation reads each column in its profile's dtype, so DATETIME columns are datetimes.
+            # Evaluation reads each column in its profile's value type, so DATETIME columns are datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
                 generate_results=self.generator.gen_results.df,
