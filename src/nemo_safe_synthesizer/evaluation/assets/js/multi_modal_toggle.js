@@ -405,8 +405,8 @@ function themePlotlyCharts(container = document) {
     container.querySelectorAll(".js-plotly-plot").forEach((plot) => {
         commonPlotUpdate(plot);
         const card = plot.closest("[data-metric-card]");
-        // Autocorrelation traces are named after value columns and colored by score.
-        if (card?.id !== "autocorrelation-similarity") {
+        // These traces are named after value columns and colored by score.
+        if (!plot.closest("[data-score-colored-traces]")) {
             themeDatasetTraces(plot);
         }
         if (!card) {
@@ -487,7 +487,8 @@ function rebuildDistributionCharts(container) {
             font: {color: "rgba(255,255,255,0.7)", family: "NVIDIA Sans, system-ui, sans-serif", size: 8},
             height: 120,
             margin: {l: 25, r: 5, t: 25, b: 30},
-            barmode: chart.traces.some((trace) => trace.type === "histogram") ? "overlay" : "group",
+            // Binned numeric bars overlap like a histogram; category bars sit side by side.
+            barmode: chart.traces.some((trace) => trace.meta === "binned") ? "overlay" : "group",
             bargap: 0.15,
             bargroupgap: 0.1,
             showlegend: false,
@@ -582,7 +583,7 @@ function activateReportView() {
     });
 }
 
-function selectAutocorrelationColumn(event) {
+function selectTimeSeriesColumn(event) {
     const select = event.currentTarget;
     const plot = select.closest("figure")?.querySelector(".js-plotly-plot");
     if (!window.Plotly || !plot) {
@@ -611,8 +612,8 @@ document.querySelectorAll("[data-dismiss]").forEach((button) => {
     button.addEventListener("click", () => button.closest("[data-dismissible]")?.remove());
 });
 document.querySelector("[data-columns-toggle]")?.addEventListener("click", toggleColumns);
-document.querySelectorAll("[data-autocorrelation-column-select]").forEach((select) => {
-    select.addEventListener("change", selectAutocorrelationColumn);
+document.querySelectorAll("[data-time-series-column-select]").forEach((select) => {
+    select.addEventListener("change", selectTimeSeriesColumn);
 });
 document.addEventListener("click", (event) => {
     if (!event.target.closest(".metric-tooltip, [data-tooltip-toggle]")) {

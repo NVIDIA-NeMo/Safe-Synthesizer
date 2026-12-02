@@ -14,6 +14,7 @@ Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before contributing.
   - [Branch Protection](#branch-protection)
 - [Classification and Project Tracking](#classification-and-project-tracking)
 - [Pull Request Process](#pull-request-process)
+  - [Issue triage for external pull requests](#issue-triage-for-external-pull-requests)
 - [Issues and Discussions](#issues-and-discussions)
 - [Developer Certificate of Origin](#developer-certificate-of-origin)
 - [Testing](#testing)
@@ -356,7 +357,7 @@ Set both in the [project view](https://github.com/orgs/NVIDIA-NeMo/projects/74) 
 
 ### Labels
 
-Labels are repo-scoped and apply to both issues and PRs. There is no required minimum set per issue or PR; apply labels that add useful signal.
+Labels are repo-scoped and apply to both issues and PRs. External PRs must link an open issue labeled `triaged`; otherwise, apply labels that add useful signal.
 
 #### Type
 
@@ -402,6 +403,8 @@ Other "who acts next" signaling on PRs is done via Assignees -- see the [Pull Re
 | Label | Use for |
 | --- | --- |
 | `community-request` | Issue or PR from an external contributor or user |
+| `triaged` | Issue reviewed by a maintainer and eligible for an external PR |
+| `keep-open` | Maintainer override that prevents automatic PR closure; the linked-issue check still applies |
 | `stale` | Auto-applied to inactive issues/PRs |
 
 #### Dependabot
@@ -414,7 +417,17 @@ This section is the canonical source. To add, rename, or remove a label, open a 
 
 ## Pull Request Process
 
-1. Create an issue first (if one doesn't exist) to discuss the change
+### Issue triage for external pull requests
+
+Before submitting an external PR, link it to an existing, open issue that a maintainer has reviewed and labeled `triaged`. If no issue exists, [open one](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/issues/new/choose) and wait for that label before submitting a PR, including a draft. Use `Fixes #NNN`, `Closes #NNN`, or `Resolves #NNN` in the PR description. At least one referenced issue must be open and labeled `triaged`; references inside HTML comments do not count, and linking another PR does not satisfy the requirement.
+
+A newly opened or reopened external PR without an open, triaged issue is automatically closed with a comment explaining the requirement. Check the issue for the `triaged` label; once a maintainer adds it, you may reopen the PR. Later PR edits and changes to a referenced issue (closing, reopening, or adding or removing `triaged`) update the linked-issue check without automatically closing a PR already under review.
+
+Maintainers can add `keep-open` to prevent automatic closure; it does not make the linked-issue check pass. Repository collaborators with write or admin permission and Dependabot are exempt from the linked-issue requirement. Maintainers still review whether the PR addresses the referenced issue.
+
+### Submission and review
+
+1. Create an issue first (if one doesn't exist) to discuss the change. External contributors must wait for a maintainer to add `triaged` before submitting a PR.
 2. Create a branch following the [naming convention](#branch-naming-convention):
   ```bash
    git checkout -b <username>/<issue-id>-<description>
@@ -428,7 +441,7 @@ This section is the canonical source. To add, rename, or remove a label, open a 
   ```bash
    git push origin <your-branch>
   ```
-6. Open a Pull Request using the [PR template](.github/PULL_REQUEST_TEMPLATE.md)
+6. Open a Pull Request using the [PR template](.github/PULL_REQUEST_TEMPLATE.md) and link the issue in its description
 7. Address review feedback — reviewers from [CODEOWNERS](.github/CODEOWNERS) will be automatically assigned
    - Respond to comments in the github console, be sure to submit as pending comments are only visible to you
    - Resolve comments where the requested change has been made or otherwise addressed.
@@ -599,6 +612,17 @@ All mise tasks check the entire project. Pre-commit scopes checks to staged file
 
 ## Documentation
 
+> Documentation migration in progress: update paired `docs/**/*.md` and
+> `docs/**/*.mdx` pages together in every documentation change. They do not sync
+> automatically. For notebooks, edit `.ipynb` and regenerate the MDX companion.
+> See [the documentation workflow](#adding-or-editing-a-page) before editing docs.
+
+During the Fern migration, every change to a paired documentation page must
+update both its `.md` and `.mdx` files. MkDocs remains the production site; Fern
+is the staged replacement. The files do not synchronize automatically.
+See [the migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-update-both-formats)
+for the overlap policy and eventual cutover requirements.
+
 This project uses [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) for its documentation site, hosted at <https://nvidia-nemo.github.io/Safe-Synthesizer/>.
 
 ### Local Preview
@@ -627,6 +651,88 @@ Build the static site (output in `site/`):
 mise run docs:build
 ```
 
+### Fern Validation and Previews
+
+Fern prose lives in `docs/**/*.mdx`. The site configuration is
+`docs/fern/docs.yml`, and nightly navigation is in
+`docs/fern/versions/nightly.yml`. Use explicit slugs to keep page URLs stable
+when reorganizing the sidebar. Images use the existing source-relative assets;
+use native Fern components for cards, tabs, and admonitions.
+
+The overall mise setup installs Node.js 22 and Fern CLI 5.201.0 from
+`.mise.toml` and `mise.lock`. No separate Fern installation is needed. Run these
+tasks from the repository root:
+
+| Task | Purpose |
+| --- | --- |
+| `mise run docs:fern:check` | Validate version alignment, configuration, MDX, and internal links. |
+| `mise run docs:fern:serve` | Start the local Fern development server. |
+| `mise run docs:fern:preview` | Generate a hosted preview; run the check task first. |
+| `mise run docs:fern:notebooks` | Regenerate notebook MDX without executing cells. |
+
+Validation runs `fern check --local --warnings --strict-broken-links` without
+`FERN_TOKEN`. It also fails on MDX parse warnings, which Fern can report with a
+successful exit code. Keep the Fern version in `.mise.toml`, `mise.lock`,
+`docs/fern/fern.config.json` aligned; validation
+rejects a configuration mismatch. The CLI may need
+network access to resolve its configured version. Local validation does not
+prove that a hosted build will succeed or that every page renders correctly.
+
+For a hosted preview, authenticate with `fern login` or set `FERN_TOKEN`, then run:
+
+```bash
+mise run docs:fern:check && mise run docs:fern:preview
+```
+
+Hosted previews send the selected documentation
+to Fern. To use the NVIDIA theme in the local server, authentication is also needed;
+the unauthenticated local server starts without the central theme.
+An unauthenticated missing-redirects warning concerns comparison with the hosted
+instance; it does not establish that redirects work.
+
+`fern-docs-ci.yml` runs the same `docs:fern:check` task on PRs and pushes to
+`main` that change documentation or Fern tooling/configuration paths, plus all
+merge queue checks and manual dispatches. See the
+[workflow reference](.github/workflows/README.md#documentation-workflows) for the
+path filters. Its stable job name is
+`Fern Check`, and it requires no publishing token. `fern-docs-preview.yml` is
+manually dispatched from any repository branch. It runs `docs:fern:check` before
+`docs:fern:preview` and supplies the repository or organization `FERN_TOKEN` secret
+only to the preview step. Both workflows use the shared Python environment
+action to install mise tools. Neither publishes production
+documentation. See the [migration status](docs/fern/FERN_MIGRATION.md#current-status)
+for production publishing and instance setup.
+
+#### Notebooks and visual review
+
+Tutorial `.ipynb` files and their datasets remain the runnable sources. Their
+generated MDX companions provide static reading pages. The exporter does not
+execute cells and omits saved outputs. If a tutorial needs rendered outputs,
+agree on and review an export strategy before relying on them in the docs.
+
+After editing a notebook, run `mise run docs:fern:notebooks` and review the
+generated MDX diff. Check code formatting and notebook and dataset download
+links in the preview.
+
+Preview affected pages even when validation passes. Check cards, sidebar
+entries, tabs, admonitions, formulas, charts, Dev Notes bylines, and API symbol
+anchors as applicable. For navigation or theme changes, also check desktop and
+mobile layouts, light/dark themes, and search.
+
+#### Versioned documentation
+
+`nightly` follows `main`. Release documentation must reflect the exact release
+source, including API output, notebook reading pages, assets, and download links
+pinned to the release tag. Treat frozen snapshots as immutable except for
+deliberate backports. A `latest` alias should point to the current frozen GA
+release, rather than nightly content.
+
+When adding release publication, publish the complete version manifest so that
+publishing an older release cannot remove newer versions. Serialize main and
+release publications. Existing historical documentation at
+`https://nvidia-nemo.github.io/Safe-Synthesizer/` remains available; preserve
+version-specific URLs and assets rather than redirecting all releases to nightly.
+
 ### Directory Layout
 
 All documentation lives under `docs/`. The structure follows the [Diataxis](https://diataxis.fr/) framework:
@@ -641,9 +747,24 @@ All documentation lives under `docs/`. The structure follows the [Diataxis](http
 
 ### Adding or Editing a Page
 
-1. Create or edit the `.md` file under the appropriate `docs/` subdirectory.
-2. Add the page to the `nav:` section of `mkdocs.yml` so it appears in the sidebar.
-3. Run `mise run docs:serve` and verify the page renders correctly.
+1. Create or edit both the `.md` and `.mdx` versions under the appropriate
+   `docs/` subdirectory in the same change. Keep the content equivalent, using
+   MkDocs Material syntax in `.md` and Fern components in `.mdx`. Existing prose
+   pages have adjacent counterparts, such as `docs/user-guide/running.md` and
+   `docs/user-guide/running.mdx`.
+2. For new pages or navigation changes, update both `nav:` in `mkdocs.yml` and
+   `docs/fern/versions/nightly.yml`, keeping display names and order aligned.
+   Update links in both formats when changing a route. Retain the legacy sources
+   and MkDocs configuration until the documented cutover and cleanup.
+3. For tutorial changes, edit the `.ipynb` source, run
+   `mise run docs:fern:notebooks`, and include the regenerated MDX in the change.
+   Do not edit generated notebook MDX directly. Standalone maintainer/repository
+   Markdown without an MDX counterpart does not need a duplicate. Routine edits
+   must not change frozen release snapshots.
+4. Run `mise run docs:build` and `mise run docs:fern:check`. Preview affected pages
+   with `mise run docs:serve` and `mise run docs:fern:serve` to verify rendering.
+   See [Fern validation and previews](#fern-validation-and-previews) for Fern
+   setup and validation details.
 
 ### MkDocs Material Features
 

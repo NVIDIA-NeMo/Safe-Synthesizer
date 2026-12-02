@@ -911,13 +911,13 @@ h3 {
     background: var(--synthetic);
 }
 
-.autocorrelation-charts {
+.time-series-charts {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 16px;
 }
 
-.autocorrelation-chart-heading {
+.time-series-chart-heading {
     display: flex;
     gap: 8px;
     align-items: center;
@@ -926,28 +926,28 @@ h3 {
     margin-bottom: 8px;
 }
 
-.autocorrelation-charts figure {
+.time-series-charts figure {
     position: relative;
 }
 
-.autocorrelation-chart-title {
+.time-series-chart-title {
     display: inline-flex;
     gap: 6px;
     align-items: center;
 }
 
-.autocorrelation-chart-heading .chart-subheading {
+.time-series-chart-heading .chart-subheading {
     flex: none;
     margin: 0;
 }
 
-.autocorrelation-chart-tooltip {
+.time-series-chart-tooltip {
     top: 36px;
     left: 0;
     width: min(320px, 100%);
 }
 
-.autocorrelation-column-select {
+.time-series-column-select {
     min-width: 0;
     max-width: 60%;
     padding: 6px 30px 6px 10px;
@@ -960,6 +960,10 @@ h3 {
     text-overflow: ellipsis;
     appearance: none;
     cursor: pointer;
+}
+
+.legend-window-group-mia-holdout {
+    background: #9ca3af;
 }
 
 .distribution-charts {
@@ -1078,7 +1082,7 @@ tbody tr:hover td {
 }
 
 .columns-table .type-tag,
-.pii-panel .type-tag {
+.pii-replacement .type-tag {
     border-color: #888888;
     border-radius: 999px;
     background: transparent;
@@ -1245,21 +1249,31 @@ tbody tr:hover td {
     content: "";
 }
 
-.pii-panel {
-    margin-top: 24px;
+.metric-card-stat {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 18px;
 }
 
-.pii-panel .metric-panel-heading {
-    padding-bottom: 18px;
+.pii-replacement .table-wrap {
+    margin: 0 0 16px;
 }
 
-.pii-panel .table-wrap {
-    margin-top: 0;
-    padding: 0 24px 24px;
-}
-
-.pii-panel table {
+.pii-replacement table {
     table-layout: auto;
+}
+
+.pii-replacement .pii-context,
+.pii-replacement .pii-footnote {
+    margin: 0 0 12px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.pii-replacement .pii-footnote {
+    margin: 0;
 }
 
 .tnum {
@@ -1309,7 +1323,7 @@ tbody tr:hover td {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .autocorrelation-charts {
+    .time-series-charts {
         grid-template-columns: 1fr;
     }
 }
@@ -1366,4 +1380,100 @@ tbody tr:hover td {
     .distribution-charts {
         grid-template-columns: 1fr;
     }
+}
+
+/* Content sets the column widths: PII types and counts stay on one line, and the method text takes the rest. */
+.pii-replacement table.pii-replacement-table {
+    min-width: 700px;
+    table-layout: auto;
+}
+
+
+.pii-replacement-table th {
+    white-space: normal;
+}
+
+.pii-replacement-table th:nth-child(1) {
+    width: 14%;
+}
+
+.pii-replacement-table th:nth-child(2) {
+    width: 32%;
+}
+
+.pii-replacement-table td.pii-type-cell,
+.pii-replacement-table td.tnum {
+    white-space: nowrap;
+}
+
+.pii-replacement-table td.pii-group-cell:first-child {
+    overflow-wrap: anywhere;
+}
+
+/* One tbody per column: a free-text column's PII types sit in tight rows under one name, with one separator. */
+.pii-replacement-table tbody.pii-group td {
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    border-bottom: none;
+}
+
+.pii-replacement-table tbody.pii-group tr:first-child td {
+    padding-top: 14px;
+}
+
+.pii-replacement-table tbody.pii-group tr:last-child td,
+.pii-replacement-table tbody.pii-group td.pii-group-cell {
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+}
+
+.pii-replacement-table tbody.pii-group:hover td {
+    background: #141414;
+}
+
+.pii-replacement-table td {
+    vertical-align: top;
+}
+
+.pii-replacement-table code {
+    display: block;
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    word-break: break-all;
+}
+
+.pattern-symbols {
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.pattern-symbols code {
+    display: inline;
+    margin: 0 4px 0 0;
+    color: var(--text);
+}
+
+.pii-replacement-table small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.pii-replacement-table div + div {
+    margin-top: 6px;
+}
+
+.pii-none {
+    color: var(--subtle);
+}
+
+.pii-kept {
+    margin: 0 0 16px;
+    color: var(--muted);
+    font-size: 14px;
 }

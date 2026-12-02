@@ -154,8 +154,6 @@ def is_json_object(value: object) -> TypeIs[dict[str, JsonValue]]:
     )
 ```
 
-Legacy modules (`pii_replacer/`) still use `Optional`/`List`/`Dict`. Only `pii_replacer/` is excluded from `ty` type-checking (see `[tool.ty.src] exclude` in `pyproject.toml`). The remaining legacy usages will be migrated when those modules come under the type checker.
-
 ### Control flow
 
 - Prefer `match`/`case` for dispatch on types or tagged values. Not a blanket rule -- `if`/`elif` is fine for simple boolean predicates.
@@ -759,10 +757,17 @@ Testing conventions are substantial enough to warrant their own section. For the
 
 ## Markdown
 
+During the MkDocs / Fern migration, update paired `docs/**/*.md` and
+`docs/**/*.mdx` pages together in the same change; they do not synchronize
+automatically. Keep the content equivalent using the syntax for each renderer.
+Edit tutorial `.ipynb` files and regenerate their MDX with
+`mise run docs:fern:notebooks`. See [the contributor workflow](CONTRIBUTING.md#adding-or-editing-a-page)
+and [migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-update-both-formats).
+
 - No decorative `**bold**` in body text, list items, or docstrings. Use headers, list markers, colons, and backticks for structure. Bold is acceptable in table header-like cells and MkDocs Material card grid titles (e.g., `docs/index.md`).
 - Use `--` (em-dash) for asides, not `-` (hyphen).
 - Use single backticks for code identifiers, paths, and CLI commands in markdown. In Python docstrings, use double backticks (` `` `) for inline code per reStructuredText convention.
-- Documentation pages (in `docs/`): classify as tutorial, how-to, explanation, or reference per the [Diataxis framework](https://diataxis.fr/). Use `MkDocs Material` syntax -- [admonitions](https://squidfunk.github.io/mkdocs-material/reference/admonitions/) (`!!! note`), tabs (`===`), code blocks with titles and highlights.
+- Documentation pages (in `docs/`): classify as tutorial, how-to, explanation, or reference per the [Diataxis framework](https://diataxis.fr/). In `.md`, use MkDocs Material syntax -- [admonitions](https://squidfunk.github.io/mkdocs-material/reference/admonitions/) (`!!! note`), tabs (`===`), code blocks with titles and highlights. In `.mdx`, use Fern components such as `<Note>`, `<Tabs>`, and `<Tab>` and version-independent page links; do not copy MkDocs-specific syntax into MDX.
 - `Mermaid` diagrams: no spaces in node IDs, quote labels with special characters, no explicit colors or styles.
 
 ---
@@ -843,6 +848,10 @@ readonly OUTPUT_DIR="${1:?Usage: $0 <output-dir>}"
 ---
 
 ## General conventions
+
+### Tutorial notebook install cells
+
+A tutorial installs NeMo Safe Synthesizer in one code cell tagged `install-safe-synthesizer` in its cell metadata, and installs nothing else there. Put any other package the tutorial needs, such as `kagglehub` for a dataset download, in a separate untagged cell after it. Environments that already have the package, such as the e2e notebook test and the Brev Launchable, remove the tagged cell and keep the rest.
 
 ### Package structure
 

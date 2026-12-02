@@ -58,7 +58,6 @@ Key flags:
 - `-v HOST:CONTAINER` -- bind-mount data and HF cache; Docker requires absolute paths
 - `-e HF_HOME=...` -- persist model downloads across container runs
 - `-e HF_TOKEN=...` -- Hugging Face token for gated models
-- `-e NSS_INFERENCE_KEY=...` -- inference API key for PII column classification
 
 ### Build Arguments
 
@@ -69,7 +68,7 @@ Key flags:
 | `PACKAGE_VERSION` | unset | Optional PEP 440 version passed to `uv-dynamic-versioning` |
 | `PYTHON_VERSION` | `3.13` | Python slim image version |
 | `PYTHON_IMAGE` | `python:${PYTHON_VERSION}-slim-bookworm` | Runtime and dev base image |
-| `UV_IMAGE` | `ghcr.io/astral-sh/uv:0.9.30` | Source image for pinned `uv` binaries |
+| `UV_IMAGE` | `ghcr.io/astral-sh/uv:0.13.4` | Source image for pinned `uv` binaries |
 
 Override at build time:
 

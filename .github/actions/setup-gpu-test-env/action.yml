@@ -33,9 +33,21 @@ runs:
   using: "composite"
   steps:
     - name: Setup uv cache
-      uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         enable-cache: true
+        # Restore only. The warm-uv-cache job in gpu-tests.yml fills and saves
+        # each entry before the GPU jobs start. Entries are immutable, so a GPU
+        # job whose restore failed would spend minutes archiving the cache only
+        # for the save to be rejected.
+        save-cache: false
+        # One cache entry per CUDA extra, so each variant's large wheels
+        # (torch, nvidia-*, vllm, flashinfer) get their own entry. Not keyed
+        # per Python version: for cu129, one version needs ~8.6 GB of wheels
+        # and all four ~13.8 GB (most of it shared), so per-version entries
+        # would cut each download by only about a third while roughly
+        # tripling cache storage.
+        cache-suffix: ${{ inputs.cuda-extra }}
         cache-dependency-glob: |
           .python-version
           pyproject.toml

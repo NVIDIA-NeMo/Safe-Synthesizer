@@ -7,14 +7,14 @@
 # after Jupyter is installed; everything lands under $HOME. Idempotent.
 #
 # Launch parameters, passed by Brev as environment variables:
-#   NSS_INFERENCE_KEY  NIM key for column classification (degraded without it)
+#   NSS_INFERENCE_KEY  API key for a hosted PII planning endpoint (optional)
 #   HF_TOKEN           only for gated Hugging Face models
 #
 # script/brev/README.md explains every non-obvious step below. Each one exists
 # because a deploy failed without it -- read it before simplifying anything.
 set -euo pipefail
 
-readonly UV_VERSION="0.9.30"
+readonly UV_VERSION="0.13.4"
 readonly PYTHON_VERSION="3.13"
 # No .git suffix: this is only used to build archive URLs, not to clone.
 readonly REPO_URL="https://github.com/NVIDIA-NeMo/Safe-Synthesizer"
@@ -177,6 +177,23 @@ else
     mkdir -p "${stage}"
     if tar -xzf "${tarball}" -C "${stage}" --strip-components=3 \
       "${top}/docs/tutorials"; then
+      # The tagged install cell would reinstall from PyPI over this venv. See README.
+      "${VENV_DIR}/bin/python" - "${stage}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+NOTE = "**Already installed.** Safe Synthesizer is installed on this instance, so there is nothing to run here."
+for path in sorted(Path(sys.argv[1]).glob("*.ipynb")):
+    notebook = json.loads(path.read_text(encoding="utf-8"))
+    cells = notebook["cells"]
+    tagged = [i for i, c in enumerate(cells) if "install-safe-synthesizer" in c["metadata"].get("tags", [])]
+    for i in tagged:
+        cells[i] = {"cell_type": "markdown", "id": cells[i]["id"], "metadata": {}, "source": NOTE}
+    if tagged:
+        path.write_text(json.dumps(notebook, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"{path.name}: replaced {len(tagged)} install cell(s)")
+PY
       rm -rf "${TUTORIALS_DIR}"
       mv "${stage}" "${TUTORIALS_DIR}"
       # Written last; the guard keys on this, so partial runs are redone.

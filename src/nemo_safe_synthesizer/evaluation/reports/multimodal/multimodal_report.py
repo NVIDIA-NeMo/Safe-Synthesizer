@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import os
-from functools import cached_property
 from typing import Any
 
 import pandas as pd
@@ -15,20 +13,10 @@ from ....config.evaluate import (
     DEFAULT_SQS_REPORT_COLUMNS,
 )
 from ....config.parameters import SafeSynthesizerParameters
-from ....evaluation.assets.text.multi_modal_tooltips import tooltips
 from ....evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from ....evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
-from ....evaluation.components.autocorrelation_similarity_figures import (
-    AUTOCORRELATION_PAIR_SCORE_MAX_COLUMNS,
-    AUTOCORRELATION_SUMMARY_TRACES_PER_COLUMN,
-    generate_autocorrelation_lag_error_figure,
-    generate_autocorrelation_pair_score_figure,
-    generate_autocorrelation_summary_figure,
-    order_autocorrelation_columns,
-)
 from ....evaluation.components.column_distribution import (
     ColumnDistribution,
-    ColumnDistributionPlotRow,
 )
 from ....evaluation.components.component import Component
 from ....evaluation.components.correlation import (
@@ -48,6 +36,8 @@ from ....evaluation.components.pii_replay import PIIReplay
 from ....evaluation.components.sqs_score import SQSScore
 from ....evaluation.components.text_semantic_similarity import TextSemanticSimilarity
 from ....evaluation.components.text_structure_similarity import TextStructureSimilarity
+from ....evaluation.components.time_series_common import TimeSeriesComponent
+from ....evaluation.components.window_group_mia import WindowGroupMIA
 from ....evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ....evaluation.data_model.evaluation_report import EvaluationReport
 from ....evaluation.data_model.evaluation_score import (
@@ -59,13 +49,16 @@ from ....pii_replacer.transform_result import ColumnStatistics
 
 logger = get_logger(__name__)
 
+TIME_SERIES_COMPONENTS: tuple[type[TimeSeriesComponent], ...] = (AutocorrelationSimilarity, WindowGroupMIA)
+"""Components run when time-series evaluation is enabled, in report display order."""
+
 
 class MultimodalReport(EvaluationReport):
     """Multi-modal evaluation report combining quality and privacy components.
 
     Assembles all evaluation components (SQS sub-metrics for tabular and/or text columns,
     privacy scores, PII replay, dataset statistics) from paired training/synthetic
-    dataframes and renders them into an HTML report via Jinja2 templates.
+    dataframes. ``build_report_data`` exports the results, and the HTML report is rendered from that export.
 
     Use ``from_dataframes`` to construct a fully populated report.
     """
@@ -73,101 +66,6 @@ class MultimodalReport(EvaluationReport):
     config: SafeSynthesizerParameters | None = Field(
         default=None, description="Pipeline configuration parameters used for this evaluation."
     )
-
-    @cached_property
-    def jinja_context(self) -> dict:
-        """Template context with tooltips, flags, and per-column distribution figures."""
-        try:
-            ctx = super().jinja_context
-            ctx["tooltips"] = tooltips
-            # Job ID from the runtime environment (e.g. cluster); omit from HTML when unset.
-            raw_job_id = os.environ.get("NEMO_JOB_ID")
-            ctx["job_id"] = (raw_job_id or "").strip() or None
-
-            # Shorthands used in template
-            ctx["with_synthesizer"] = False
-            for c in self.components:
-                if c.name == "Synthetic Quality Score" and c.score and c.score.grade.value != "Unavailable":
-                    ctx["with_synthesizer"] = True
-
-            ctx["with_data_privacy"] = False
-            for c in self.components:
-                if c.name == "Data Privacy Score" and c.score and c.score.grade.value != "Unavailable":
-                    ctx["with_data_privacy"] = True
-
-            ctx["with_transform"] = False
-            if (
-                self.evaluation_datasets is not None
-                and self.evaluation_datasets.column_statistics is not None
-                and len(self.evaluation_datasets.column_statistics) > 0
-            ):
-                ctx["with_transform"] = True
-
-            config = self.config
-            ctx["dp_enabled"] = config is not None and config.get("dp_enabled")
-            if ctx["dp_enabled"] and config is not None:
-                ctx["delta"] = config.get("delta")
-                ctx["epsilon"] = config.get("epsilon")
-
-            # Numeric per-column figures require access to the original data, a little hacky.
-            if "column_distribution_stability" in ctx:
-                ctx["column_distribution_stability"]["figures"] = ColumnDistributionPlotRow.from_evaluation_datasets(
-                    self.evaluation_datasets
-                )
-
-            ctx["with_time_series"] = "autocorrelation_similarity" in ctx
-            if ctx["with_time_series"]:
-                autocorrelation = ctx["autocorrelation_similarity"]
-                profiles = autocorrelation["details"].get("profiles", [])
-                autocorrelation["figures"] = []
-                autocorrelation["summary_columns"] = []
-                if profiles:
-                    figures = [
-                        (
-                            "Typical autocorrelation",
-                            generate_autocorrelation_summary_figure(profiles),
-                            True,
-                            "autocorrelation_typical_info",
-                        ),
-                        (
-                            "Difference by lag",
-                            generate_autocorrelation_lag_error_figure(profiles),
-                            False,
-                            "autocorrelation_difference_info",
-                        ),
-                        (
-                            "Pair scores",
-                            generate_autocorrelation_pair_score_figure(profiles, autocorrelation["score"]["score"]),
-                            False,
-                            "autocorrelation_pair_scores_info",
-                        ),
-                    ]
-                    autocorrelation["figures"] = [
-                        {
-                            "title": title,
-                            "html": figure.to_html(full_html=False, include_plotlyjs=False),
-                            "column_select": column_select,
-                            "tooltip_id": tooltip_key.replace("_", "-"),
-                            "tooltip": tooltips[tooltip_key],
-                        }
-                        for title, figure, column_select, tooltip_key in figures
-                    ]
-                    autocorrelation["summary_columns"] = order_autocorrelation_columns(profiles)
-                autocorrelation["summary_traces_per_column"] = AUTOCORRELATION_SUMMARY_TRACES_PER_COLUMN
-                autocorrelation["pair_score_column_count"] = min(
-                    len(autocorrelation["summary_columns"]), AUTOCORRELATION_PAIR_SCORE_MAX_COLUMNS
-                )
-                autocorrelation["evaluated_profile_count"] = len(profiles)
-                autocorrelation["evaluated_group_count"] = len({str(item["group"]) for item in profiles})
-                autocorrelation["evaluated_column_count"] = len({item["column"] for item in profiles})
-                autocorrelation["constant_synthetic_profile_count"] = sum(
-                    1 for item in profiles if item["evaluated_lags"] == 0
-                )
-
-            return ctx
-        except Exception:
-            logger.exception("Failed to get jinja context")
-            raise
 
     @staticmethod
     def _get_config_value(param: str, default: Any, config: SafeSynthesizerParameters | None = None) -> Any:
@@ -183,6 +81,7 @@ class MultimodalReport(EvaluationReport):
         test: pd.DataFrame | None = None,
         column_statistics: dict[str, ColumnStatistics] | None = None,
         config: SafeSynthesizerParameters | None = None,
+        pii_replay_skipped_reason: str | None = None,
     ) -> MultimodalReport:
         """Build a complete multi-modal evaluation report from dataframes.
 
@@ -195,6 +94,7 @@ class MultimodalReport(EvaluationReport):
             test: Optional holdout dataframe for privacy metrics.
             column_statistics: Per-column PII entity metadata.
             config: Pipeline configuration controlling which metrics are enabled.
+            pii_replay_skipped_reason: Why PII replay could not run, shown in the report, or ``None``.
 
         Returns:
             A fully populated ``MultimodalReport`` ready for rendering.
@@ -236,8 +136,12 @@ class MultimodalReport(EvaluationReport):
             )
         components.append(data_privacy_score)
 
-        pii_replay = PIIReplay()
-        if column_statistics and config is not None and config.get("pii_replay_enabled"):
+        pii_replay = PIIReplay(skipped_reason=pii_replay_skipped_reason)
+        if (
+            config is not None
+            and config.get("pii_replay_enabled")
+            and (column_statistics or config.get("pii_replay_columns"))
+        ):
             # PII Replay requires full df's. Make a one-off dataset for that call.
             pii_replay = PIIReplay.from_evaluation_datasets(
                 EvaluationDatasets.from_dataframes(
@@ -252,11 +156,9 @@ class MultimodalReport(EvaluationReport):
                 ),
                 config=config,
             )
-        # drop columns with assigned type "text" from pii_replay.
-        # TODO: This will be removed once text entities is added to the PII Replay section of the evaluation report.
-        pii_replay.pii_replay_data = [
-            datum for datum in pii_replay.pii_replay_data if datum.column_assigned_type != "text"
-        ]
+            # Configured columns can run after automatic detection failed; keep the failure in the report.
+            if pii_replay_skipped_reason is not None:
+                pii_replay = pii_replay.model_copy(update={"skipped_reason": pii_replay_skipped_reason})
         components.append(pii_replay)
 
         dataset_statistics = DatasetStatistics.from_evaluation_datasets(evaluation_datasets)
@@ -288,7 +190,10 @@ class MultimodalReport(EvaluationReport):
                 column_statistics=column_statistics,
                 enable_sampling=False,
             )
-            components.append(AutocorrelationSimilarity.from_evaluation_datasets(time_series_datasets, config))
+            components.extend(
+                component_cls.from_evaluation_datasets(time_series_datasets, config)
+                for component_cls in TIME_SERIES_COMPONENTS
+            )
 
         report = MultimodalReport(config=config, evaluation_datasets=evaluation_datasets, components=components)
         report.evaluation_datasets = evaluation_datasets

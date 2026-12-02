@@ -90,13 +90,13 @@ runs:
 
     - name: Set up Python ${{ inputs.python-version }}
       if: inputs.python-version != ''
-      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
 
     - name: Set up Python from .python-version
       if: inputs.python-version == ''
-      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version-file: ".python-version"
 
@@ -114,6 +114,10 @@ runs:
     - name: Install mise and dev tools (uv, ruff, ty, etc.)
       if: inputs.bootstrap-tools == 'true'
       shell: bash
+      env:
+        # Authenticated GitHub API calls avoid the 60 req/hr anonymous rate
+        # limit that aqua-backed tool installs hit on shared runner IPs.
+        GITHUB_TOKEN: ${{ github.token }}
       run: |
         MISE_REQUIRE_SIGNED_INSTALL=1 \
         MISE_GPG_KEY=24853EC9F655CE80B48E6C3A8B81C9D17413A06D \
@@ -126,7 +130,7 @@ runs:
 
     - name: Install uv (fallback when mise is skipped)
       if: inputs.bootstrap-tools != 'true'
-      uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       with:
         enable-cache: true
 

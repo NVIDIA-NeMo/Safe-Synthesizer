@@ -66,6 +66,11 @@ extra:
     default: latest
     alias: true
 
+# Keep the parallel Fern tree out of MkDocs output during migration.
+exclude_docs: |
+  fern/
+  **/*.mdx
+
 watch:
   - src/nemo_safe_synthesizer
   - docs/
@@ -178,9 +183,11 @@ nav:
       - Differential Privacy: tutorials/differential-privacy.ipynb
       - Time-Series Financial Transactions: tutorials/time-series-financial-transactions.ipynb
       - Healthcare Hospital Readmissions: tutorials/healthcare-hospital-readmissions.ipynb
+      - Review the PII Replacement Plan: tutorials/pii-replacement-review.ipynb
   - User Guide:
       - Getting Started: user-guide/getting-started.md
       - Running Safe Synthesizer: user-guide/running.md
+      - Customizing PII Replacement: user-guide/customize-pii-replacement.md
       - Docker: user-guide/docker.md
       - Kubernetes Job: user-guide/kubernetes.md
       - Private Workload Images: user-guide/private-workload-images.md
@@ -192,6 +199,7 @@ nav:
           - Environment Variables: user-guide/environment.md
       - Time-Series Metrics (beta):
           - Autocorrelation Similarity: user-guide/time-series-metrics/autocorrelation-similarity.md
+          - Window Membership Inference Protection: user-guide/time-series-metrics/window-membership-inference-protection.md
   - Developer Guide:
       - Architecture: developer-guide/architecture.md
       - Configuration Management: developer-guide/configuration_management.md

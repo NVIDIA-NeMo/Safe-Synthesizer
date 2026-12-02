@@ -7,6 +7,24 @@ Guide for AI agents (Cursor, Windsurf, Claude Code, etc.) working in the Safe-Sy
 
 This project loads local developer preferences from @AGENTS.local.md. You MUST read this file if it exists and give its instructions top priority.
 
+## Temporary requirement: MkDocs / Fern migration
+
+For documentation pages under `docs/`, agents MUST update the paired `.md` and
+`.mdx` files in the same change. They are independent sources with no automatic
+prose synchronization: `.md` serves production MkDocs, while `.mdx` serves Fern.
+Keep their content equivalent using each renderer's syntax. New prose pages need
+both formats and entries in `mkdocs.yml` and `docs/fern/versions/nightly.yml`.
+Do not remove legacy pages or MkDocs configuration during the migration.
+
+For tutorial notebooks, edit the `.ipynb` source and run
+`mise run docs:fern:notebooks`; review the generated MDX rather than editing it
+directly. Standalone maintainer/repository Markdown without an MDX counterpart
+does not need one. Do not update frozen release snapshots for routine changes.
+Verify both renderers with `mise run docs:build` and `mise run docs:fern:check`.
+See [the migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-update-both-formats)
+for the full authoring and cutover workflow. Keep this requirement until cutover
+and legacy-source cleanup are complete.
+
 ## Skills
 
 Repo-specific skills live in `.agents/skills/`; see `.agents/README.md` for the catalog. Read a skill when the task matches its scope instead of copying workflow details into this file.
@@ -54,12 +72,12 @@ Source code lives in `src/nemo_safe_synthesizer/`:
 | `cli/` | Click CLI, main entry point |
 | `config/` | Pydantic parameter models, SafeSynthesizerParameters |
 | `configurator/` | Pydantic-to-Click mapping, Parameter types, validators |
-| `data_processing/` | Holdout, actions, assembler, records, shared token budget (`budget.py`), shared column validators (`validation.py`) |
+| `data_processing/` | Holdout, actions, assembler, records, shared token budget (`budget.py`), shared column validators (`validation.py`), read-once CSV sources (`csv_source.py`) |
 | `evaluation/` | Evaluator, components (privacy, MI, AIA, PII replay), reports |
 | `generation/` | GeneratorBackend, VllmBackend, regex manager, batch gen |
 | `holdout/` | Train/test splitting |
 | `llm/` | Model loading, metadata, memory management |
-| `pii_replacer/` | NER-based PII detection and replacement |
+| `pii_replacer/` | PII replacement: plan discovery and validation (`planning/`), the OpenAI-compatible LLM client (`llm_client.py`), the managed local vLLM planning server (`local_inference/`), the `TabularPiiReplacer` entry point (`replacer.py`), and the structured and free-text replacement engine with its generators (`replacement/`) |
 | `privacy/` | DP transformers (Opacus integration) |
 | `sdk/` | SafeSynthesizer builder, library_builder |
 | `training/` | TrainingBackend, HuggingFace backend, timeseries_preprocessing (`timeseries_preprocessing.py`) |
