@@ -21,6 +21,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     DatasetProfile,
     ValueType,
     apply_value_types,
+    column_as_text,
     datetimes_to_text,
     format_for_output,
     missing_text_values,
@@ -114,7 +115,12 @@ class TestValueTypeRules:
             ("en_US", ValueType.DATETIME, "%m/%d/%Y"),
             ("de_DE", ValueType.DATETIME, "%d/%m/%Y"),
             ("en-GB.UTF-8", ValueType.DATETIME, "%d/%m/%Y"),
-            ("en", ValueType.TEXT, None),  # no region: can't tell
+            ("en", ValueType.DATETIME, "%m/%d/%Y"),  # CLDR's short date for en is M/d/yy
+            # A short date that starts with the year says nothing; the medium date decides.
+            ("en_CA", ValueType.DATETIME, "%m/%d/%Y"),  # y-MM-dd, then MMM d, y
+            ("sv_SE", ValueType.DATETIME, "%d/%m/%Y"),  # y-MM-dd, then d MMM y
+            ("ja_JP", ValueType.TEXT, None),  # every format starts with the year
+            ("xx_nope", ValueType.TEXT, None),  # unknown locale: can't tell
         ],
     )
     def test_ambiguous_day_and_month_follow_locale(
@@ -127,6 +133,44 @@ class TestValueTypeRules:
 
     def test_mixed_formats_stay_text(self) -> None:
         assert _read_one(["2024-01-15", "01/15/2024"])[1] == ValueType.TEXT
+
+
+@pytest.mark.unit
+class TestFormattedNumbers:
+    @pytest.mark.parametrize(
+        ("values", "locale", "value_type", "pattern", "numbers"),
+        [
+            (["$1,234.50", "$5", ""], None, ValueType.DECIMAL, "$#,##0.00", [1234.5, 5.0, pd.NA]),
+            (["$1,234,567", "$5"], None, ValueType.INTEGER, "$#,##0", [1234567, 5]),
+            (["12%", "5.5%"], None, ValueType.DECIMAL, "0.0%", [0.12, 0.055]),
+            (["1.5E3", "2.0E-1"], None, ValueType.DECIMAL, "0.0E0", [1500.0, 0.2]),
+            (["1.23E+05", "4.50E-03"], None, ValueType.DECIMAL, "0.00E+00", [123000.0, 0.0045]),
+            (["(5.00)", "1,234.00"], None, ValueType.DECIMAL, "#,##0.00;(#,##0.00)", [-5.0, 1234.0]),
+            (["1.234", "5"], "de_DE", ValueType.INTEGER, "#,##0", [1234, 5]),
+            (["1,5", "2,25"], "de_DE", ValueType.DECIMAL, "0.00", [1.5, 2.25]),
+        ],
+    )
+    def test_formatted_numbers_are_numbers(
+        self, values: list[str], locale: str | None, value_type: ValueType, pattern: str, numbers: list[object]
+    ) -> None:
+        converted, got_value_type, got_pattern = _read_one(values, locale=locale)
+        assert (got_value_type, got_pattern) == (value_type, pattern)
+        expected = pd.Series(numbers, dtype="Int64" if value_type == ValueType.INTEGER else "Float64", name="c")
+        pd.testing.assert_series_equal(converted, expected)
+
+    @pytest.mark.parametrize(
+        ("values", "locale"),
+        [
+            (["1,234", "5,678"], None),  # 1234 in English, 1.234 in German
+            (["Q1", "Q2"], None),
+            (["1.5", "2.25"], "de_DE"),  # in German, 1.5 is not a number
+        ],
+    )
+    def test_ambiguous_or_coded_values_stay_text(self, values: list[str], locale: str | None) -> None:
+        assert _read_one(values, locale=locale)[1] == ValueType.TEXT
+
+    def test_dot_decimal_locale_keeps_plain_decimal_rule(self) -> None:
+        assert _read_one(["1.5", "2.25"], locale="en_US")[1:] == (ValueType.DECIMAL, "0.00")
 
 
 @pytest.mark.unit
@@ -260,6 +304,42 @@ class TestRoundTrips:
         df, types = read_columns(text, from_text=True)
         written = format_for_output(df, types).to_csv(index=False)
         assert written == text.to_csv(index=False)
+
+    @pytest.mark.parametrize(
+        ("columns", "locale"),
+        [
+            (
+                {
+                    "price": ["$1,234.50", "$5.00", ""],
+                    "count": ["1,234,567", "5", "12"],
+                    "rate": ["12.5%", "5.0%", "0.1%"],
+                    "balance": ["(5.00)", "1,234.00", "0.25"],
+                },
+                None,
+            ),
+            (
+                {"price": ["1.234,50 €", "5,00 €", ""], "count": ["1.234", "5", "12"], "x": ["1,50", "2,25", ""]},
+                "de_DE",
+            ),
+        ],
+    )
+    def test_formatted_numbers_written_back(self, columns: dict[str, list[str]], locale: str | None) -> None:
+        text = pd.DataFrame(columns)
+        df, types = read_columns(text, from_text=True, locale=locale)
+        written = format_for_output(df, types, locale=locale).to_csv(index=False)
+        assert written == text.to_csv(index=False)
+
+    def test_generated_numbers_written_in_pattern(self) -> None:
+        _, types = read_columns(pd.DataFrame({"price": ["$1,234.50", "$5"]}), from_text=True)
+        generated = apply_value_types(pd.DataFrame({"price": [98765.4, np.nan]}), types)
+        assert format_for_output(generated, types)["price"].tolist()[0] == "$98,765.40"
+
+    def test_text_input_dataframe_gets_its_text_back(self) -> None:
+        df = pd.DataFrame({"price": ["1.234,50 €", "5,00 €"]})
+        converted, types = read_columns(df, from_text=False, locale="de_DE")
+        assert str(converted["price"].dtype) == "Float64"
+        restored = restore_input_dtypes(apply_value_types(converted, types), types, locale="de_DE")
+        assert restored["price"].tolist() == ["1.234,50 €", "5,00 €"]
 
     def test_generated_records_get_input_dtypes(self) -> None:
         _, types = read_columns(
@@ -462,6 +542,21 @@ class TestReplacedColumns:
         assert new_profile["patient_id"].value_type == ValueType.TEXT
         assert df["patient_id"].tolist() == fakes
 
+    def test_numbers_in_a_date_column_become_text(self) -> None:
+        df, profile = read_columns(pd.DataFrame({"day": ["2024-01-05", "2024-02-06"]}), from_text=True)
+        replaced = df.assign(day=[20240105, 20240206])
+        df, new_profile = retype_replaced_columns(replaced, df, profile, {"day"})
+        assert new_profile["day"].value_type == ValueType.TEXT
+        assert df["day"].tolist() == ["20240105", "20240206"]
+
+    def test_replaced_formatted_numbers_become_text_and_the_input_keeps_its_format(self) -> None:
+        df, profile = read_columns(pd.DataFrame({"price": ["1.234,50 €", "2,00 €"]}), from_text=True, locale="de_DE")
+        replaced = df.assign(price=pd.Series([4321.5, 7.0], dtype="Float64"))
+        converted, new_profile = retype_replaced_columns(replaced, df, profile, {"price"})
+        assert (new_profile["price"].value_type, new_profile["price"].pattern) == (ValueType.TEXT, None)
+        assert converted["price"].tolist() == ["4321.5", "7.0"]
+        assert column_as_text(df["price"], profile["price"], "de_DE").tolist() == ["1.234,50 €", "2,00 €"]
+
 
 @pytest.mark.unit
 class TestGeneratedEdgeCases:
@@ -554,6 +649,15 @@ class TestParquetObjectColumns:
         restored = restore_input_dtypes(apply_value_types(converted, profile), profile)
         assert restored["d"].tolist()[::2] == [datetime.date(2024, 1, 15), datetime.date(2024, 2, 1)]
         assert restored["amt"].tolist()[:2] == [decimal.Decimal("12.50"), decimal.Decimal("3.10")]
+
+    def test_decimals_ignore_the_data_locale(self) -> None:
+        # Python writes Decimals with a "." in every locale, so de_DE mustn't read 1.234 as 1234.
+        df = pd.DataFrame({"amt": [decimal.Decimal("1.234"), decimal.Decimal("5.678"), None]})
+        converted, profile = read_columns(df, from_text=False, locale="de_DE")
+        assert (profile["amt"].value_type, profile["amt"].pattern) == (ValueType.DECIMAL, "0.000")
+        assert converted["amt"].tolist()[:2] == [1.234, 5.678]
+        restored = restore_input_dtypes(apply_value_types(converted, profile), profile, locale="de_DE")
+        assert restored["amt"].tolist()[:2] == [decimal.Decimal("1.234"), decimal.Decimal("5.678")]
 
     def test_duplicate_column_names_raise_a_data_error(self) -> None:
         with pytest.raises(DataError, match="appear more than once: a"):

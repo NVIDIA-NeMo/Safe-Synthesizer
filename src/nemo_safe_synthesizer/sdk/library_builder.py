@@ -725,15 +725,17 @@ class SafeSynthesizer(ConfigBuilder):
             if self._dataset_profile[column.name].value_type != column.value_type:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
                 # input did, so evaluation compares text with text.
-                self._original_training_df = _with_column_as_text(self._original_training_df, column)
-                self._test_df = _with_column_as_text(self._test_df, column)
+                self._original_training_df = _with_column_as_text(
+                    self._original_training_df, column, self._data_locale()
+                )
+                self._test_df = _with_column_as_text(self._test_df, column, self._data_locale())
         return df
 
     def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
+        """Return ``df`` as it is written to a CSV file: dates and numbers in the input's formats, such as $1,234.50."""
         if self._dataset_profile is None:
             return df
-        return format_for_output(df, self._dataset_profile)
+        return format_for_output(df, self._dataset_profile, locale=self._data_locale())
 
     def _use_profile_timestamp_format(self) -> None:
         """Give time series the timestamp format found at load, unless the user set one.
@@ -1162,8 +1164,14 @@ class SafeSynthesizer(ConfigBuilder):
         )
         if self._dataset_profile is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
             # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
-            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._dataset_profile)
+            self.results.synthetic_data = restore_input_dtypes(
+                self.results.synthetic_data, self._dataset_profile, locale=self._data_locale()
+            )
         return self
+
+    def _data_locale(self) -> str | None:
+        """Return ``data.locale``, which picks the separators numbers are written with."""
+        return self._nss_config.data.locale if self._nss_config is not None else None
 
     def run(self, output_file: Path | str | None = None) -> None:
         """Run the full pipeline and save results.
@@ -1297,14 +1305,14 @@ def _plan_date_patterns(result: TransformResult) -> dict[str, str]:
 
 
 @overload
-def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
+def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile, locale: str | None) -> pd.DataFrame: ...
 @overload
-def _with_column_as_text(df: None, column: ColumnProfile) -> None: ...
-def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
+def _with_column_as_text(df: None, column: ColumnProfile, locale: str | None) -> None: ...
+def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile, locale: str | None) -> pd.DataFrame | None:
     """Return ``df`` with one column written as text the way the input wrote it."""
     if df is None or column.name not in df.columns:
         return df
-    return df.assign(**{column.name: column_as_text(df[column.name], column)})
+    return df.assign(**{column.name: column_as_text(df[column.name], column, locale)})
 
 
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
