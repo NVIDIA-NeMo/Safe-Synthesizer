@@ -22,7 +22,7 @@ present or remove both; an edit on one side cannot mask deletion of the other.
 docs/fern/ is Fern infrastructure, not prose, and is not checked. An MDX file
 with a corresponding .ipynb file does not require an .md companion. The Dev
 Notes index lists posts by hand in MDX, while the MkDocs blog plugin builds its
-list, so its .mdx may change alone.
+list, so its .mdx may be edited alone but not deleted alone.
 """
 
 from __future__ import annotations
@@ -74,7 +74,8 @@ def find_violations(*, base_files: set[str], changed: set[str]) -> list[str]:
     violations = []
     for stem in sorted({stem for path in changed if (stem := page_stem(path))}):
         md, mdx = f"{stem}.md", f"{stem}.mdx"
-        if mdx in changed and md not in changed and (stem in MDX_ONLY_EDITS or Path(f"{stem}.ipynb").is_file()):
+        exempt = (stem in MDX_ONLY_EDITS and Path(mdx).is_file()) or Path(f"{stem}.ipynb").is_file()
+        if mdx in changed and md not in changed and exempt:
             continue
         single_format_at_base = (md in base_files) != (mdx in base_files)
         if not single_format_at_base and (md in changed) != (mdx in changed):

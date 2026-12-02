@@ -51,17 +51,12 @@ def test_single_format_page_at_base_is_not_checked() -> None:
     assert pairs.find_violations(base_files=base, changed=base) == []
 
 
-@pytest.mark.parametrize(
-    ("changed", "expected"),
-    [
-        ({"docs/dev-notes/index.mdx"}, []),
-        ({"docs/dev-notes/index.md"}, ["docs/dev-notes/index.md changed but docs/dev-notes/index.mdx did not"]),
-    ],
-)
-def test_dev_notes_index_mdx_may_change_alone(changed: set[str], expected: list[str]) -> None:
+def test_dev_notes_index_markdown_cannot_change_alone() -> None:
     base = {"docs/dev-notes/index.md", "docs/dev-notes/index.mdx"}
 
-    assert pairs.find_violations(base_files=base, changed=changed) == expected
+    assert pairs.find_violations(base_files=base, changed={"docs/dev-notes/index.md"}) == [
+        "docs/dev-notes/index.md changed but docs/dev-notes/index.mdx did not"
+    ]
 
 
 def test_fern_infrastructure_and_non_docs_files_are_ignored() -> None:
@@ -129,7 +124,8 @@ def test_mixed_edit_delete_pair_fails(repo: Path, deleted_suffix: str, committed
     assert f"{remaining} exists but {deleted} is missing" in result.stderr
 
 
-def test_dev_notes_index_mdx_edit_cannot_mask_markdown_deletion(repo: Path) -> None:
+@pytest.fixture
+def dev_notes_index(repo: Path) -> Path:
     index = repo / "docs/dev-notes"
     index.mkdir(parents=True)
     for suffix in (".md", ".mdx"):
@@ -137,8 +133,27 @@ def test_dev_notes_index_mdx_edit_cannot_mask_markdown_deletion(repo: Path) -> N
     _git(repo, "add", ".")
     _git(repo, "commit", "--quiet", "-m", "docs: add dev notes index")
     _git(repo, "branch", "--quiet", "-f", "main")
-    (index / "index.md").unlink()
-    (index / "index.mdx").write_text("edited\n", encoding="utf-8")
+    return index
+
+
+@pytest.mark.parametrize(("deleted", "returncode"), [(False, 0), (True, 1)])
+def test_dev_notes_index_mdx_may_be_edited_but_not_deleted_alone(
+    repo: Path, dev_notes_index: Path, deleted: bool, returncode: int
+) -> None:
+    mdx = dev_notes_index / "index.mdx"
+    if deleted:
+        mdx.unlink()
+    else:
+        mdx.write_text("edited\n", encoding="utf-8")
+
+    result = _run_check(repo)
+
+    assert result.returncode == returncode, result.stderr
+
+
+def test_dev_notes_index_mdx_edit_cannot_mask_markdown_deletion(repo: Path, dev_notes_index: Path) -> None:
+    (dev_notes_index / "index.md").unlink()
+    (dev_notes_index / "index.mdx").write_text("edited\n", encoding="utf-8")
 
     result = _run_check(repo)
 
