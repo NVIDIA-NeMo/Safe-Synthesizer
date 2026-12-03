@@ -50,6 +50,10 @@ extend-exclude = [
     "docs/**/*.mdx",
     "skills/safe-synthesizer/BENCHMARK.md",
     "skills/safe-synthesizer/skill-card.md",
+    "tools/house_kit/",
+    "docs/fern/**/*.markdown",
+    "docs/fern/**/*.md",
+    "docs/fern/**/*.mdx",
 ]
 force-exclude = true
 

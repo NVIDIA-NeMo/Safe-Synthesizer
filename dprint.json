@@ -17,6 +17,10 @@
     "mise.lock",
     "LICENSE",
     "**/skill.oms.sig",
+    "tools/house_kit/",
+    "docs/fern/**/*.markdown",
+    "docs/fern/**/*.md",
+    "docs/fern/**/*.mdx",
     "docs/**/*.markdown",
     "docs/**/*.md",
     "docs/**/*.mdx",
@@ -48,6 +52,7 @@
     "node_modules",
     "site-packages",
     "venv",
-    "**/*.ipynb"
+    "**/*.ipynb",
+    ".mise/locks/**"
   ]
 }

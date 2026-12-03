@@ -12,6 +12,10 @@ exclude = [
     "mise.lock",
     "LICENSE",
     "**/skill.oms.sig",
+    "tools/house_kit/",
+    "docs/fern/**/*.markdown",
+    "docs/fern/**/*.md",
+    "docs/fern/**/*.mdx",
     "docs/**/*.markdown",
     "docs/**/*.md",
     "docs/**/*.mdx",
@@ -44,6 +48,7 @@ exclude = [
     "site-packages",
     "venv",
     "**/*.ipynb",
+    ".mise/locks/**",
 ]
 
 [MD004]
