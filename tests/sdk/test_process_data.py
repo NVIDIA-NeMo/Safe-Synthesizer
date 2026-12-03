@@ -31,6 +31,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, ValueType
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.results import GenerateJobResults
 from nemo_safe_synthesizer.generation.utils import GenerationStatus
@@ -310,7 +311,7 @@ class TestProcessDataPiiSeparation:
         fixture_process_data_setup_without_pii,
         fixture_workdir,
     ):
-        """Without PII replacement, no ``transformed_training.csv`` is written."""
+        """Without PII replacement, no ``transformed_training.parquet`` is written."""
         builder, train_split, test_split, _, _ = fixture_process_data_setup_without_pii
         _wire_process_data_mocks(
             mock_holdout_cls, mock_resolver_cls, mock_metadata_cls, builder, train_split, test_split
@@ -318,13 +319,13 @@ class TestProcessDataPiiSeparation:
 
         builder.process_data()
 
-        training_csv = fixture_workdir.dataset.training
-        assert training_csv.exists()
-        saved_training = pd.read_csv(training_csv)
+        training_path = fixture_workdir.dataset.training
+        assert training_path.exists()
+        saved_training = pd.read_parquet(training_path)
         pd.testing.assert_frame_equal(saved_training, train_split)
+        assert fixture_workdir.dataset.dataset_profile.exists()
 
-        transformed_csv = fixture_workdir.dataset.transformed_training
-        assert not transformed_csv.exists()
+        assert not fixture_workdir.dataset.transformed_training.exists()
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
@@ -343,8 +344,6 @@ class TestProcessDataPiiSeparation:
         # "F" appears only in the test split, so its built-in gender mapping
         # reaches the plan only when planning reads the full input.
         original_df["sex"] = ["female"] * (len(original_df) - 1) + ["F"]
-        train_split = original_df.head(100).copy()
-        test_split = original_df.tail(100).copy()
         resolved_pii = ReplacePiiConfig(
             sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
             replacement_plan=PiiReplacementPlan(
@@ -362,11 +361,19 @@ class TestProcessDataPiiSeparation:
             config=SafeSynthesizerParameters(replace_pii=resolved_pii),
             workdir=fixture_workdir,
         ).with_data_source(original_df)
-        mock_holdout_cls.return_value.train_test_split.return_value = (train_split, test_split)
+        splits: list[pd.DataFrame] = []
+
+        def split(loaded: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+            # Split the input as it was stored at load, with dates as datetimes, as Holdout does.
+            splits.extend([loaded.head(100).copy(), loaded.tail(100).copy()])
+            return splits[0], splits[1]
+
+        mock_holdout_cls.return_value.train_test_split.side_effect = split
         mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
         mock_metadata_cls.from_config.return_value = MagicMock()
 
         builder.process_data()
+        train_split, test_split = splits
 
         assert builder._original_training_df is not None
         assert builder._training_df is not None
@@ -378,9 +385,11 @@ class TestProcessDataPiiSeparation:
         assert builder._column_statistics is not None
         assert builder._column_statistics["patient_name"].detected_entity_counts == {"full_name": len(train_split)}
         assert builder._pii_replacer_time is not None
-        pd.testing.assert_frame_equal(pd.read_csv(fixture_workdir.dataset.training), train_split)
-        pd.testing.assert_frame_equal(pd.read_csv(fixture_workdir.dataset.transformed_training), builder._training_df)
-        pd.testing.assert_frame_equal(pd.read_csv(fixture_workdir.dataset.test), test_split.reset_index(drop=True))
+        pd.testing.assert_frame_equal(pd.read_parquet(fixture_workdir.dataset.training), train_split)
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(fixture_workdir.dataset.transformed_training), builder._training_df
+        )
+        pd.testing.assert_frame_equal(pd.read_parquet(fixture_workdir.dataset.test), test_split.reset_index(drop=True))
         persisted = SafeSynthesizerParameters.from_yaml(
             fixture_workdir.run_dir / "safe-synthesizer-config.yaml"
         ).replace_pii
@@ -392,6 +401,62 @@ class TestProcessDataPiiSeparation:
         # A full pipeline run also leaves the reviewable plan file, naming the sampler it was written for.
         plan_file = (fixture_workdir.run_dir / "pii_replacement_plan.yaml").read_text()
         assert plan_file.startswith("# PII replacement plan for this dataset, written for the faker sampler")
+
+    @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
+    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
+    @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")
+    @patch("nemo_safe_synthesizer.holdout.holdout.Holdout")
+    def test_process_data_reads_replaced_columns_as_replacement_wrote_them(
+        self,
+        mock_holdout_cls,
+        mock_resolver_cls,
+        mock_metadata_cls,
+        mock_preflight,
+        fixture_workdir: Workdir,
+    ) -> None:
+        """An INTEGER ID replaced with ``PT-######`` and dates replaced in another format don't crash or go blank."""
+        rows = 12
+        original_df = pd.DataFrame(
+            {
+                "patient_id": [str(10000 + i) for i in range(rows)],
+                "dob": [f"{month:02d}/{month + 12:02d}/1980" for month in range(1, rows + 1)],
+                "visits": [str(i % 3) for i in range(rows)],
+            }
+        )
+        resolved_pii = ReplacePiiConfig(
+            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
+            replacement_plan=PiiReplacementPlan(
+                columns_to_replace=[
+                    PiiColumnPlan(
+                        column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="PT-######"
+                    ),
+                    PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%Y-%m-%d"),
+                ],
+            ),
+        )
+        builder = SafeSynthesizer(
+            config=SafeSynthesizerParameters(replace_pii=resolved_pii),
+            workdir=fixture_workdir,
+        ).with_data_source(original_df)
+        mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
+        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
+        mock_metadata_cls.from_config.return_value = MagicMock()
+
+        builder.process_data()
+
+        assert builder._dataset_profile is not None
+        assert builder._training_df is not None
+        assert builder._dataset_profile["patient_id"].value_type == ValueType.TEXT
+        # The original split holds the input's IDs as text too, so evaluation compares text with text.
+        assert builder._original_training_df is not None
+        assert builder._original_training_df["patient_id"].tolist()[0] == "10000"
+        assert builder._training_df["patient_id"].str.startswith("PT-").all()
+        assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
+        assert builder._training_df["dob"].notna().all()
+        # Counts still describe the input, and the saved profile has the new value types.
+        assert builder._dataset_profile["patient_id"].stats.unique_count == rows
+        saved = DatasetProfile.load(fixture_workdir.dataset.dataset_profile)
+        assert saved["patient_id"].value_type == ValueType.TEXT
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
@@ -651,7 +716,7 @@ class TestLoadFromSavePath:
     ) -> tuple[Workdir, pd.DataFrame, pd.DataFrame]:
         """Create a workdir with cached dataset files on disk.
 
-        Writes the original training data to ``training.csv``.
+        Writes the original training data to ``training.parquet``.
         """
         workdir = Workdir(base_path=tmp_path, config_name="test", dataset_name="data")
         workdir.ensure_directories()
@@ -661,8 +726,8 @@ class TestLoadFromSavePath:
             workdir,
         )
 
-        train_split.to_csv(workdir.dataset.training, index=False)
-        test_split.to_csv(workdir.dataset.test, index=False)
+        train_split.to_parquet(workdir.dataset.training, index=False)
+        test_split.to_parquet(workdir.dataset.test, index=False)
 
         # Write minimal config so load_from_save_path can parse it
         config = SafeSynthesizerParameters()
@@ -685,7 +750,7 @@ class TestLoadFromSavePath:
         fixture_sample_patient_dataframe,
         fixture_sample_patient_redacted_dataframe,
     ):
-        """``training.csv`` is loaded into ``_original_training_df`` in the resume flow."""
+        """``training.parquet`` is loaded into ``_original_training_df`` in the resume flow."""
         workdir, train_split, _ = self._prepare_workdir(
             tmp_path,
             fixture_sample_patient_dataframe,
@@ -1063,12 +1128,12 @@ class TestLoadFromSavePathHoldoutZero:
         tmp_path: Path,
         fixture_sample_patient_dataframe: pd.DataFrame,
     ) -> tuple[Workdir, pd.DataFrame]:
-        """Create a workdir with only training.csv (no test.csv), simulating holdout=0."""
+        """Create a workdir with only a training split (no test split), simulating holdout=0."""
         workdir = Workdir(base_path=tmp_path, config_name="test", dataset_name="data")
         workdir.ensure_directories()
 
         train_split = fixture_sample_patient_dataframe.copy()
-        train_split.to_csv(workdir.dataset.training, index=False)
+        train_split.to_parquet(workdir.dataset.training, index=False)
 
         config = SafeSynthesizerParameters()
         config_path = workdir.config
@@ -1124,45 +1189,14 @@ class TestLoadFromSavePathHoldoutZero:
         tmp_path,
         fixture_sample_patient_dataframe,
     ):
-        """Resume succeeds when ``test.csv`` does not exist on disk.
+        """Resume succeeds when ``test.parquet`` does not exist on disk.
 
-        Prepares a workdir that only contains ``training.csv`` (no
-        ``test.csv``), simulating a new run with ``holdout=0``.  Verifies
+        Prepares a workdir that only contains ``training.parquet`` (no
+        ``test.parquet``), simulating a run with ``holdout=0``.  Verifies
         that ``load_from_save_path`` loads the training split, sets
         ``_test_df`` to ``None``, and marks the load as complete.
         """
         workdir, train_split = self._prepare_workdir_no_holdout(tmp_path, fixture_sample_patient_dataframe)
-        mock_metadata_cls.from_metadata_json.return_value = MagicMock()
-
-        builder = SafeSynthesizer(config=SafeSynthesizerParameters(), workdir=workdir)
-        builder.load_from_save_path()
-
-        assert builder._original_training_df is not None
-        pd.testing.assert_frame_equal(builder._original_training_df, train_split)
-        assert builder._test_df is None
-        assert builder._loaded_from_save_path is True
-
-    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
-    def test_load_handles_empty_test_csv_from_old_runs(
-        self,
-        mock_metadata_cls,
-        tmp_path,
-        fixture_sample_patient_dataframe,
-    ):
-        """Resume succeeds when ``test.csv`` is an empty 0-byte file.
-
-        Before the fix, ``process_data`` called ``touch()`` to create an
-        empty ``test.csv`` when there was no holdout.  Saved run directories
-        from those older runs still have the empty file on disk.  This test
-        ensures ``load_from_save_path`` treats it the same as a missing file
-        rather than crashing with ``EmptyDataError``.
-        """
-        workdir, train_split = self._prepare_workdir_no_holdout(tmp_path, fixture_sample_patient_dataframe)
-        # Simulate old behavior: empty 0-byte test.csv
-        test_csv = workdir.dataset.test
-        assert isinstance(test_csv, Path)
-        test_csv.touch()
-
         mock_metadata_cls.from_metadata_json.return_value = MagicMock()
 
         builder = SafeSynthesizer(config=SafeSynthesizerParameters(), workdir=workdir)

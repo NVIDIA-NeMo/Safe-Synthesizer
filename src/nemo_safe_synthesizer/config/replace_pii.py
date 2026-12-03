@@ -121,6 +121,10 @@ class EntityType(StrEnum):
     COUNTRY = "country"
     ORGANIZATION = "organization"
 
+    # No known meaning: the column profile's entity type when no other type fits. Identify-only, and not
+    # offered to the LLM planner, whose answer for such a column is still "no entity".
+    OTHER = "other"
+
 
 DataToSamplerValueMapping = dict[str, dict[str, list[str]]]
 """Dependency-column values mapped to values understood by one sampler.
@@ -322,6 +326,13 @@ ENTITIES: tuple[Entity, ...] = (
         action=EntityAction.IDENTIFY_ONLY,
         can_condition=True,
         description="The name of a company, institution, or other organization.",
+    ),
+    # No known meaning; never replaced.
+    Entity(
+        EntityType.OTHER,
+        action=EntityAction.IDENTIFY_ONLY,
+        can_condition=False,
+        description="A column with no known meaning: none of the other entity types fits.",
     ),
 )
 

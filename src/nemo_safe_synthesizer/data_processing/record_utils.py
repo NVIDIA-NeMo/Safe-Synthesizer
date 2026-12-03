@@ -11,25 +11,45 @@ from __future__ import annotations
 
 import calendar
 import json
+import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from csv import QUOTE_NONNUMERIC
 from dataclasses import dataclass, field
 from datetime import datetime
-from io import StringIO
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import jsonschema
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from ..observability import get_logger
 from .records.json_types import JsonSchema, JsonValue, is_json_object
+
+if TYPE_CHECKING:
+    from datasets import Dataset
 
 RECORD_REGEX_PATTERN = r"{.+?}(?:\r?\n|$)"
 RECORD_REGEX_PATTERN_LOOKAHEAD = r"{.+?}(?=\r?\n|$)"
 
 logger = get_logger()
+
+_INT64_MIN, _UINT64_MAX = -(2**63), 2**64 - 1
+# A day inside pandas' datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
+_DATETIME_MIN = datetime(1677, 9, 22)
+_DATETIME_MAX = datetime(2262, 4, 10)
+# Errors pyarrow raises for a column it can't store as it is: mixed types, text that isn't valid UTF-8,
+# and integers beyond 64 bits.
+_PARQUET_ERRORS = (pa.ArrowException, UnicodeError, OverflowError)
+
+DATETIME_PATTERNS_KEY = "x-nss-datetime-patterns"
+"""Key of the validation schema that maps DATETIME columns to their strftime patterns.
+
+JSON Schema ignores unknown keywords, so the key affects only ``extract_and_validate_records``.
+It is added to the processor's copy of the schema, never to the one sent to structured generation.
+"""
 
 RecordDict = dict[str, Any]
 RecordMapping = Mapping[str, Any]
@@ -149,7 +169,7 @@ def is_safe_for_float_conversion(value: JsonValue) -> bool:
 
 
 def check_record_for_large_numbers(record: RecordMapping) -> str | None:
-    """Check if a record contains any numbers that would cause float64 overflow.
+    """Check if a record contains any numbers that would cause float64 or int64 overflow.
 
     Args:
         record: Dictionary of field names to values.
@@ -163,6 +183,10 @@ def check_record_for_large_numbers(record: RecordMapping) -> str | None:
             # If a column contains a value that is too large to convert to float64,
             # then the entire record is invalid
             return f"Value {value} in field '{key}' is too large to convert to float64"
+        if isinstance(value, int) and not isinstance(value, bool) and not _INT64_MIN <= value <= _UINT64_MAX:
+            # pandas and Parquet can't store it; the message leaves out the value, so logs carry no data. The
+            # unsigned range is allowed for uint64 input columns, such as hashes.
+            return f"An integer in field '{key}' is too large to store as a 64-bit integer"
 
     return None
 
@@ -308,6 +332,29 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
     return dt.hour * 3600 + dt.minute * 60 + dt.second
 
 
+def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[str, str] | None:
+    """Return an error if a DATETIME value doesn't parse with its column's pattern, such as February 30.
+
+    ``patterns`` maps column names to strftime patterns, as ``create_processor`` stores them in the
+    validation schema under ``DATETIME_PATTERNS_KEY``. The message names the column and pattern but
+    not the value, so logs carry no data.
+    """
+    if not isinstance(patterns, Mapping):
+        return None
+    for column, pattern in patterns.items():
+        value = record.get(str(column))
+        if value is None:
+            continue
+        try:
+            parsed = datetime.strptime(str(value), str(pattern).replace("%!z", "%z"))
+        except ValueError:
+            return (f"Value in column {column!r} is not a valid date in the format {pattern!r}", "Invalid date")
+        if not _DATETIME_MIN < parsed.replace(tzinfo=None) < _DATETIME_MAX:
+            # pandas datetimes span the years 1677 to 2262; a date outside them would be left blank.
+            return (f"Value in column {column!r} is a date outside the years 1677 to 2262", "Invalid date")
+    return None
+
+
 def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[RecordDict | None, tuple[str, str] | None]:
     """Parse JSON string and validate against schema.
 
@@ -327,6 +374,9 @@ def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[Rec
             return None, ("Object contains a value that is not valid JSON", "Invalid JSON value")
 
         jsonschema.validate(matched_dict, schema)
+
+        if date_error := _check_datetime_patterns(matched_dict, schema.get(DATETIME_PATTERNS_KEY)):
+            return None, date_error
 
         error_msg = check_record_for_large_numbers(matched_dict)
         if error_msg:
@@ -525,36 +575,112 @@ def extract_and_validate_timeseries_records(
 
 
 def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a DataFrame of generated records via a CSV round-trip.
+    """Return generated records as object columns, with ``NaN`` for every missing value.
 
-    Serializes to CSV and reads back to standardize missing-value
-    representations (NaN/None/NA) across mixed-type columns. Falls back
-    to ignoring encoding errors if the initial round-trip fails.
+    Each value keeps the type it was parsed with, so an ID beyond 2**53 keeps every digit and
+    ``"02054"`` stays text. ``apply_value_types`` then gives each column its value type from the dataset
+    profile. Characters that aren't valid UTF-8, such as the lone surrogates a model sometimes
+    writes, are dropped from text, so the records can be written to a file.
 
     Args:
         dataframe: DataFrame to normalize.
 
     Returns:
-        DataFrame with missing values normalized and invalid UTF-8 characters
-        dropped.
+        DataFrame with missing values normalized.
     """
-    # HACK: Handle NaN/None/NA values with mixed types by
-    # normalizing through pandas csv io format, which will match
-    # the format in reports generated via the nss client.
+    result = dataframe.astype(object)
+    result = result.where(result.notna(), np.nan)
+    for name in result.columns:
+        column = result[name]
+        if any(isinstance(value, str) for value in column):
+            # Built as object directly: map() would re-infer the dtype and turn an int next to a blank into a float.
+            result[name] = pd.Series([_valid_utf8(value) for value in column], index=column.index, dtype=object)
+    return result
+
+
+def _valid_utf8(value: object) -> object:
+    """Return text without characters that aren't valid UTF-8; other values as they are."""
+    return value.encode("utf-8", errors="ignore").decode("utf-8") if isinstance(value, str) else value
+
+
+def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
+    """Write ``dataframe`` to a Parquet file, keeping each column's type.
+
+    A column Parquet can't hold as it is, such as one that mixes numbers and text, is written
+    as text instead.
+    """
     try:
-        # try without trying to resolve utf-8 issues first
-        return pd.read_csv(StringIO(dataframe.to_csv(index=False, quoting=QUOTE_NONNUMERIC)))
-    except Exception as exc_info:
-        msg = (
-            "An exception was raised while normalizing the pandas dataframe with records generated for Safe Synth. "
-            "Retrying with flags to ignore encoding errors."
+        dataframe.to_parquet(path, index=False)
+    except _PARQUET_ERRORS as exc_info:
+        logger.warning(
+            f"Some values in {path.name} could not be stored with their types; storing those columns as text",
+            extra={"error": str(exc_info)},
         )
-        logger.error(msg, exc_info=exc_info)
-        return pd.read_csv(
-            StringIO(dataframe.to_csv(index=False, quoting=QUOTE_NONNUMERIC)),
-            encoding="utf-8",
-            encoding_errors="ignore",
-        )
+        _with_text_object_columns(dataframe).to_parquet(path, index=False)
+
+
+def read_parquet(source: Path) -> pd.DataFrame:
+    """Read a Parquet file written by ``write_parquet``, with ``NaN`` for missing text as a CSV read gives.
+
+    Parquet reads missing values in text columns back as ``None``; they become ``NaN``, so every
+    missing value looks the same whether a DataFrame came from a CSV or from Parquet.
+    """
+    result = pd.read_parquet(source)
+    for name in result.select_dtypes(include="object").columns:
+        result[name] = result[name].where(result[name].notna(), np.nan)
+    return result
+
+
+_NULLABLE_INTEGERS = {
+    pa.int8(): pd.Int8Dtype(),
+    pa.int16(): pd.Int16Dtype(),
+    pa.int32(): pd.Int32Dtype(),
+    pa.int64(): pd.Int64Dtype(),
+    pa.uint8(): pd.UInt8Dtype(),
+    pa.uint16(): pd.UInt16Dtype(),
+    pa.uint32(): pd.UInt32Dtype(),
+    pa.uint64(): pd.UInt64Dtype(),
+}
+
+
+def _with_text_object_columns(dataframe: pd.DataFrame) -> pd.DataFrame:
+    """Return ``dataframe`` with each object column Parquet can't hold written as valid UTF-8 text.
+
+    Columns Parquet can hold keep their values, so one bad text value doesn't turn an integer
+    column into text. Missing values stay missing.
+    """
+    result = dataframe.copy(deep=False)
+    for name in dataframe.columns:
+        column = dataframe[name]
+        if column.dtype == object and not _fits_parquet(column):
+            text = column.astype(str).str.encode("utf-8", errors="ignore").str.decode("utf-8")
+            result[name] = text.where(column.notna())
+    return result
+
+
+def _fits_parquet(column: pd.Series) -> bool:
+    """Return whether Parquet can hold an object column's values as they are."""
+    try:
+        pa.array(column, from_pandas=True)
+    except _PARQUET_ERRORS:
+        return False
+    return True
+
+
+def dataset_to_pandas(dataset: Dataset) -> pd.DataFrame:
+    """Return a Hugging Face dataset as a DataFrame, keeping integer columns with blanks as integers.
+
+    ``Dataset.to_pandas`` reads an integer column with missing values back as floats, so
+    ``12345`` would be written to the model as ``12345.0``. Such columns become the matching
+    nullable pandas type, such as ``Int64`` or ``UInt64``; every other column is as
+    ``Dataset.to_pandas`` returns it.
+    """
+    table = dataset.with_format("arrow")[:]
+    df = table.to_pandas()
+    for name, column in zip(table.column_names, table.columns):
+        if pa.types.is_integer(column.type) and column.null_count > 0:
+            df[name] = column.to_pandas(types_mapper=_NULLABLE_INTEGERS.get)
+    return df
 
 
 def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping) -> str:
@@ -567,7 +693,47 @@ def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordM
         The JSONL string.
     """
     if isinstance(records, pd.DataFrame):
-        return records.to_json(orient="records", lines=True, force_ascii=False)
-    if isinstance(records, list | Mapping):
-        return pd.DataFrame(records).to_json(orient="records", lines=True, force_ascii=False)
-    raise ValueError(f"Unsupported type: {type(records)}")
+        frame = records
+    elif isinstance(records, list | Mapping):
+        # Object columns keep each value's own type, so an integer column with a blank stays [1, None]
+        # instead of becoming the floats [1.0, NaN], which would be written as 1.0.
+        frame = pd.DataFrame(records, dtype=object)
+    else:
+        raise ValueError(f"Unsupported type: {type(records)}")
+    plain = _plain_jsonl(frame.astype(object))
+    return plain if plain is not None else frame.to_json(orient="records", lines=True, force_ascii=False)
+
+
+def _plain_jsonl(frame: pd.DataFrame) -> str | None:
+    r"""Write an object DataFrame of plain JSON values as JSONL, or return None if a value isn't one.
+
+    Floats are written in their shortest exact positional form, such as ``0.123456789012`` and
+    ``0.00005``; ``to_json`` keeps only 10 decimal places, or prints binary noise such as
+    ``33.329999999999998`` at more. The rest of the text is what ``to_json`` writes: no spaces and
+    ``/`` escaped as ``\/``. A value such as a datetime returns None, so the caller falls back to
+    ``to_json``.
+    """
+    keys = [json.dumps(str(name), ensure_ascii=False) for name in frame.columns]
+    lines = []
+    for row in frame.itertuples(index=False, name=None):
+        fields = []
+        for key, raw in zip(keys, row):
+            value = _json_value(raw)
+            if isinstance(value, float):
+                text = np.format_float_positional(value, trim="0")
+            else:
+                try:
+                    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+                except (TypeError, ValueError):
+                    return None
+            fields.append(f"{key}:{text}")
+        lines.append("{" + ",".join(fields) + "}\n")
+    # "/" appears in JSON text only inside strings, where to_json escapes it.
+    return "".join(lines).replace("/", "\\/")
+
+
+def _json_value(value: object) -> object:
+    """Return ``value`` with every kind of missing value, and infinities as to_json writes them, as None."""
+    if value is None or value is pd.NA or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    return value

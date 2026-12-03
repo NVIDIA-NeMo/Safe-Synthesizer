@@ -355,9 +355,11 @@ class TestWorkdir:
     def test_dataset_files(self, workdir: Workdir):
         """Dataset directory contains expected files."""
         ds = workdir.dataset
-        assert ds.training == ds.path / "training.csv"
-        assert ds.test == ds.path / "test.csv"
+        assert ds.training == ds.path / "training.parquet"
+        assert ds.test == ds.path / "test.parquet"
         assert ds.validation == ds.path / "validation.csv"
+        assert ds.transformed_training == ds.path / "transformed_training.parquet"
+        assert ds.dataset_profile == ds.path / "dataset_profile.json"
 
     # =========================================================================
     # Convenience aliases

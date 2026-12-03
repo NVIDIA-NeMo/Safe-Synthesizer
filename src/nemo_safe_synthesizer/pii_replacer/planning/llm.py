@@ -14,10 +14,10 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any, Literal, TypeVar, cast
+from typing import Annotated, Any, Literal, TypeVar, cast
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, create_model
 
 from ...config.replace_pii import (
     ENTITIES,
@@ -85,11 +85,21 @@ class _StructuredResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+# The entity types the planner may answer with: every one but ``other``, the column profile's "no known
+# meaning", which the planner answers with no entity type instead. Only the schema sent to the LLM changes.
+_PlannerEntityType = Annotated[
+    EntityType,
+    WithJsonSchema(
+        {"type": "string", "enum": [entity.value for entity in EntityType if entity is not EntityType.OTHER]}
+    ),
+]
+
+
 class _ProposedClassification(_StructuredResponse):
     """One LLM entity-type classification; its pattern comes from a separate request."""
 
     column_name: str
-    entity_type: EntityType | None
+    entity_type: _PlannerEntityType | None
 
 
 class _ClassificationResponse(_StructuredResponse):
@@ -217,7 +227,12 @@ def _profile_batches(profiles: Sequence[ColumnProfile]) -> list[list[dict[str, o
 
 
 def _entity_catalog() -> list[dict[str, object]]:
-    return [{"entity_type": entity.entity_type.value, "description": entity.description} for entity in ENTITIES]
+    # ``other`` is the column profile's "no known meaning"; the planner still answers that with no entity type.
+    return [
+        {"entity_type": entity.entity_type.value, "description": entity.description}
+        for entity in ENTITIES
+        if entity.entity_type is not EntityType.OTHER
+    ]
 
 
 def _pattern_syntax(entity_type: EntityType | None) -> str | None:

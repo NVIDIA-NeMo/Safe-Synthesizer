@@ -248,7 +248,9 @@ class Batch:
         """
         valid = [resp.valid_records for resp in self._responses]
         flat_records = [record for records in valid for record in records]
-        df = pd.DataFrame.from_records(flat_records)
+        # Object columns keep each value as parsed, so an integer column with blanks isn't made float, which
+        # would change the last digits of IDs beyond 2**53.
+        df = pd.DataFrame(flat_records, dtype=object)
         return None if df.empty else normalize_dataframe(df)
 
     def log_summary(self, detailed_errors: bool = False) -> None:

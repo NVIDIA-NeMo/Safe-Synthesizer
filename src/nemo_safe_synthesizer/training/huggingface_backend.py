@@ -43,6 +43,7 @@ from ..config.autoconfig import AutoConfigResolver
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
+from ..data_processing.record_utils import dataset_to_pandas
 from ..defaults import (
     DEFAULT_VALID_RECORD_EVAL_BATCH_SIZE,
     EVAL_STEPS,
@@ -710,9 +711,7 @@ class HuggingFaceBackend(TrainingBackend):
         if self.training_dataset is None:
             raise DataError("training_dataset must be set before preparing training data")
 
-        training_df = self.training_dataset.to_pandas()
-        if not isinstance(training_df, pd.DataFrame):
-            raise DataError("Expected DataFrame from to_pandas(), got an iterator")
+        training_df = dataset_to_pandas(self.training_dataset)
 
         self.params = AutoConfigResolver(training_df, self.params).resolve()
 

@@ -327,7 +327,8 @@ def test_normalize_dataframe_carriage_return():
         ]
     )
     normalized_df = normalize_dataframe(df)
-    pd.testing.assert_frame_equal(df, normalized_df)
+    # Values keep their parsed types in object columns; apply_value_types types them later.
+    pd.testing.assert_frame_equal(df.astype(object), normalized_df)
 
     # Ensure the normalized DataFrame writes successfully using our csv writer.
     _run_csv_writer(normalized_df)

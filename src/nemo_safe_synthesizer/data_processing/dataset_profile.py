@@ -1,0 +1,1128 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The dataset profile: each column's value type, read from raw text at load so no value is lost.
+
+Columns are classified once, at load, and every later step reads the saved ``DatasetProfile``
+instead of guessing again. Four steps fill in each ``ColumnProfile``; code and docs refer to
+them by these names:
+
+- Value type detection (``read_columns``, in this module): reads the raw text and sets ``value_type``, the
+  format ``pattern`` and the counts in ``stats``.
+- Rule-based classification: sets ``entity_type`` from rules on the values and the column name.
+- LLM classification: the PII planner revises ``entity_type``.
+- Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
+
+Only value type detection runs so far; the other fields keep their defaults.
+
+Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
+(``CsvSource.read_text``), and each column is converted on its own. Spaces around a number or
+date are ignored. The first rule that matches wins:
+
+- ``EMPTY``: no non-empty values.
+- ``INTEGER``: every value is a whole number with no leading zero or ``+`` sign. Stored as pandas
+  ``Int64``, so blanks stay blank and ``12345`` is never written back as ``12345.0``. A ZIP code
+  such as ``02054`` fails and stays text.
+- ``DECIMAL``: every value is a plain decimal number with at most 15 significant digits. Stored as
+  pandas ``Float64``; the most decimal places any value has is saved as the column's pattern, such
+  as ``0.00``, so only added trailing zeros can change on output.
+- ``DATETIME``: one strftime format reads every value and prints it back exactly, and every value
+  has the same UTC offset, or none. Stored as pandas ``datetime64``, with the format saved as the
+  column's pattern. ``datetimes_to_text`` writes the values back exactly as they appeared, for the
+  steps that read text: PII replacement, preflight, training and output. All-digit values such
+  as ``20240115`` never match.
+- ``TEXT``: anything else.
+
+Input columns already stored as pandas ``category`` (Parquet files and SDK DataFrames) are
+converted to their base type at load, and ``restore_input_dtypes`` turns them back on output.
+
+Example:
+    text = CsvSource.load("patients.csv").read_text()
+    df, profile = read_columns(text, from_text=True)
+    profile["zip"].value_type  # ValueType.TEXT, values such as "02054" kept as written
+"""
+
+from __future__ import annotations
+
+import datetime
+import decimal
+import math
+import random
+import re
+import warnings
+from collections.abc import Collection, Mapping
+from enum import StrEnum
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
+from pydantic import BaseModel, Field
+
+from ..config.replace_pii import EntityType
+from ..errors import DataError
+from ..observability import get_logger
+from .actions.dates import strftime_extra
+
+__all__ = [
+    "DEFAULT_MISSING_TEXT",
+    "ColumnStats",
+    "ColumnProfile",
+    "DatasetProfile",
+    "ValueType",
+    "MissingText",
+    "apply_value_types",
+    "column_as_text",
+    "datetimes_to_text",
+    "format_for_output",
+    "missing_text_values",
+    "read_columns",
+    "restore_input_dtypes",
+    "retype_replaced_columns",
+    "strptime_pattern",
+]
+
+logger = get_logger(__name__)
+
+MAX_DECIMAL_SIGNIFICANT_DIGITS = 15
+"""Most significant digits a ``DECIMAL`` value may have; ``Float64`` holds 15 exactly."""
+
+RULE_PROBE_SIZE = 1000
+"""Distinct values the INTEGER and DECIMAL rules check first; the whole column is checked only if these pass."""
+
+DATETIME_SAMPLE_SIZE = 50
+"""Distinct values sampled to propose candidate date formats; every value must then round trip."""
+
+DEFAULT_MISSING_TEXT = frozenset(
+    {
+        "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN",
+        "<NA>", "N/A", "NA", "NULL", "NaN", "None", "n/a", "nan", "null",
+    }
+)  # fmt: skip
+"""Cell texts ``pd.read_csv`` reads as missing by default, besides the empty cell."""
+
+_INTEGER_RE = r"-?(?:0|[1-9][0-9]*)"
+_DECIMAL_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
+_NEGATIVE_ZERO_RE = r"-0+(?:\.0+)?"
+_INT64_MIN, _INT64_MAX = np.iinfo(np.int64).min, np.iinfo(np.int64).max
+# The strftime codes pandas puts in a guessed format for the day, month and year. They don't parse anything;
+# reading where they sit in a guessed format tells day-first from month-first formats, and finds
+# year-day-month guesses to drop.
+_DAY_DIRECTIVES = ("%d",)
+_MONTH_DIRECTIVES = ("%m", "%b", "%B")
+_YEAR_DIRECTIVES = ("%Y", "%y")
+# CLDR regions whose short date format puts the month before the day; every other region puts the
+# day first. Used only to break a day-first versus month-first tie, as for 01/02/2024.
+_MONTH_FIRST_REGIONS = frozenset({"US", "PH", "AS", "GU", "MP", "PR", "UM", "VI", "FM", "MH", "PW"})
+_TEXT_DTYPES = ("object", "string", "str")
+# A day inside pandas' nanosecond datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
+_NANOSECOND_MIN = pd.Timestamp("1677-09-22")
+_NANOSECOND_MAX = pd.Timestamp("2262-04-10")
+# ``input_dtype`` of an object column of Python dates or Decimals, as Parquet date and decimal columns read.
+_DATE_KIND = "object[date]"
+_DECIMAL_KIND = "object[decimal]"
+
+
+class ValueType(StrEnum):
+    """How a column's values are stored, set by value type detection.
+
+    Only a column PII replacement rewrites can change value type, by the rules in ``retype_replaced_columns``.
+    """
+
+    TEXT = "text"
+    """Anything else, such as codes, names and free text. Stored as Python strings."""
+
+    INTEGER = "integer"
+    """Whole numbers with no leading zero or ``+`` sign. Stored as pandas ``Int64``."""
+
+    DECIMAL = "decimal"
+    """Plain decimal numbers. Stored as pandas ``Float64``; the decimal places are the pattern."""
+
+    DATETIME = "datetime"
+    """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
+    ``datetime64`` when read from text; ``datetimes_to_text`` writes them back with the pattern."""
+
+    EMPTY = "empty"
+    """Every value is missing."""
+
+
+class ColumnStats(BaseModel):
+    """Counts of a column's values, taken at load; other code decides what they mean."""
+
+    non_null_count: int = Field(description="Number of non-empty values.")
+    null_count: int = Field(description="Number of missing values.")
+    unique_count: int = Field(description="Number of distinct non-empty values.")
+    singleton_count: int = Field(description="Number of distinct non-empty values that appear exactly once.")
+    mean_spaces: float = Field(description="Average number of spaces per non-empty text value; 0 for numbers.")
+
+
+class ColumnProfile(BaseModel):
+    """One column's profile. Holds no data values, so it is safe to save in the workdir.
+
+    Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
+    ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column
+    flags, which set ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``, don't
+    run yet, so those fields keep their defaults.
+    """
+
+    name: str = Field(description="Column name.")
+    value_type: ValueType = Field(
+        description=(
+            "How the column's values are stored. Set by value type detection at load; changed only when PII "
+            "replacement rewrites the column, by fixed rules."
+        )
+    )
+    entity_type: EntityType = Field(
+        default=EntityType.OTHER,
+        description=(
+            "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
+            "known meaning applies. Set by rule-based classification and revised by LLM classification; "
+            "'other' until those run."
+        ),
+    )
+    categorical: bool = Field(
+        default=False,
+        description=(
+            "Whether generation and evaluation treat the column's values as labels. Set by column flags; "
+            "false until they run."
+        ),
+    )
+    replace: bool = Field(
+        default=False,
+        description="Whether PII replacement replaces the column. Set by column flags; false until they run.",
+    )
+    evaluate_quality: bool = Field(
+        default=True,
+        description="Whether the quality metrics score the column. Set by column flags; true until they run.",
+    )
+    pattern: str | None = Field(
+        default=None,
+        description=(
+            "How values are written: a strftime format for DATETIME, such as '%m/%d/%Y', and a number pattern "
+            "for DECIMAL, such as '0.00' for two decimal places. None when the values carry their own format."
+        ),
+    )
+    utc_offset: str | None = Field(
+        default=None,
+        description=(
+            "The UTC offset every value of a DATETIME column with an offset had, such as '+05:00'. Generated "
+            "values with another offset are written with this one. None for columns without an offset."
+        ),
+    )
+    input_dtype: str | None = Field(
+        default=None,
+        description=(
+            "The pandas dtype the column had in a DataFrame or Parquet input, restored on output. None for "
+            "CSV inputs, whose cells are all text."
+        ),
+    )
+    from_text: bool = Field(
+        default=True,
+        description="Whether the value type was decided from the text of the cells, rather than taken from the input.",
+    )
+    stats: ColumnStats = Field(description="Counts of the column's values.")
+
+    @property
+    def decimal_places(self) -> int | None:
+        """Decimal places of a DECIMAL column's pattern, or None when no pattern was saved."""
+        if self.value_type != ValueType.DECIMAL or self.pattern is None:
+            return None
+        _, _, decimals = self.pattern.partition(".")
+        return len(decimals)
+
+    def parse_datetimes(self, values: pd.Series) -> pd.Series:
+        """Parse a DATETIME column's text with its pattern into pandas datetimes.
+
+        Values that do not match the pattern become ``NaT``. A pattern that ends in ``%!z`` (an
+        ISO 8601 offset such as ``+05:00`` or ``Z``) is read with ``%z``, which accepts both.
+        Values that are already datetimes are returned as they are.
+
+        Raises:
+            ValueError: If the column is not DATETIME or has no pattern.
+        """
+        if self.value_type != ValueType.DATETIME or self.pattern is None:
+            raise ValueError(f"column {self.name!r} is not a DATETIME column with a pattern")
+        if pd.api.types.is_datetime64_any_dtype(values):
+            return values
+        with warnings.catch_warnings():
+            # Mixed offsets, possible only in generated values, warn; they are read as UTC below.
+            warnings.simplefilter("ignore", FutureWarning)
+            parsed = pd.to_datetime(values, format=strptime_pattern(self.pattern), errors="coerce")
+        if not pd.api.types.is_datetime64_any_dtype(parsed):
+            parsed = pd.to_datetime(values, format=strptime_pattern(self.pattern), errors="coerce", utc=True)
+        if self.utc_offset is not None and getattr(parsed.dtype, "tz", None) is not None:
+            # The same moments, written with the input's offset, so a generated "Z" isn't written as UTC.
+            parsed = parsed.dt.tz_convert(_timezone(self.utc_offset))
+        return parsed
+
+    def format_datetimes(self, values: pd.Series) -> pd.Series:
+        """Write a DATETIME column's datetimes as text with its pattern; missing values stay missing.
+
+        Text values, such as those of a column with no pattern, are returned as they are.
+        """
+        if self.pattern is None or not pd.api.types.is_datetime64_any_dtype(values):
+            return values
+        is_missing = values.isna()
+        text = pd.Series(np.nan, index=values.index, dtype=object)
+        pattern = self.pattern
+        present = values[~is_missing]
+        if "%!z" in pattern:
+            # Only strftime_extra writes an offset as "+05:00" or "Z".
+            text[~is_missing] = [strftime_extra(value.to_pydatetime(), pattern) for value in present]
+        else:
+            text[~is_missing] = present.dt.strftime(pattern).astype(object)
+        return text
+
+
+class MissingText(BaseModel):
+    """The cell texts a text input counts as missing, as ``pd.read_csv``'s ``na_values`` options set them."""
+
+    every_column: list[str] = Field(default_factory=list, description="Texts missing in every column, such as 'N/A'.")
+    by_column: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="More texts missing in one column, from a per-column na_values mapping such as {'age': ['-999']}.",
+    )
+
+    def for_column(self, name: str) -> frozenset[str]:
+        """Return the texts that count as missing in the named column."""
+        return frozenset(self.every_column).union(self.by_column.get(name, ()))
+
+
+class DatasetProfile(BaseModel):
+    """Every column's profile, in input order, as ``read_columns`` makes it at load."""
+
+    columns: list[ColumnProfile] = Field(description="One entry per input column, in input order.")
+    missing_text: MissingText = Field(
+        default_factory=MissingText,
+        description=(
+            "Cell texts that counted as missing in a CSV input; generated records' cells with these texts count "
+            "as missing too. Empty for DataFrame and Parquet inputs."
+        ),
+    )
+
+    def __getitem__(self, name: str) -> ColumnProfile:
+        for column in self.columns:
+            if column.name == name:
+                return column
+        raise KeyError(name)
+
+    def __contains__(self, name: object) -> bool:
+        return any(column.name == name for column in self.columns)
+
+    def get(self, name: str) -> ColumnProfile | None:
+        """Return the named column's profile, or None when the dataset has no such column."""
+        return next((column for column in self.columns if column.name == name), None)
+
+    def save(self, path: Path) -> None:
+        """Write the profile to ``path`` as JSON."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.model_dump_json(indent=2))
+
+    @classmethod
+    def load(cls, path: Path) -> DatasetProfile:
+        """Read a profile written by ``save``."""
+        return cls.model_validate_json(path.read_text())
+
+
+def missing_text_values(
+    na_values: object = None,
+    keep_default_na: bool = True,
+) -> MissingText:
+    """Return the cell texts that count as missing, as ``pd.read_csv`` would treat them.
+
+    The empty string and strings such as ``N/A``, ``None`` and ``nan`` count unless
+    ``keep_default_na`` is false, as in pandas, which then keeps ``""`` as a value. A list or set of ``na_values`` adds to
+    them in every column, and a mapping such as ``{"age": ["-999"]}`` adds to them in the
+    columns it names.
+
+    Args:
+        na_values: The ``na_values`` option a user passed to ``pd.read_csv``.
+        keep_default_na: The ``keep_default_na`` option a user passed to ``pd.read_csv``.
+    """
+    missing = set(DEFAULT_MISSING_TEXT) | {""} if keep_default_na else set()
+    by_column: dict[str, list[str]] = {}
+    match na_values:
+        case Mapping():
+            by_column = {str(name): sorted(_texts(values)) for name, values in na_values.items()}
+        case None:
+            pass
+        case _:
+            missing.update(_texts(na_values))
+    return MissingText(every_column=sorted(missing), by_column=by_column)
+
+
+def _texts(values: object) -> set[str]:
+    """Return one ``na_values`` entry, a string or a collection of values, as a set of texts.
+
+    A number also matches its other common spelling, as in pandas: ``-999`` matches ``"-999.0"``.
+    """
+    items = [values] if isinstance(values, str) or not isinstance(values, Collection) else list(values)
+    texts: set[str] = set()
+    for item in items:
+        texts.add(str(item))
+        if isinstance(item, bool):
+            continue
+        try:
+            number = float(item)  # ty: ignore[invalid-argument-type] -- non-numbers raise and are skipped
+        except (TypeError, ValueError):
+            continue
+        if number.is_integer():
+            texts.update({str(int(number)), f"{int(number)}.0"})
+        elif math.isfinite(number):
+            texts.add(str(number))
+    return texts
+
+
+def read_columns(
+    df: pd.DataFrame,
+    *,
+    from_text: bool,
+    locale: str | None = None,
+    missing_values: MissingText | None = None,
+    consume: bool = False,
+) -> tuple[pd.DataFrame, DatasetProfile]:
+    """Give every column of ``df`` a value type and convert it, one column at a time.
+
+    Args:
+        df: The input. With ``from_text`` true, every cell must be the string written in the
+            file, as ``CsvSource.read_text`` returns. Otherwise it is a DataFrame or Parquet input,
+            whose numeric, boolean and datetime columns keep their own types; only its text
+            columns are read with the text rules.
+        from_text: Whether ``df`` holds the raw text of a CSV.
+        locale: The dataset's locale, such as ``"en_US"``. Decides whether ``01/02/2024`` is
+            day first or month first; with no locale, such a column stays TEXT.
+        missing_values: Cell texts that count as missing in a text input, saved in the profile.
+            Defaults to ``missing_text_values()``.
+        consume: Remove each column from ``df`` as soon as it is converted, so its text is freed
+            and memory peaks at about one column more than the text table. ``df`` ends up with
+            no columns. Pass it only for a table nothing else uses, such as a CSV's text read.
+
+    Returns:
+        The converted DataFrame, with the same columns and index as ``df``, and the dataset profile.
+        ``df`` itself is not changed unless ``consume`` is true.
+
+    Raises:
+        DataError: If two columns have the same name.
+    """
+    if duplicates := sorted({str(name) for name in df.columns[df.columns.duplicated()]}):
+        raise DataError(f"Column names must be unique; these appear more than once: {', '.join(duplicates)}")
+    missing = missing_values if missing_values is not None else missing_text_values()
+    converted: dict[str, pd.Series] = {}
+    types: list[ColumnProfile] = []
+    index = df.index
+    if consume:
+        # pandas keeps a frame's text columns in one shared array, so dropping one column frees nothing.
+        # Each column gets its own copy, which points at the same strings, and ``df`` drops the shared one.
+        pending = {name: df[name].copy() for name in df.columns}
+        df.drop(columns=list(df.columns), inplace=True)
+    else:
+        pending = {name: df[name] for name in df.columns}
+    for name in list(pending):
+        series = pending.pop(name)
+        if from_text:
+            values, column = _read_text_column(
+                series, name=str(name), missing=missing.for_column(str(name)), locale=locale
+            )
+        else:
+            values, column = _read_typed_column(series, name=str(name), locale=locale)
+        converted[name] = values
+        types.append(column)
+        del series
+    result = pd.DataFrame(converted, index=index)
+    return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
+
+
+def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+    """Convert each column of ``df`` to the value type its profile gives it, such as for generated records.
+
+    INTEGER columns become ``Int64`` and DECIMAL columns ``Float64``; a whole-number column read
+    back as floats, such as ``12345.0``, becomes ``12345``. DATETIME columns read from text are
+    parsed with their pattern into ``datetime64``; a value that doesn't match becomes ``NaT``.
+    TEXT columns hold strings. In a column read from a CSV, a cell with a text the input counted
+    as missing, such as ``""`` or ``"N/A"``, becomes missing. Columns the profile lacks, and
+    non-numeric columns whose input types were kept, such as booleans and datetimes, are left as
+    they are.
+    """
+    result = df.copy(deep=False)
+    for name in df.columns:
+        column = profile.get(str(name))
+        if column is None or not _needs_conversion(df[name], column):
+            continue
+        values = df[name]
+        missing = profile.missing_text.for_column(column.name) if column.from_text else frozenset()
+        if missing and values.dtype == object:
+            values = values.mask(values.isin(list(missing)), np.nan)
+        result[name] = _convert(values, column)
+    return result
+
+
+def retype_replaced_columns(
+    df: pd.DataFrame,
+    original: pd.DataFrame,
+    profile: DatasetProfile,
+    replaced: Collection[str],
+    *,
+    date_patterns: Mapping[str, str] | None = None,
+) -> tuple[pd.DataFrame, DatasetProfile]:
+    """Convert PII-replaced records to their profile's value types, deciding the replaced columns' value types by rule.
+
+    Replacement can write a column's values another way than the input did, such as ``PT-456503``
+    in an INTEGER column or dates in another format. The replaced columns' value types follow fixed
+    rules, so they never depend on which fake values were drawn:
+
+    - A DATETIME column stays DATETIME when every new value reads and prints back with its saved
+      pattern, or else with its ``date_patterns`` entry, the replacement plan's date format.
+    - Every other replaced column becomes TEXT, as does a DATETIME column neither pattern fits.
+
+    A replaced column's counts still describe the input. Every other column is taken from
+    ``original`` as it is, never parsed back from text. When a column becomes TEXT, write the
+    input's values of it with ``column_as_text`` so both sides of evaluation hold text.
+
+    Args:
+        df: The records PII replacement returned, with dates as text.
+        original: The records given to replacement, in the profile's value types, before their dates
+            were written as text; the same rows as ``df``.
+        profile: The dataset profile ``read_columns`` made from the input.
+        replaced: Names of the columns replacement changed.
+        date_patterns: The replacement plan's strftime pattern for each column it writes dates in.
+
+    Returns:
+        The converted records and the profile with the replaced columns' new value types and patterns.
+    """
+    result = original.copy(deep=False)
+    columns: list[ColumnProfile] = []
+    for column in profile.columns:
+        if column.name in replaced and column.name in df.columns:
+            values = df[column.name].set_axis(original.index)
+            text = values.where(values.isna(), values.astype(str))
+            plan_pattern = (date_patterns or {}).get(column.name)
+            new_column = column.model_copy(update=_replaced_column_update(text, column, plan_pattern))
+            converted = _convert(text, new_column)
+            if isinstance(getattr(converted.dtype, "tz", None), datetime.tzinfo) and converted.notna().any():
+                new_column.utc_offset = _offset_text(converted.dropna().iloc[0].utcoffset())
+            if (new_column.value_type, new_column.pattern) != (column.value_type, column.pattern):
+                logger.user.info(
+                    f"PII replacement changed how column {column.name!r} is written; reading it as "
+                    f"{new_column.value_type.value} instead of {column.value_type.value}",
+                    extra={
+                        "column": column.name,
+                        "value_type": new_column.value_type.value,
+                        "pattern": new_column.pattern,
+                    },
+                )
+            result[column.name] = converted
+            column = new_column
+        columns.append(column)
+    return result, profile.model_copy(update={"columns": columns})
+
+
+def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
+    """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
+    if column.value_type in (ValueType.EMPTY, ValueType.TEXT):
+        return {}
+    if column.value_type == ValueType.DATETIME:
+        distinct = pd.Series(text.dropna().unique(), dtype=object)
+        for pattern in (column.pattern, plan_pattern):
+            if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
+                return {"pattern": pattern}
+    return {"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None}
+
+
+def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
+    """Return one column's values as text written the way the input wrote them; missing values stay missing.
+
+    Dates and decimals use the column's pattern, such as ``"01/15/2024"`` and ``"12.50"``.
+    """
+    match column.value_type:
+        case ValueType.DATETIME:
+            values = column.format_datetimes(values)
+        case ValueType.INTEGER | ValueType.DECIMAL:
+            values = _numbers_to_text(values, column)
+    text = values.astype(object)
+    return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
+
+
+def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
+    """Return whether ``apply_value_types`` converts a column.
+
+    Columns read from text always are. A numeric column whose type came from a DataFrame input is
+    converted only when its values lost that type, as generated whole numbers read back as floats.
+    """
+    if column.from_text:
+        return True
+    if column.value_type == ValueType.DATETIME:
+        # Generated values of a typed datetime column with a format arrive as text.
+        return column.pattern is not None and not pd.api.types.is_datetime64_any_dtype(values)
+    if column.value_type == ValueType.INTEGER:
+        return not pd.api.types.is_integer_dtype(values)
+    if column.value_type == ValueType.DECIMAL:
+        return not pd.api.types.is_float_dtype(values)
+    return False
+
+
+def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+    """Write DECIMAL and DATETIME columns with their patterns, for a text output such as CSV.
+
+    ``12.5`` in a column whose pattern is ``0.00`` is written ``"12.50"``, and a datetime in a
+    column whose pattern is ``%m/%d/%Y`` is written ``"01/15/2024"``. Other columns are returned
+    unchanged: INTEGER columns are ``Int64`` and print with no ``.0``, and TEXT columns hold the
+    text written in the input.
+    """
+    result = datetimes_to_text(df, profile)
+    for name in df.columns:
+        column = profile.get(str(name))
+        if column is not None and column.decimal_places is not None:
+            result[name] = _format_decimals(df[name], column.decimal_places)
+    return result
+
+
+def datetimes_to_text(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+    """Return ``df`` with every DATETIME column written as text with its pattern.
+
+    DATETIME columns are stored as ``datetime64``, but PII replacement, preflight, training and
+    the output read dates as text, and pandas would otherwise write them as ``2024-01-15 00:00:00``,
+    or as milliseconds since 1970 in JSON. A text input's pattern was checked at load to print
+    every value back exactly, so the text is what the input held. Other columns, and DATETIME
+    columns with no pattern, are returned as they are.
+    """
+    result = df.copy(deep=False)
+    for name in df.columns:
+        column = profile.get(str(name))
+        if column is not None and column.value_type == ValueType.DATETIME:
+            result[name] = column.format_datetimes(df[name])
+    return result
+
+
+def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+    """Turn each column back into the pandas dtype it had in a DataFrame or Parquet input.
+
+    A ``category`` input column becomes ``category`` again, with its categories taken from the
+    values in ``df``, so a value the input lacked is kept rather than turned into a blank. A text
+    input column read as numbers is written back as text with its pattern. Other
+    columns get their input dtype back when it holds every value, so an ``int64`` column with a
+    blank stays ``Int64``. CSV inputs have no input dtypes, so their columns are returned unchanged.
+    """
+    result = df.copy(deep=False)
+    for name in df.columns:
+        column = profile.get(str(name))
+        if column is not None and column.input_dtype is not None:
+            result[name] = _restore_input_dtype(df[name], column, column.input_dtype)
+    return result
+
+
+def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
+    """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
+    if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+        series = _numbers_to_text(series, column)
+    elif column.from_text and column.value_type == ValueType.DATETIME:
+        series = column.format_datetimes(series)
+    if input_dtype == "category":
+        return series.astype("category")
+    if input_dtype in (_DATE_KIND, _DECIMAL_KIND):
+        return _to_object_kind(series, input_dtype)
+    if str(series.dtype) == input_dtype or (input_dtype in _TEXT_DTYPES and column.from_text):
+        return series.astype("string") if input_dtype == "string" else series
+    try:
+        target = pd.api.types.pandas_dtype(input_dtype)
+    except (TypeError, ValueError):
+        return series
+    if isinstance(target, pd.DatetimeTZDtype) and isinstance(series.dtype, pd.DatetimeTZDtype):
+        # astype can't move between time zones; the same moments are written in the input's zone.
+        # Blanks are fine here: they stay NaT.
+        return series.dt.tz_convert(target.tz)
+    if series.isna().any() and not pd.api.types.is_float_dtype(target):
+        # Casting would turn blanks into False or fail, as for bool and int64 inputs.
+        return series
+    try:
+        return series.astype(target)
+    except (TypeError, ValueError):
+        return series
+
+
+def strptime_pattern(pattern: str) -> str:
+    """Return a strftime pattern that ``strptime`` and ``pd.to_datetime`` accept.
+
+    ``strftime_extra``'s ``%!z`` (an ISO 8601 offset written ``+05:00`` or ``Z``) becomes ``%z``,
+    which reads both forms.
+    """
+    return pattern.replace("%!z", "%z")
+
+
+def _read_text_column(
+    text: pd.Series,
+    *,
+    name: str,
+    missing: frozenset[str],
+    locale: str | None,
+) -> tuple[pd.Series, ColumnProfile]:
+    """Apply the text rules to one column whose cells are all strings."""
+    is_missing = text.isin(list(missing)) | text.isna()
+    present = text[~is_missing].astype(str)
+    # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
+    value_type, pattern = _classify_text(present.str.strip(), locale=locale)
+    column = ColumnProfile(name=name, value_type=value_type, pattern=pattern, stats=_empty_stats())
+    source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
+    values = _convert(source.where(~is_missing), column)
+    if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
+        # A column with mixed offsets is kept as TEXT, so a DATETIME column has one offset.
+        column.utc_offset = _offset_text(values.dropna().iloc[0].utcoffset())
+    return values, column.model_copy(update={"stats": _stats(values, column.value_type, text=present)})
+
+
+def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> tuple[pd.Series, ColumnProfile]:
+    """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types."""
+    input_dtype = str(series.dtype)
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        series = _from_category(series)
+    elif series.dtype == object:
+        series = _typed_objects(series)
+    pattern: str | None = None
+    utc_offset: str | None = None
+    if series.notna().sum() == 0:
+        value_type, from_text = ValueType.EMPTY, False
+    elif pd.api.types.is_bool_dtype(series) or pd.api.types.infer_dtype(series, skipna=True) == "boolean":
+        # Booleans with blanks are an object column; they are kept as booleans, as in a bool column.
+        value_type, from_text = ValueType.TEXT, False
+        if series.dtype == object:
+            series = series.where(series.notna(), np.nan)
+    elif pd.api.types.is_integer_dtype(series):
+        value_type, from_text = ValueType.INTEGER, False
+    elif pd.api.types.is_float_dtype(series):
+        value_type, from_text = ValueType.DECIMAL, False
+    elif pd.api.types.is_datetime64_any_dtype(series):
+        value_type, from_text = ValueType.DATETIME, False
+        # A format, so steps that read text, such as training, get dates rather than epoch milliseconds.
+        pattern, utc_offset = _typed_datetime_format(series)
+        if not _within_nanosecond_range(series):
+            # Such as a 9999-12-31 "no end date": the text couldn't be read back as pandas datetimes.
+            text = ColumnProfile(
+                name=name, value_type=value_type, pattern=pattern, stats=_empty_stats()
+            ).format_datetimes(series)
+            column = ColumnProfile(
+                name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+            )
+            return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
+    elif _holds_only_strings(series):
+        values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
+        return values, column.model_copy(update={"input_dtype": input_dtype})
+    elif (kind := _object_kind(series)) is not None:
+        # Parquet date and decimal columns read as Python dates and Decimals. Their text, such as
+        # "2024-01-15" and "12.50", is read with the text rules; output turns it back into the same kind.
+        text = series.map(str, na_action="ignore")
+        values, column = _read_text_column(text, name=name, missing=frozenset(), locale=locale)
+        return values, column.model_copy(update={"input_dtype": kind})
+    else:
+        # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
+        values = series.where(series.isna(), series.astype(str))
+        column = ColumnProfile(
+            name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+        )
+        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
+    column = ColumnProfile(
+        name=name,
+        value_type=value_type,
+        pattern=pattern,
+        utc_offset=utc_offset,
+        input_dtype=input_dtype,
+        from_text=from_text,
+        stats=_empty_stats(),
+    )
+    return series, column.model_copy(update={"stats": _stats(series, value_type)})
+
+
+def _within_nanosecond_range(series: pd.Series) -> bool:
+    """Return whether every value of a datetime column lies where pandas' nanosecond datetimes reach.
+
+    A column stored in microseconds or seconds can hold dates such as 9999-12-31, which text
+    parsed back as ``datetime64[ns]`` can't, so they would come back blank.
+    """
+    present = series.dropna()
+    if present.empty:
+        return True
+    local = present.dt.tz_localize(None) if present.dt.tz is not None else present
+    return bool(local.min() >= _NANOSECOND_MIN and local.max() <= _NANOSECOND_MAX)
+
+
+def _typed_datetime_format(series: pd.Series) -> tuple[str, str | None]:
+    """Return a format that writes a datetime64 column's values exactly, and its fixed UTC offset if any.
+
+    Values all at midnight get ``%Y-%m-%d``; others add the time, and fractions of a second when
+    any value has them. A time-zone-aware column adds its offset, and saves it when the zone has
+    one fixed offset, such as UTC.
+    """
+    present = series.dropna()
+    tz = present.dt.tz
+    local = present.dt.tz_localize(None) if tz is not None else present
+    if tz is None and (local == local.dt.normalize()).all():
+        return "%Y-%m-%d", None
+    whole_seconds = ((local.dt.microsecond == 0) & (local.dt.nanosecond == 0)).all()
+    fmt = "%Y-%m-%d %H:%M:%S" if whole_seconds else "%Y-%m-%d %H:%M:%S.%f"
+    if tz is None:
+        return fmt, None
+    offset = tz.utcoffset(None)
+    return f"{fmt}%!z", None if offset is None else _offset_text(offset)
+
+
+def _typed_objects(series: pd.Series) -> pd.Series:
+    """Return an object column of Python numbers or datetimes in the matching pandas dtype.
+
+    Only ints become ``Int64``; floats, alone or with ints, become ``Float64``; only datetimes
+    become ``datetime64``. Other object columns, and ones these types can't hold, such as ints
+    beyond 64 bits, ints beyond 2**53 next to floats, or datetimes with different offsets, are
+    returned as they are.
+    """
+    present = series.dropna()
+    if present.empty:
+        return series
+    try:
+        numbers = [value for value in present if isinstance(value, int | float) and not isinstance(value, bool)]
+        if len(numbers) == len(present):
+            if all(isinstance(value, int) for value in numbers):
+                return series.astype("Int64")
+            if all(isinstance(value, float) or abs(value) <= 2**53 for value in numbers):
+                return series.astype("Float64")
+            return series
+        if all(isinstance(value, datetime.datetime) for value in present):
+            converted = pd.to_datetime(series)
+            return converted if pd.api.types.is_datetime64_any_dtype(converted) else series
+    except (OverflowError, TypeError, ValueError):
+        pass
+    return series
+
+
+def _from_category(series: pd.Series) -> pd.Series:
+    """Return a category column's values with its categories' type, such as object for strings.
+
+    Integer categories with blanks become ``Int64``, which can hold them; boolean categories with
+    blanks become an object column of booleans.
+    """
+    base = series.cat.categories.dtype
+    if pd.api.types.is_integer_dtype(base) and series.isna().any():
+        return series.astype("Int64")
+    return series.astype(base)
+
+
+def _offset_text(offset: datetime.timedelta) -> str:
+    """Return a UTC offset as text such as "+05:00"; ``strftime("%:z")`` needs Python 3.12."""
+    minutes = int(offset.total_seconds()) // 60
+    hours, minutes = divmod(abs(minutes), 60)
+    return f"{'-' if offset < datetime.timedelta(0) else '+'}{hours:02d}:{minutes:02d}"
+
+
+def _timezone(offset_text: str) -> datetime.timezone:
+    """Return the fixed time zone for a UTC offset written as "+05:00" or "-03:30"."""
+    sign = -1 if offset_text.startswith("-") else 1
+    hours, minutes = offset_text[1:].split(":")
+    return datetime.timezone(sign * datetime.timedelta(hours=int(hours), minutes=int(minutes)))
+
+
+def _object_kind(series: pd.Series) -> str | None:
+    """Return "date" or "decimal" for an object column of only Python dates or only Decimals, else None."""
+    if series.dtype != object:
+        return None
+    present = series.dropna()
+    if all(isinstance(value, datetime.date) and not isinstance(value, datetime.datetime) for value in present):
+        return _DATE_KIND
+    if all(isinstance(value, decimal.Decimal) for value in present):
+        return _DECIMAL_KIND
+    return None
+
+
+def _to_object_kind(text: pd.Series, kind: str) -> pd.Series:
+    """Return a column written as text as Python dates or Decimals; a value that doesn't parse stays text."""
+
+    def convert(value: str) -> object:
+        try:
+            return datetime.date.fromisoformat(value) if kind == _DATE_KIND else decimal.Decimal(value)
+        except (ValueError, decimal.InvalidOperation):
+            return value
+
+    return text.map(convert, na_action="ignore").astype(object)
+
+
+def _holds_only_strings(series: pd.Series) -> bool:
+    """Return whether every non-missing value of an object or string column is a ``str``."""
+    if str(series.dtype) not in _TEXT_DTYPES and not pd.api.types.is_string_dtype(series):
+        return False
+    return all(isinstance(value, str) for value in series.dropna().unique())
+
+
+def _classify_text(present: pd.Series, *, locale: str | None) -> tuple[ValueType, str | None]:
+    """Return the first value type whose rule every non-missing value meets, and the column's pattern."""
+    if present.empty:
+        return ValueType.EMPTY, None
+    distinct = pd.Series(present.unique(), dtype=object)
+    # A probe of the first distinct values rejects most non-number columns, such as names, without a full scan.
+    probe = distinct.iloc[:RULE_PROBE_SIZE]
+    if _is_integer_text(probe) and _is_integer_text(distinct):
+        return ValueType.INTEGER, None
+    if _decimal_places(probe) is not None and (places := _decimal_places(distinct)) is not None:
+        return ValueType.DECIMAL, "0" if places == 0 else "0." + "0" * places
+    if (date_format := _datetime_format(distinct, locale=locale)) is not None:
+        return ValueType.DATETIME, date_format
+    return ValueType.TEXT, None
+
+
+def _is_integer_text(distinct: pd.Series) -> bool:
+    """Return whether every value is a whole number that ``Int64`` holds and prints back exactly."""
+    if not distinct.str.fullmatch(_INTEGER_RE).all() or distinct.str.fullmatch(_NEGATIVE_ZERO_RE).any():
+        return False
+    # More than 20 characters can't fit in int64, and int() refuses digit strings over 4,300 characters.
+    if (distinct.str.len() > 20).any():
+        return False
+    # Values longer than 18 digits may not fit in int64, so they are checked exactly.
+    long_values = distinct[distinct.str.len() > 18]
+    return all(_INT64_MIN <= int(value) <= _INT64_MAX for value in long_values)
+
+
+def _decimal_places(distinct: pd.Series) -> int | None:
+    """Return the most decimal places of a column of plain decimals, or None if any value is not one.
+
+    A value fails if it has a ``+`` sign, an exponent, an extra leading zero, more than 15
+    significant digits, or if writing it back with the column's decimal places changes more
+    than its trailing zeros.
+    """
+    # "-0.0" is allowed, as Float64 keeps the sign and prints it back; a bare "-0" is not, as in the INTEGER rule.
+    if not distinct.str.fullmatch(_DECIMAL_RE).all() or distinct.str.fullmatch(r"-0+").any():
+        return None
+    digits = distinct.str.replace(r"[-.]", "", regex=True).str.lstrip("0")
+    if (digits.str.len() > MAX_DECIMAL_SIGNIFICANT_DIGITS).any():
+        return None
+    places = distinct.str.partition(".")[2].str.len()
+    most = int(places.max())
+    padded = [_pad_decimals(value, most) for value in distinct]
+    written = [f"{float(value):.{most}f}" for value in distinct]
+    return most if padded == written else None
+
+
+def _pad_decimals(value: str, places: int) -> str:
+    """Return ``value`` with trailing zeros added up to ``places`` decimal places."""
+    if places == 0:
+        return value
+    whole, _, decimals = value.partition(".")
+    return f"{whole}.{decimals.ljust(places, '0')}"
+
+
+def _datetime_format(distinct: pd.Series, *, locale: str | None) -> str | None:
+    """Return the one strftime format that reads and prints back every value exactly, or None.
+
+    Candidate formats come from ``guess_datetime_format`` on a sample of values, with and without
+    ``dayfirst``; only formats every sampled value allows are kept. Each must then round trip the
+    whole column. If a day-first and a month-first format both pass, ``locale`` picks one, and with
+    no locale the column stays TEXT.
+    """
+    candidates = _candidate_formats(_sample(distinct))
+    # Checked after the sample, so a column no format fits, such as names, skips this full scan.
+    if not candidates or distinct.str.fullmatch(r"[0-9]+").any():
+        # All-digit values such as 20240115 can't be told from IDs.
+        return None
+    passing = [fmt for fmt in candidates if _round_trips(distinct, fmt)]
+    match passing:
+        case [only]:
+            return only
+        case [first, second] if _is_day_month_swap(first, second):
+            return _pick_by_locale(first, second, locale)
+        case _:
+            return None
+
+
+def _sample(distinct: pd.Series) -> list[str]:
+    """Return up to ``DATETIME_SAMPLE_SIZE`` distinct values, the same ones on every run."""
+    if len(distinct) <= DATETIME_SAMPLE_SIZE:
+        return list(distinct)
+    return random.Random(0).sample(list(distinct), DATETIME_SAMPLE_SIZE)
+
+
+def _candidate_formats(sample: list[str]) -> list[str]:
+    """Return the date formats that every sampled value allows, in a stable order."""
+    common: set[str] | None = None
+    with warnings.catch_warnings():
+        # pandas warns when dayfirst disagrees with the format it guessed.
+        warnings.simplefilter("ignore", UserWarning)
+        for value in sample:
+            guesses = {guess_datetime_format(value), guess_datetime_format(value, dayfirst=True)} - {None}
+            formats = {variant for fmt in guesses if fmt is not None for variant in _format_variants(fmt)}
+            common = formats if common is None else common & formats
+            if not common:
+                return []
+    return sorted(fmt for fmt in common or () if not _is_year_day_month(fmt))
+
+
+def _format_variants(fmt: str) -> list[str]:
+    """Return ``fmt`` and, if it ends in ``%z``, its ``%!z`` form, which writes offsets as ``+05:00`` or ``Z``."""
+    return [fmt, fmt[:-2] + "%!z"] if fmt.endswith("%z") else [fmt]
+
+
+def _is_year_day_month(fmt: str) -> bool:
+    """Return whether ``fmt`` puts the year first and the day before the month, as no common locale does.
+
+    ``guess_datetime_format(..., dayfirst=True)`` proposes ``%Y-%d-%m`` for ISO dates such as
+    ``2024-01-02``, which would otherwise make every ISO date column with days up to 12 ambiguous.
+    """
+    year, day, month = (
+        _position(fmt, directives) for directives in (_YEAR_DIRECTIVES, _DAY_DIRECTIVES, _MONTH_DIRECTIVES)
+    )
+    return year is not None and day is not None and month is not None and year < day < month
+
+
+def _position(fmt: str, directives: tuple[str, ...]) -> int | None:
+    """Return the first position of any of ``directives`` in ``fmt``, or None."""
+    positions = [fmt.find(directive) for directive in directives if directive in fmt]
+    return min(positions) if positions else None
+
+
+def _round_trips(distinct: pd.Series, fmt: str) -> bool:
+    """Return whether ``fmt`` reads every value and prints each one back exactly."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            parsed = pd.to_datetime(distinct, format=strptime_pattern(fmt))
+        except (ValueError, TypeError, OverflowError):
+            return False
+    if not pd.api.types.is_datetime64_any_dtype(parsed):
+        # Mixed UTC offsets can't share one datetime64 column without losing each value's offset.
+        return False
+    try:
+        return all(strftime_extra(value.to_pydatetime(), fmt) == text for value, text in zip(parsed, distinct))
+    except (ValueError, AttributeError):
+        return False
+
+
+def _is_day_month_swap(first: str, second: str) -> bool:
+    """Return whether two formats differ only in whether the day or the month comes first."""
+    swapped = first.replace("%d", "\0").replace("%m", "%d").replace("\0", "%m")
+    return swapped == second
+
+
+def _pick_by_locale(first: str, second: str, locale: str | None) -> str | None:
+    """Pick the day-first or month-first format the locale writes, or None with no usable locale."""
+    region = _locale_region(locale)
+    if region is None:
+        return None
+    month_first = region in _MONTH_FIRST_REGIONS
+    for fmt in (first, second):
+        if (fmt.find("%m") < fmt.find("%d")) == month_first:
+            return fmt
+    return None
+
+
+def _locale_region(locale: str | None) -> str | None:
+    """Return the region of a locale such as ``en_US`` or ``de-DE.UTF-8``, or None if it names none."""
+    if not locale:
+        return None
+    parts = re.split(r"[_\-.@]", locale)
+    region = parts[1] if len(parts) > 1 else ""
+    return region.upper() if len(region) == 2 and region.isalpha() else None
+
+
+def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
+    """Convert a column's values to the pandas dtype for ``column.value_type``; missing values stay missing."""
+    match column.value_type:
+        case ValueType.INTEGER:
+            return _to_integers(values)
+        case ValueType.DECIMAL:
+            return pd.to_numeric(values, errors="coerce").astype("Float64")
+        case ValueType.DATETIME:
+            return _to_datetimes(values, column)
+        case ValueType.TEXT:
+            # Through object first, so a pandas string column's <NA> becomes NaN like every other missing value.
+            text = values.astype(object)
+            is_missing = text.isna()
+            return text.astype(str).astype(object).where(~is_missing, np.nan)
+        case ValueType.EMPTY:
+            return pd.Series(np.nan, index=values.index, dtype=object)
+        case _:
+            raise ValueError(f"unknown value type {column.value_type!r}")
+
+
+def _to_datetimes(values: pd.Series, column: ColumnProfile) -> pd.Series:
+    """Parse a DATETIME column with its pattern, warning about values that don't match it."""
+    if column.pattern is None:
+        return values
+    parsed = column.parse_datetimes(values)
+    unparsed = int((parsed.isna() & values.notna()).sum())
+    if unparsed:
+        # Generated records are checked against the pattern, so this means a step wrote dates another way.
+        logger.runtime.warning(
+            f"{unparsed} values in DATETIME column {column.name!r} don't match its format and are left blank",
+            extra={"column": column.name, "count": unparsed},
+        )
+    return parsed
+
+
+def _to_integers(values: pd.Series) -> pd.Series:
+    """Return ``values`` as ``Int64``, reading strings exactly so IDs beyond 2**53 keep every digit."""
+    if pd.api.types.is_integer_dtype(values):
+        try:
+            return values.astype("Int64")
+        except (OverflowError, TypeError, ValueError):
+            # Such as generated UInt64 values beyond the int64 range; keep them as they are.
+            logger.runtime.warning("Values in an INTEGER column don't fit in Int64; keeping them as they are")
+            return values
+    is_missing = values.isna()
+    data = np.zeros(len(values), dtype=np.int64)
+    present = values[~is_missing]
+    if pd.api.types.is_float_dtype(present):
+        whole = present.astype("float64")
+        if not np.all(np.mod(whole, 1) == 0):
+            # Generated records can hold a fraction in an INTEGER column; keep the numbers rather than truncate them.
+            logger.runtime.warning("Non-integer values in an INTEGER column; keeping them as decimals")
+            return pd.to_numeric(values, errors="coerce").astype("Float64")
+        if not ((whole >= _INT64_MIN) & (whole < 2.0**63)).all():
+            # Such as a generated 1e20, which a cast to int64 would silently wrap to a wrong number.
+            logger.runtime.warning("Values in an INTEGER column don't fit in Int64; keeping them as decimals")
+            return pd.to_numeric(values, errors="coerce").astype("Float64")
+        data[~is_missing.to_numpy()] = whole.astype(np.int64).to_numpy()
+    else:
+        # Generated records arrive as Python values; a whole float such as 12.0 next to exact ints is read as an int.
+        if any(isinstance(value, float) and not value.is_integer() for value in present):
+            logger.runtime.warning("Non-integer values in an INTEGER column; keeping them as decimals")
+            return pd.to_numeric(values, errors="coerce").astype("Float64")
+        try:
+            data[~is_missing.to_numpy()] = [int(value) for value in present]
+        except (ValueError, TypeError, OverflowError):
+            # Such as text, or numbers beyond 64 bits; keep them rather than fail.
+            logger.runtime.warning("Values in an INTEGER column aren't 64-bit whole numbers; keeping them as written")
+            return values
+    return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
+
+
+def _format_decimals(values: pd.Series, places: int) -> pd.Series:
+    """Return a numeric column as text with exactly ``places`` decimal places; missing values stay missing."""
+    is_missing = values.isna()
+    text = pd.Series(np.nan, index=values.index, dtype=object)
+    text[~is_missing] = [f"{float(value):.{places}f}" for value in values[~is_missing]]
+    return text
+
+
+def _numbers_to_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
+    """Write an INTEGER or DECIMAL column as text, as it was written in a text input."""
+    if column.decimal_places is not None:
+        return _format_decimals(values, column.decimal_places)
+    is_missing = values.isna()
+    text = pd.Series(np.nan, index=values.index, dtype=object)
+    text[~is_missing] = [str(value) for value in values[~is_missing]]
+    return text
+
+
+def _stats(values: pd.Series, value_type: ValueType, text: pd.Series | None = None) -> ColumnStats:
+    """Count a converted column's values; spaces are counted in ``text``, the values as written, when given."""
+    present = values.dropna()
+    counts = present.value_counts()
+    written = text if text is not None else present
+    is_text = value_type in (ValueType.TEXT, ValueType.DATETIME) and len(written) > 0
+    if is_text and pd.api.types.infer_dtype(written, skipna=True) != "string":
+        written = written.astype(str)  # booleans kept from a DataFrame input are labeled TEXT
+    mean_spaces = float(written.str.count(" ").mean()) if is_text else 0.0
+    return ColumnStats(
+        non_null_count=len(present),
+        null_count=len(values) - len(present),
+        unique_count=len(counts),
+        singleton_count=int((counts == 1).sum()),
+        mean_spaces=mean_spaces,
+    )
+
+
+def _empty_stats() -> ColumnStats:
+    """Placeholder stats for a column whose values are not converted yet."""
+    return ColumnStats(non_null_count=0, null_count=0, unique_count=0, singleton_count=0, mean_spaces=0.0)

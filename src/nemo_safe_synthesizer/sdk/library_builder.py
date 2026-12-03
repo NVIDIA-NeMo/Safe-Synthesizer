@@ -10,11 +10,11 @@ import os
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 import pandas as pd
 
-from ..cli.artifact_structure import Workdir
+from ..cli.artifact_structure import Workdir, _DatasetDir
 from ..config import (
     SafeSynthesizerParameters,
 )
@@ -22,6 +22,19 @@ from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
+from ..data_processing.dataset_profile import (
+    ColumnProfile,
+    DatasetProfile,
+    ValueType,
+    apply_value_types,
+    column_as_text,
+    datetimes_to_text,
+    format_for_output,
+    restore_input_dtypes,
+    retype_replaced_columns,
+    strptime_pattern,
+)
+from ..data_processing.record_utils import read_parquet, write_parquet
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
 from ..errors import InternalError, ParameterError
 from ..llm.utils import get_device_name
@@ -220,41 +233,6 @@ def _emit_nss_telemetry(ss: SafeSynthesizer, status: TaskStatusEnum, task: str =
         handler.stop()  # Flushes the queue and sends
     except Exception:  # noqa: BLE001
         pass  # Telemetry is best-effort; never disrupt the pipeline
-
-
-def _has_input_shape(dataframe: pd.DataFrame, source_text: pd.DataFrame) -> bool:
-    """Return whether ``source_text`` has the columns and row count of ``dataframe``."""
-    return list(source_text.columns) == list(dataframe.columns) and len(source_text) == len(dataframe)
-
-
-def _restore_unchanged_text(
-    original: pd.DataFrame,
-    transformed: pd.DataFrame,
-    source_text: pd.DataFrame,
-) -> pd.DataFrame:
-    """Return ``transformed`` with every cell that replacement left unchanged taken from ``source_text``.
-
-    Columns are matched by name. A column ``source_text`` lacks keeps its transformed values, such as a
-    date the typed read combined from separate date and time columns with ``parse_dates``.
-
-    Example:
-        A ZIP code column read as integers holds ``2054`` for the file's ``"02054"``. Replacement
-        leaves it unchanged, so the output gets ``"02054"`` back, while replaced cells keep their
-        new values.
-    """
-    text = source_text.set_axis(original.index)
-    text_names = text.columns.tolist()
-    output = transformed.copy()
-    for position, name in enumerate(original.columns):
-        if text_names.count(name) != 1:
-            continue
-        before = original.iloc[:, position]
-        after = transformed.iloc[:, position]
-        # Nullable dtypes compare missing values as NA, which counts as changed until filled.
-        unchanged = before.eq(after).astype("boolean").fillna(False) | (before.isna() & after.isna())
-        merged = after.astype(object).where(~unchanged, text.iloc[:, text_names.index(name)])
-        output.isetitem(position, merged.to_numpy(dtype=object))
-    return output
 
 
 class SafeSynthesizer(ConfigBuilder):
@@ -457,19 +435,13 @@ class SafeSynthesizer(ConfigBuilder):
         # Always prefer cached train/test splits to preserve the exact split from training.
         # This ensures evaluation metrics are consistent and privacy guarantees are maintained.
         # Only fall back to with_data_source() data if cached files are missing.
-        training_path = self._workdir.source_dataset.training
-        test_path = self._workdir.source_dataset.test
-        assert isinstance(training_path, Path) and isinstance(test_path, Path)
-        if training_path.exists():
+        source_dataset = self._workdir.source_dataset
+        if source_dataset.training.exists():
             logger.info("Loading cached train/test split from training run")
-            # training_path persists the original training split for evaluation.
-            self._original_training_df = pd.read_csv(training_path)
-            # test.csv may not exist (holdout=0) or may be empty (old runs with holdout=0).
-            if test_path.exists() and test_path.stat().st_size > 0:
-                self._test_df = pd.read_csv(test_path)
-            else:
+            # The training split persists the original training split for evaluation.
+            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
+            if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
-                self._test_df = None
             # Mark that we have fully loaded from the saved run, including cached splits.
             self._loaded_from_save_path = True
         elif self._data_source is not None:
@@ -532,7 +504,7 @@ class SafeSynthesizer(ConfigBuilder):
         from ..pii_replacer.planning import resolve_replacement_config
 
         resolved = resolve_replacement_config(
-            dataframe,
+            self._with_text_dates(dataframe),
             replace_pii,
             config.data,
             config.time_series,
@@ -554,7 +526,6 @@ class SafeSynthesizer(ConfigBuilder):
         output_path: Path | str | None = None,
         *,
         config_output_path: Path | str | None = None,
-        source_text: pd.DataFrame | None = None,
     ) -> TransformResult:
         """Replace PII in the complete configured input dataframe.
 
@@ -569,30 +540,24 @@ class SafeSynthesizer(ConfigBuilder):
         Args:
             output_path: Optional destination for the replaced data, written as
                 Parquet when it ends in ``.parquet`` and as CSV otherwise.
-                Parquet keeps the dataframe's column types; CSV keeps unchanged
-                cells as they appeared in a CSV input (see ``source_text``).
+                Columns replacement didn't change are as the input had them: a
+                DataFrame or Parquet input's own columns, or, in a CSV written
+                from a CSV input, the file's own text, such as ``"N/A"``. The
+                returned ``transformed_df`` holds a CSV input's columns with
+                their saved formats and missing values as ``NaN``.
             config_output_path: Optional destination for the complete reusable
                 configuration. Its ``replace_pii.replacement_plan``, with its
                 comments, is also written to
                 ``pii_replacement_plan.yaml`` beside it; see
                 ``plan_pii_replacement``.
-            source_text: Optional copy of the input with every cell as the
-                text in its source file, such as ``pd.read_csv(path, dtype=str,
-                na_filter=False)``. The replaced CSV takes every cell that
-                replacement left unchanged from it, so values such as ZIP code
-                ``"02054"`` and ``"N/A"`` are written exactly as they appeared
-                instead of as ``2054`` and an empty cell. Defaults to a text
-                parse of the same bytes the input was read from when
-                ``with_data_source`` was given a CSV path, URL, or ``CsvSource``.
 
         Returns:
             The replacement result, including aggregate statistics and the
             transformed dataframe.
 
         Raises:
-            ParameterError: If PII replacement is disabled or invalid, no
-                dataframe data source is configured, or ``source_text`` does
-                not have the input's columns and row count.
+            ParameterError: If PII replacement is disabled or invalid, or no
+                dataframe data source is configured.
 
         Example::
 
@@ -617,7 +582,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_plan_source = None
         self._stage = None
         try:
-            result = self._replace_full_input_pii(output_path, config_output_path, source_text)
+            result = self._replace_full_input_pii(output_path, config_output_path)
             _emit_nss_telemetry(self, TaskStatusEnum.COMPLETED, task="replace_pii")
         except KeyboardInterrupt:
             _emit_nss_telemetry(self, TaskStatusEnum.CANCELED, task="replace_pii")
@@ -631,7 +596,6 @@ class SafeSynthesizer(ConfigBuilder):
         self,
         output_path: Path | str | None,
         config_output_path: Path | str | None,
-        source_text: pd.DataFrame | None,
     ) -> TransformResult:
         resolved = self.plan_pii_replacement(output_path=config_output_path)
 
@@ -639,46 +603,160 @@ class SafeSynthesizer(ConfigBuilder):
         dataframe = self._data_source
         if config is None or not isinstance(dataframe, pd.DataFrame):
             raise InternalError("PII replacement planning finished without a dataframe data source")
-        if source_text is not None and not _has_input_shape(dataframe, source_text):
-            raise ParameterError("source_text must have the same columns and row count as the data source")
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
+        # Replacement reads and writes dates as text; the replaced data is an output, so its dates stay text.
+        text_input = self._with_text_dates(dataframe)
         result = TabularPiiReplacer(
             resolved,
             data_config=config.data,
             time_series=config.time_series,
-        ).replace(dataframe)
+        ).replace(text_input)
         self._nss_config = config.model_copy(update={"replace_pii": result.resolved_config})
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
+        typed, profile = self._replaced_with_profile(result)
+        if profile is None:
+            output = typed
+        elif self._input_frame is not None:
+            # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
+            output = self._input_frame.copy(deep=False)
+            for name in _replaced_columns(result):
+                restored = restore_input_dtypes(typed[[name]], profile)[name]
+                output[name] = restored.set_axis(output.index)
+        else:
+            # A CSV input: every column written with its saved format, as a CSV holds them.
+            output = format_for_output(typed, profile)
 
         self._stage = RunStageEnum.SAVING
-        if output_path is not None and Path(output_path).suffix.lower() == ".parquet":
-            # Parquet stores column types, so the replaced frame is written as is.
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            result.transformed_df.to_parquet(output_path, index=False)
-            logger.info(f"Saved PII-replaced data to {output_path}")
-        elif output_path is not None:
-            replacement_output_path = Path(output_path)
-            replacement_output_path.parent.mkdir(parents=True, exist_ok=True)
-            # The text form is parsed only now, from the bytes the input was read from, so it costs no
-            # memory during planning and cannot disagree with the input if the file has since changed.
-            if source_text is None and self._data_source_csv is not None:
-                # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
-                source_text = self._data_source_csv.read_text().rename(columns=str)
-                # The text read can lack columns the typed read derived, such as combined dates, but has every row.
-                if len(source_text) != len(dataframe):
-                    raise InternalError("the text read of the CSV data source has a different row count")
-            output = (
-                result.transformed_df
-                if source_text is None
-                else _restore_unchanged_text(dataframe, result.transformed_df, source_text)
-            )
-            output.to_csv(replacement_output_path, index=False)
-            logger.info(f"Saved PII-replaced data to {replacement_output_path}")
+        if output_path is not None:
+            path = Path(output_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix.lower() == ".parquet":
+                write_parquet(output, path)
+            else:
+                self._with_csv_text(output, _replaced_columns(result)).to_csv(path, index=False)
+            logger.info(f"Saved PII-replaced data to {path}")
+        result.transformed_df = output
         return result
+
+    def _with_csv_text(self, output: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
+        """Return replace-only output for a CSV file, with a CSV input's cells as the file wrote them.
+
+        Columns replacement didn't change are the file's text, such as ``"N/A"`` or ``" 77516"``;
+        in replaced columns, cells left blank keep the file's text too. The text is read only now,
+        from the bytes the input was read from. Inputs not read as text are returned as they are.
+        """
+        if self._data_source_csv is None or self._input_frame is not None:
+            return output
+        # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
+        text = self._data_source_csv.read_text().rename(columns=str)
+        if len(text) != len(output):
+            raise InternalError("the text read of the CSV data source has a different row count")
+        text = text.set_axis(output.index)
+        written = output.copy(deep=False)
+        for name in written.columns:
+            if name not in text.columns:
+                continue
+            if name in replaced:
+                written[name] = written[name].astype(object).where(written[name].notna(), text[name])
+            else:
+                written[name] = text[name]
+        return written
+
+    def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
+        """Return standalone replacement's records in their profile's value types, and the profile that describes them.
+
+        Columns replacement rewrote get value types as in ``process_data``; the saved profile is not
+        changed, since a standalone run trains nothing.
+        """
+        if self._dataset_profile is None:
+            return result.transformed_df, None
+        assert isinstance(self._data_source, pd.DataFrame)
+        return retype_replaced_columns(
+            result.transformed_df,
+            self._data_source,
+            self._dataset_profile,
+            _replaced_columns(result),
+            date_patterns=_plan_date_patterns(result),
+        )
+
+    @overload
+    def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...
+
+    @overload
+    def _with_text_dates(self, df: None) -> None: ...
+
+    def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
+        """Return ``df`` with its DATETIME columns written as text in the input's format.
+
+        DATETIME columns are stored as datetimes. PII replacement, preflight, autoconfig,
+        training and evaluation read dates as text, so each gets this view.
+        """
+        if df is None or self._dataset_profile is None:
+            return df
+        return datetimes_to_text(df, self._dataset_profile)
+
+    def _with_profile_value_types(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Return ``df``, such as replaced or generated records, with the value type the profile gives each column."""
+        if self._dataset_profile is None:
+            return df
+        return apply_value_types(df, self._dataset_profile)
+
+    def _with_replaced_value_types(self, result: TransformResult) -> pd.DataFrame:
+        """Return PII-replaced records in their profile's value types, deciding the replaced columns' value types by rule.
+
+        Replacement writes dates as text, and can write a column another way than the input, such
+        as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new value types and
+        patterns (see ``retype_replaced_columns``), so generation checks and writes them as the model
+        learned them.
+        """
+        df = result.transformed_df
+        if self._dataset_profile is None:
+            return df
+        before = self._dataset_profile
+        assert self._original_training_df is not None
+        df, self._dataset_profile = retype_replaced_columns(
+            df, self._original_training_df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
+        )
+        for column in before.columns:
+            if self._dataset_profile[column.name].value_type != column.value_type:
+                # The column became TEXT. The original splits still hold the input's dtype; write them as the
+                # input did, so evaluation compares text with text.
+                self._original_training_df = _with_column_as_text(self._original_training_df, column)
+                self._test_df = _with_column_as_text(self._test_df, column)
+        return df
+
+    def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
+        if self._dataset_profile is None:
+            return df
+        return format_for_output(df, self._dataset_profile)
+
+    def _use_profile_timestamp_format(self) -> None:
+        """Give time series the timestamp format found at load, unless the user set one.
+
+        The dataset profile saves a DATETIME column's strftime format after checking that it reads and prints
+        back every value, so time series no longer guesses the format from the first timestamp.
+        """
+        config = self._nss_config
+        if config is None or self._dataset_profile is None:
+            return
+        time_series = config.time_series
+        if not time_series.is_timeseries or time_series.timestamp_format is not None:
+            return
+        column = self._dataset_profile.get(time_series.timestamp_column or "")
+        if column is None or column.value_type != ValueType.DATETIME or column.pattern is None:
+            return
+        timestamp_format = strptime_pattern(column.pattern)
+        logger.info(f"Using timestamp format {timestamp_format!r} for time-series column {column.name!r}")
+        self._nss_config = config.model_copy(
+            update={"time_series": time_series.model_copy(update={"timestamp_format": timestamp_format})}
+        )
+        # The time-series section too: ``resolve()``, as PII planning calls it, rebuilds the config from the sections.
+        self._time_series_config = self._time_series_config.model_copy(update={"timestamp_format": timestamp_format})
 
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
@@ -757,6 +835,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         self._resolve_nss_config()
         self._resolve_datasource()
+        self._use_profile_timestamp_format()
         workdir = self._workdir
         if workdir is None:
             raise InternalError("SafeSynthesizer workdir is unavailable")
@@ -771,7 +850,7 @@ class SafeSynthesizer(ConfigBuilder):
         # final training split and real metadata for split-dependent checks.
         self._stage = RunStageEnum.PREFLIGHT
         preflight = run_preflight(
-            self._data_source,
+            self._with_text_dates(self._data_source),
             self._nss_config,
             ModelMetadata.stub(self._nss_config),
             stages=frozenset({PreflightStage.CONFIG, PreflightStage.DATAFRAME}),
@@ -799,7 +878,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._column_statistics = None
         self._pii_replay_skipped_reason = None
 
-        resolver = AutoConfigResolver(self._training_df, self._nss_config)
+        resolver = AutoConfigResolver(self._with_text_dates(self._training_df), self._nss_config)
         resolved_config = resolver()
         self._nss_config = resolved_config
 
@@ -813,8 +892,8 @@ class SafeSynthesizer(ConfigBuilder):
                 self._nss_config.replace_pii,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
-            ).replace(original_training_df, check_pattern_coverage=False)
-            self._training_df = replacement_result.transformed_df
+            ).replace(self._with_text_dates(original_training_df), check_pattern_coverage=False)
+            self._training_df = self._with_replaced_value_types(replacement_result)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -862,7 +941,10 @@ class SafeSynthesizer(ConfigBuilder):
             self._preflight_config_path = config_path
 
         preflight = run_preflight(
-            self._training_df, self._nss_config, metadata_for_preflight, inference=self._inference
+            self._with_text_dates(self._training_df),
+            self._nss_config,
+            metadata_for_preflight,
+            inference=self._inference,
         )
         self.preflight_report = preflight
         for issue in preflight.warnings:
@@ -889,14 +971,17 @@ class SafeSynthesizer(ConfigBuilder):
         # reloaded by load_from_save_path and used for evaluation metrics.
         assert self._workdir is not None
         self._workdir.ensure_directories()
-        # ``training.csv`` is the canonical persisted original training split.
-        self._original_training_df.to_csv(self._workdir.dataset.training, index=False)
+        # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
+        # each column's value type from the dataset profile, so resuming reads the same values back.
+        write_parquet(self._original_training_df, self._workdir.dataset.training)
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
             # inspection only -- we don't need it in the generation or evaluation phase.
-            self._training_df.to_csv(self._workdir.dataset.transformed_training, index=False)
+            write_parquet(self._training_df, self._workdir.dataset.transformed_training)
         if self._test_df is not None:
-            self._test_df.to_csv(self._workdir.dataset.test, index=False)
+            write_parquet(self._test_df, self._workdir.dataset.test)
+        if self._dataset_profile is not None:
+            self._dataset_profile.save(self._workdir.dataset.dataset_profile)
         return self
 
     @traced("SafeSynthesizer.train", category=LogCategory.RUNTIME)
@@ -940,7 +1025,8 @@ class SafeSynthesizer(ConfigBuilder):
         self.trainer = HuggingFaceBackend(
             params=self._nss_config,
             model_metadata=self._llm_metadata,
-            training_dataset=Dataset.from_pandas(self._training_df),
+            # The model learns each date written in the input's own format.
+            training_dataset=Dataset.from_pandas(self._with_text_dates(self._training_df)),
             action_executor=None,
             verbose_logging=True,
             maybe_split_dataset=True,
@@ -999,6 +1085,10 @@ class SafeSynthesizer(ConfigBuilder):
             self.generator.generate()
         finally:
             self.generator.teardown()
+        gen_results = self.generator.gen_results
+        if gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
+            # Generated records are read from JSON; give each column the value type the profile gives the input.
+            gen_results.df = self._with_profile_value_types(gen_results.df)
         self._generated = True
         return self
 
@@ -1033,14 +1123,15 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._column_statistics is None
                 and self._pii_replay_skipped_reason is None
             ):
-                self._detect_pii_for_replay(self._original_training_df)
+                self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
+            # Evaluation reads dates as text, as it did before dates were stored as datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
-                generate_results=self.generator.gen_results,
+                generate_results=self._with_text_dates(self.generator.gen_results.df),
                 pii_replacer_time=self._pii_replacer_time,
                 column_statistics=self._column_statistics,
-                training_df=self._original_training_df,
-                test_df=self._test_df,
+                training_df=self._with_text_dates(self._original_training_df),
+                test_df=self._with_text_dates(self._test_df),
                 workdir=self._workdir,
                 pii_replay_skipped_reason=self._pii_replay_skipped_reason,
             )
@@ -1069,6 +1160,9 @@ class SafeSynthesizer(ConfigBuilder):
             report=report,
             generate_results=self.generator.gen_results,
         )
+        if self._dataset_profile is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
+            # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
+            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._dataset_profile)
         return self
 
     def run(self, output_file: Path | str | None = None) -> None:
@@ -1143,7 +1237,9 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        self.results.synthetic_data.to_csv(str(output_file), index=False)
+        # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
+        # DATETIME columns with the input's date format.
+        self._for_output(self.results.synthetic_data).to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report
@@ -1181,3 +1277,42 @@ class SafeSynthesizer(ConfigBuilder):
             except Exception:
                 logger.exception(f"Failed to save evaluation report data to {data_path}; continuing without it.")
         data_path.unlink(missing_ok=True)
+
+
+def _replaced_columns(result: TransformResult) -> set[str]:
+    """Return the names of the columns PII replacement changed."""
+    return {name for name, stats in result.column_statistics.items() if stats.is_transformed}
+
+
+def _plan_date_patterns(result: TransformResult) -> dict[str, str]:
+    """Return the replacement plan's strftime pattern for each column it writes dates in."""
+    plan = result.resolved_config.inline_plan
+    if plan is None:
+        return {}
+    return {
+        column.column_name: column.pattern
+        for column in plan.columns_to_replace
+        if column.pattern is not None and "%" in column.pattern
+    }
+
+
+@overload
+def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
+@overload
+def _with_column_as_text(df: None, column: ColumnProfile) -> None: ...
+def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
+    """Return ``df`` with one column written as text the way the input wrote it."""
+    if df is None or column.name not in df.columns:
+        return df
+    return df.assign(**{column.name: column_as_text(df[column.name], column)})
+
+
+def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
+    """Read a training run's cached training and test splits and its dataset profile.
+
+    The test split is missing when holdout was disabled.
+    """
+    training = read_parquet(dataset_dir.training)
+    test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
+    profile_path = dataset_dir.dataset_profile
+    return training, test, DatasetProfile.load(profile_path) if profile_path.exists() else None
