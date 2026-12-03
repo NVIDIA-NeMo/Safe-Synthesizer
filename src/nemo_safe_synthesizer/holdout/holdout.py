@@ -123,9 +123,9 @@ class Holdout:
     depending on whether a ``group_training_examples_by`` column is set.
 
     ``holdout`` is a fraction in ``[0, 1)``. Ungrouped data holds out that
-    fraction of the rows, rounded down. Grouped data holds out that fraction of
-    the groups, rounded up to whole groups. Either way the holdout must cover at
-    least ``MIN_HOLDOUT`` rows.
+    fraction of the rows, rounded down, and must hold out at least
+    ``MIN_HOLDOUT`` rows. Grouped data holds out that fraction of the groups,
+    rounded up to whole groups.
 
     Args:
         config: Pipeline parameters providing ``holdout``,
@@ -151,8 +151,8 @@ class Holdout:
 
         Raises:
             ValueError: If the input dataframe has fewer than
-                ``MIN_RECORDS_FOR_TEXT_AND_PRIVACY_METRICS`` rows or if the
-                holdout has fewer than ``MIN_HOLDOUT`` rows.
+                ``MIN_RECORDS_FOR_TEXT_AND_PRIVACY_METRICS`` rows or if an
+                ungrouped holdout has fewer than ``MIN_HOLDOUT`` rows.
             ParameterError: If the configured ``group_by`` column is missing or
                 the holdout would leave no group for training.
             DataError: If the configured ``group_by`` column contains missing
@@ -179,9 +179,6 @@ class Holdout:
                 group_by=self.group_by,
                 random_state=self.random_state,
             )
-            # Whole groups can hold more or fewer rows than the fraction implies.
-            if test_df is not None and len(test_df) < MIN_HOLDOUT:
-                raise ValueError(HOLDOUT_TOO_SMALL_ERROR)
         else:
             holdout_rows = int(len(input_df) * holdout)
             if holdout_rows < MIN_HOLDOUT:

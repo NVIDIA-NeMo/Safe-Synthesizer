@@ -140,14 +140,6 @@ def test_grouped_train_test_split_rejects_a_fraction_that_leaves_no_training_gro
         grouped_train_test_split(data, test_size=test_size, group_by="group")
 
 
-def test_group_by_holdout_rejects_a_split_below_the_minimum_size():
-    data = pd.DataFrame({"group": [0] * 181 + list(range(1, 20)), "value": np.arange(200)})
-    params = SafeSynthesizerParameters.from_params(group_training_examples_by="group", holdout=0.05, random_state=0)
-    with pytest.raises(ValueError) as excinfo:
-        Holdout(params).train_test_split(data)
-    assert str(excinfo.value) == HOLDOUT_TOO_SMALL_ERROR
-
-
 def test_raises_on_group_by_holdout_with_bad_column(df):
     holdout = Holdout(SafeSynthesizerParameters.from_params(group_training_examples_by="dne"))
     with pytest.raises(ParameterError, match="Group by column 'dne' not found"):
