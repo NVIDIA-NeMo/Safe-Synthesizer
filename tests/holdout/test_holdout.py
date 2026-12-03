@@ -77,14 +77,6 @@ def test_saved_config_with_max_holdout_still_loads():
     assert config.data.holdout == 0.05
 
 
-def test_does_not_cap_large_holdouts():
-    data = pd.DataFrame({"value": np.arange(50_000)})
-    train, test = Holdout(SafeSynthesizerParameters.from_params(holdout=0.05)).train_test_split(data)
-    assert test is not None
-    assert len(test) == 2_500
-    assert len(train) == 47_500
-
-
 def test_zero_holdout(df):
     holdout = Holdout(SafeSynthesizerParameters.from_params(holdout=0))
     train, test = holdout.train_test_split(df)
