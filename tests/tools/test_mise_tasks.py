@@ -128,7 +128,11 @@ def test_public_tasks_are_valid_and_described(pytestconfig: pytest.Config) -> No
     result = _run_mise(repo_root, "tasks", "validate")
 
     assert result.returncode == 0, result.stderr
-    assert all(task["description"] for task in _mise_tasks(repo_root).values())
+    tasks = _mise_tasks(repo_root)
+    shared_tasks = {"house:check", "house:fix"}
+    assert shared_tasks <= tasks.keys()
+    # The shared baseline supplies these scripts without Mise descriptions.
+    assert all(task["description"] for name, task in tasks.items() if name not in shared_tasks)
 
 
 def test_quality_task_commands_preserve_check_contract(pytestconfig: pytest.Config) -> None:
