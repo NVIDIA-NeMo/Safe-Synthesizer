@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping
 from typing import (
     Annotated,
+    Self,
 )
 
 from pydantic import (
@@ -105,16 +105,15 @@ class DataParameters(Parameters):
         ),
     ] = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def migrate_max_holdout(cls, data: object) -> object:
+    @model_validator(mode="after")
+    def migrate_max_holdout(self) -> Self:
         """Warn on the deprecated ``max_holdout`` and keep ``max_holdout: 0`` turning off the holdout.
 
         Saved run configs from earlier releases contain ``max_holdout``, so the
         field is still accepted. It is excluded from dumps, so new configs drop it.
         """
-        if not isinstance(data, Mapping) or data.get("max_holdout") is None:
-            return data
+        if self.max_holdout is None:
+            return self
         warnings.warn(
             "data.max_holdout is deprecated and will be removed in a future release. The holdout is now the "
             "data.holdout fraction of the data, so lower data.holdout to hold out fewer records, or set it to 0 "
@@ -122,9 +121,9 @@ class DataParameters(Parameters):
             FutureWarning,
             stacklevel=2,
         )
-        if data["max_holdout"] == 0:
-            return {**data, "holdout": 0}
-        return data
+        if self.max_holdout == 0:
+            self.holdout = 0
+        return self
 
     @field_validator("holdout", mode="after")
     @classmethod

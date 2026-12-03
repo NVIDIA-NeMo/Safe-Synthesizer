@@ -60,9 +60,10 @@ def test_max_holdout_is_deprecated_and_has_no_effect(df):
     assert "max_holdout" not in params.data.model_dump()
 
 
-def test_max_holdout_of_zero_still_turns_off_the_holdout(df):
+@pytest.mark.parametrize("max_holdout", [0, "0"])
+def test_max_holdout_of_zero_still_turns_off_the_holdout(df, max_holdout):
     with pytest.warns(FutureWarning, match="data.max_holdout is deprecated"):
-        params = SafeSynthesizerParameters.from_params(max_holdout=0)
+        params = SafeSynthesizerParameters.from_params(max_holdout=max_holdout)
     assert params.data.holdout == 0
     train, test = Holdout(params).train_test_split(df)
     assert len(train) == 200
