@@ -94,8 +94,8 @@ jobs:
       - name: Check Python and Markdown lint rules
         run: mise run check:lint
 
-      - name: Check copyright headers
-        run: mise run check:license:headers
+      - name: Check shared development baseline and copyright headers
+        run: mise run house:check
 
       - name: Check paired MkDocs and Fern pages
         run: mise run check:docs:pairs

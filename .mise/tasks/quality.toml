@@ -38,7 +38,7 @@ run = [
 
 ["check:license:headers"]
 description = "Check SPDX copyright headers without modifying tracked files."
-run = "uv run --script tools/codestyle/copyright_fixer.py --check ."
+run = "mise run house:check -- spdx"
 
 ["check:tasks"]
 description = "Validate public Mise task definitions and usage declarations without modifying tracked files."

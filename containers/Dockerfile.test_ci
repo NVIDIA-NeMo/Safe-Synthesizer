@@ -20,6 +20,7 @@ WORKDIR /workspace
 # Install mise and its pinned tools, including uv (cached until .mise.toml or task files change)
 COPY .mise.toml .
 COPY .mise/tasks/ .mise/tasks/
+COPY .mise/locks/ .mise/locks/
 COPY mise.lock .
 RUN mkdir -p /workspace/tools
 COPY tools/install-mise.sh ./tools/install-mise.sh
