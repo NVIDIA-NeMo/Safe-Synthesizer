@@ -10,6 +10,8 @@ strategy based on pipeline configuration.
 
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
@@ -80,13 +82,21 @@ def grouped_train_test_split(
         grouped split could be produced.
 
     Raises:
-        ParameterError: If ``test_size`` is not in ``(0, 1)`` or the
-            ``group_by`` column is not present in ``df``.
+        ParameterError: If ``test_size`` is not in ``(0, 1)``, if it would
+            leave no group for training, or if the ``group_by`` column is not
+            present in ``df``.
         DataError: If the ``group_by`` column contains missing values.
     """
     if not 0 < test_size < 1:
         raise ParameterError(f"Grouped test_size must be a fraction in (0, 1), got {test_size}.")
     check_groupby_column(input_df, group_by)
+    n_groups = input_df[group_by].nunique()
+    # Matches how GroupShuffleSplit sizes the training side of the split.
+    if math.floor((1 - test_size) * n_groups) == 0:
+        raise ParameterError(
+            f"Holding out {test_size:g} of {n_groups} groups leaves no group for training. "
+            "Use a smaller fraction or data with more groups."
+        )
 
     splitter = GroupShuffleSplit(test_size=test_size, n_splits=20, random_state=random_state)
     split = splitter.split(input_df, groups=input_df[group_by])
@@ -142,8 +152,9 @@ class Holdout:
         Raises:
             ValueError: If the input dataframe has fewer than
                 ``MIN_RECORDS_FOR_TEXT_AND_PRIVACY_METRICS`` rows or if the
-                computed holdout is smaller than ``MIN_HOLDOUT``.
-            ParameterError: If the configured ``group_by`` column is missing.
+                holdout has fewer than ``MIN_HOLDOUT`` rows.
+            ParameterError: If the configured ``group_by`` column is missing or
+                the holdout would leave no group for training.
             DataError: If the configured ``group_by`` column contains missing
                 values.
         """
@@ -174,6 +185,9 @@ class Holdout:
                 group_by=self.group_by,
                 random_state=self.random_state,
             )
+            # Whole groups can hold fewer rows than the fraction implies.
+            if test_df is not None and len(test_df) < MIN_HOLDOUT:
+                raise ValueError(HOLDOUT_TOO_SMALL_ERROR)
         else:
             training_df, test_df = naive_train_test_split(
                 input_df=input_df,
