@@ -32,7 +32,6 @@ repos:
           | (^|/)\.vscode(/|$)
           | (^|/)build(/|$)
           | ^(.*/)?.*\.ipynb(/|$)
-
       - id: mixed-line-ending
         args: [--fix=lf]
         types: [text]
