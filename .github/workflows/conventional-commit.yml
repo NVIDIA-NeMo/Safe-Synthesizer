@@ -16,9 +16,10 @@ name: Conventional Commit
 
 # No path filter: this check validates the PR title against the conventional
 # commit format, which is independent of which files changed.
+# Uses pull_request, not pull_request_target: the check only reads the PR
+# title, so it needs no write token on fork PRs, and GitHub now blocks
+# pull_request_target by default in public repos.
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened]
   pull_request:
     types: [opened, edited, synchronize, reopened]
 
