@@ -96,6 +96,9 @@ def test_does_group_by_holdout(df):
         (10, 200, 0.2, 2),
         (20, 200, 0.2, 4),
         (20, 200, 0.5, 10),
+        (10, 200, 0.9, 9),
+        (5, 200, 0.8, 4),
+        (2, 100, 0.01, 1),
     ],
 )
 def test_group_by_holdout_holds_out_the_requested_fraction_of_groups(

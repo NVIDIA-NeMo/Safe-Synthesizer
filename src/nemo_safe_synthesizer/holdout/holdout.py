@@ -91,8 +91,8 @@ def grouped_train_test_split(
         raise ParameterError(f"Grouped test_size must be a fraction in (0, 1), got {test_size}.")
     check_groupby_column(input_df, group_by)
     n_groups = input_df[group_by].nunique()
-    # Matches how GroupShuffleSplit sizes the training side of the split.
-    if math.floor((1 - test_size) * n_groups) == 0:
+    # GroupShuffleSplit rounds the test groups up and trains on the rest.
+    if n_groups - math.ceil(test_size * n_groups) < 1:
         raise ParameterError(
             f"Holding out {test_size:g} of {n_groups} groups leaves no group for training. "
             "Use a smaller fraction or data with more groups."
@@ -170,12 +170,6 @@ class Holdout:
 
         # Narrow from Unknown (Pydantic descriptor) so ty can check arithmetic.
         holdout: float = holdout_val
-        holdout_rows = int(len(input_df) * holdout)
-        if holdout_rows < MIN_HOLDOUT:
-            raise ValueError(
-                HOLDOUT_TOO_SMALL_ERROR,
-            )
-
         check_groupby_column(input_df, self.group_by)
 
         if self.group_by:
@@ -185,10 +179,13 @@ class Holdout:
                 group_by=self.group_by,
                 random_state=self.random_state,
             )
-            # Whole groups can hold fewer rows than the fraction implies.
+            # Whole groups can hold more or fewer rows than the fraction implies.
             if test_df is not None and len(test_df) < MIN_HOLDOUT:
                 raise ValueError(HOLDOUT_TOO_SMALL_ERROR)
         else:
+            holdout_rows = int(len(input_df) * holdout)
+            if holdout_rows < MIN_HOLDOUT:
+                raise ValueError(HOLDOUT_TOO_SMALL_ERROR)
             training_df, test_df = naive_train_test_split(
                 input_df=input_df,
                 test_size=holdout_rows,
