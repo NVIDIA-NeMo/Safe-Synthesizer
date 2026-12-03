@@ -234,7 +234,7 @@ The [DCO GitHub App](https://github.com/apps/dco) checks that every commit in a 
 Signed-off-by: Your Name <your.email@example.com>
 ```
 
-Add it with `git commit --signoff`. To fix commits already pushed, run `git rebase --signoff origin/main` and force-push. See [CONTRIBUTING.md](../../CONTRIBUTING.md#developer-certificate-of-origin).
+Add it with `git commit --signoff`. The sign-off email must match the commit author's email. To fix commits already pushed, see [Re-signing existing commits](../../CONTRIBUTING.md#re-signing-existing-commits).
 
 ### Secrets Detector
 
