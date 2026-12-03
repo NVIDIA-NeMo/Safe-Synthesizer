@@ -51,9 +51,30 @@ def test_rejects_holdout_outside_fraction_range(value):
         SafeSynthesizerParameters.from_params(holdout=value)
 
 
-def test_rejects_removed_max_holdout_field():
-    with pytest.raises(ValueError, match="max_holdout"):
-        SafeSynthesizerParameters.from_params(max_holdout=2000)
+def test_max_holdout_is_deprecated_and_has_no_effect(df):
+    with pytest.warns(FutureWarning, match="data.max_holdout is deprecated"):
+        params = SafeSynthesizerParameters.from_params(holdout=0.1, max_holdout=5)
+    train, test = Holdout(params).train_test_split(df)
+    assert test is not None
+    assert len(test) == 20
+    assert "max_holdout" not in params.data.model_dump()
+
+
+def test_max_holdout_of_zero_still_turns_off_the_holdout(df):
+    with pytest.warns(FutureWarning, match="data.max_holdout is deprecated"):
+        params = SafeSynthesizerParameters.from_params(max_holdout=0)
+    assert params.data.holdout == 0
+    train, test = Holdout(params).train_test_split(df)
+    assert len(train) == 200
+    assert test is None
+
+
+def test_saved_config_with_max_holdout_still_loads():
+    saved = SafeSynthesizerParameters().model_dump(mode="json")
+    saved["data"]["max_holdout"] = 2000
+    with pytest.warns(FutureWarning, match="data.max_holdout is deprecated"):
+        config = SafeSynthesizerParameters.model_validate(saved)
+    assert config.data.holdout == 0.05
 
 
 def test_does_not_cap_large_holdouts():

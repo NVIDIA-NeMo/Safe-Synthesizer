@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import warnings
+from collections.abc import Mapping
 from typing import (
     Annotated,
 )
@@ -10,6 +12,7 @@ from typing import (
 from pydantic import (
     Field,
     field_validator,
+    model_validator,
 )
 
 from ..configurator.parameters import (
@@ -87,12 +90,41 @@ class DataParameters(Parameters):
         ),
     )
 
+    max_holdout: int | None = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Deprecated. A value of 0 turns off the holdout, and other values have no effect. Use ``holdout`` instead."
+        ),
+    )
+
     random_state: Annotated[
         int | None,
         Field(
             description="Random state for holdout split to ensure reproducibility.",
         ),
     ] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_max_holdout(cls, data: object) -> object:
+        """Warn on the deprecated ``max_holdout`` and keep ``max_holdout: 0`` turning off the holdout.
+
+        Saved run configs from earlier releases contain ``max_holdout``, so the
+        field is still accepted. It is excluded from dumps, so new configs drop it.
+        """
+        if not isinstance(data, Mapping) or data.get("max_holdout") is None:
+            return data
+        warnings.warn(
+            "data.max_holdout is deprecated and will be removed in a future release. The holdout is now the "
+            "data.holdout fraction of the data, so lower data.holdout to hold out fewer records, or set it to 0 "
+            "to turn off the holdout.",
+            FutureWarning,
+            stacklevel=2,
+        )
+        if data["max_holdout"] == 0:
+            return {**data, "holdout": 0}
+        return data
 
     @field_validator("holdout", mode="after")
     @classmethod
