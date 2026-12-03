@@ -118,6 +118,9 @@ navigation:
   - page: Replacing Identifiers in Tabular Data Before Training
     path: ../../dev-notes/posts/replacing-identifiers-in-tabular-data-before-training.mdx
     slug: dev-notes/posts/replacing-identifiers-in-tabular-data-before-training
+  - page: Flexible Time Series
+    path: ../../dev-notes/posts/flexible-time-series.mdx
+    slug: dev-notes/posts/flexible-time-series
   - page: Tuning NeMo Safe Synthesizer for Agent Conversations (Part 2)
     path: ../../dev-notes/posts/tuning-synthetic-conversations-abcd.mdx
     slug: dev-notes/posts/tuning-synthetic-conversations-abcd
