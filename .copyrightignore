@@ -27,3 +27,6 @@ CLAUDE.md
 
 # Generated files: tools/patch_dependabot.py writes constraints.txt whole
 constraints.txt
+
+# Generated tool dependency lock graphs
+.mise/locks/

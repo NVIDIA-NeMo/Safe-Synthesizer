@@ -42,6 +42,7 @@ extend-exclude = [
     "third_party/**",
     "uv.lock",
     "mise.lock",
+    ".mise/locks/**", # Generated tool dependency lock graphs.
     "LICENSE",
     "**/skill.oms.sig",
     "docs/**/*.markdown",
