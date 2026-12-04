@@ -45,7 +45,7 @@ def _mise_tasks(repo_root: Path) -> dict[str, dict[str, object]]:
 
 
 @pytest.fixture
-def fake_bin(tmp_path: Path) -> Path:
+def fixture_fake_bin(tmp_path: Path) -> Path:
     """A directory with a uv that prints its arguments and a uname that prints $FAKE_UNAME."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -89,15 +89,15 @@ def _sync_dependencies(repo_root: Path, fake_bin: Path, profile: str | None, *, 
     ],
 )
 def test_deps_sync_profile_arguments(
-    pytestconfig: pytest.Config, fake_bin: Path, profile: str | None, system: str, expected: list[str]
+    pytestconfig: pytest.Config, fixture_fake_bin: Path, profile: str | None, system: str, expected: list[str]
 ) -> None:
-    args = _sync_dependencies(Path(pytestconfig.rootpath), fake_bin, profile, system=system)
+    args = _sync_dependencies(Path(pytestconfig.rootpath), fixture_fake_bin, profile, system=system)
 
     assert args == ["sync", "--locked", *expected]
 
 
-def test_deps_sync_rejects_unknown_profile(pytestconfig: pytest.Config, fake_bin: Path) -> None:
-    env = os.environ | {"PATH": f"{fake_bin}:{os.environ['PATH']}", "usage_profile": "cuda"}
+def test_deps_sync_rejects_unknown_profile(pytestconfig: pytest.Config, fixture_fake_bin: Path) -> None:
+    env = os.environ | {"PATH": f"{fixture_fake_bin}:{os.environ['PATH']}", "usage_profile": "cuda"}
 
     result = subprocess.run(
         ["bash", str(Path(pytestconfig.rootpath) / ".mise/tasks/deps/sync")],
