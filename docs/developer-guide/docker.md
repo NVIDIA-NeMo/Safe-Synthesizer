@@ -95,11 +95,13 @@ as `--help`, `--version`, and `config` skip runtime diagnostics.
 | `UV_IMAGE` | `ghcr.io/astral-sh/uv:${UV_VERSION}` | Source image for pinned `uv` binaries |
 
 The `container:build:*` tasks and the container workflow pass `PYTHON_VERSION`
-and `UV_VERSION` from those files. To build directly, pass them yourself:
+and `UV_VERSION` from those files. To build directly from a checkout with uv
+installed, pass both arguments:
 
 ```bash
 PYTHON_VERSION="$(cat .python-version)"
-UV_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["required-version"])')"
+UV_VERSION="$(uv run --no-project --python "$PYTHON_VERSION" python -c \
+  'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["required-version"])')"
 docker build -f containers/Dockerfile.cuda \
   --build-arg PYTHON_VERSION="${PYTHON_VERSION}" \
   --build-arg UV_VERSION="${UV_VERSION}" \
