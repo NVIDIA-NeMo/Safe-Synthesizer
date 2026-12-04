@@ -8985,6 +8985,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#flexible-time-series" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Flexible Time Series
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tuning-nemo-safe-synthesizer-for-agent-conversations-part-2" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9100,6 +9111,51 @@
     
       <nav class="md-post__action">
         <a href="replacing-identifiers-in-tabular-data-before-training/">
+          Continue reading
+        </a>
+      </nav>
+    
+    
+  </div>
+</article>
+      
+        <article class="md-post md-post--excerpt">
+  <header class="md-post__header">
+    
+      <nav class="md-post__authors md-typeset">
+        
+          <span class="md-author">
+            <img src="https://github.com/seayang-nv.png" alt="Sean Yang">
+          </span>
+        
+      </nav>
+    
+    <div class="md-post__meta md-meta">
+      <ul class="md-meta__list">
+        <li class="md-meta__item">
+          <time datetime="2026-11-19 00:00:00+00:00">November 19, 2026</time></li>
+        
+        
+          
+          <li class="md-meta__item">
+            
+              10 min read
+            
+          </li>
+        
+        
+      </ul>
+      
+    </div>
+  </header>
+  <div class="md-post__content md-typeset">
+    <h2 id="flexible-time-series"><a class="toclink" href="flexible-time-series/">Flexible Time Series</a></h2>
+<p>Sequence data from real-world applications is messy. Bank accounts open and close on different days and transact whenever their owners shop. Support conversations run for six turns or seventy-five. Sensors drop out and come back. Until recently, NeMo Safe Synthesizer's time series mode required every sequence in a dataset to look the same, with the same length, the same start and stop time, and the same fixed interval between records.</p>
+<p>That requirement is gone now. As of release <code>v0.1.15</code>, time series mode accepts groups with different lengths, different start and stop times, and irregular intervals. There is no new setting to turn on. You point NeMo Safe Synthesizer at your data, configure the timestamp column, and it learns where each sequence begins, how it moves through time, and when it ends.</p>
+
+    
+      <nav class="md-post__action">
+        <a href="flexible-time-series/">
           Continue reading
         </a>
       </nav>
