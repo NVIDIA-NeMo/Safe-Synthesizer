@@ -100,6 +100,10 @@ class TestValueValidation:
 
 
 class TestTrainingHyperparams:
+    def test_rejects_validation_ratio_of_one(self):
+        with pytest.raises(ValidationError, match="validation_ratio"):
+            TrainingHyperparams(validation_ratio=1)
+
     @pytest.mark.parametrize(
         "validate",
         [
