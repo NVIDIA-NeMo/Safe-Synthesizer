@@ -65,12 +65,34 @@ def test_builder_methods_accept_typed_and_mapping_sources(
         "with_data": "_data_config",
         "with_train": "_training_config",
         "with_generate": "_generation_config",
-        "with_time_series": "_time_series_config",
+        "with_time_series": "_data_config.time_series",
         "with_differential_privacy": "_privacy_config",
         "with_evaluate": "_evaluation_config",
     }[method_name]
+    section = builder
+    for name in section_name.split("."):
+        section = getattr(section, name)
 
-    assert getattr(getattr(builder, section_name), field) == expected
+    assert getattr(section, field) == expected
+
+
+def test_with_time_series_keeps_the_rest_of_the_data_section():
+    builder = ConfigBuilder().with_data(holdout=0.2).with_time_series(is_timeseries=True, timestamp_interval_seconds=60)
+
+    assert builder._data_config.holdout == 0.2
+    assert builder._data_config.time_series.is_timeseries
+    builder.with_data_source(pd.DataFrame({"value": [1, 2]})).resolve()
+    assert builder._nss_config is not None
+    assert builder._nss_config.data.time_series.timestamp_interval_seconds == 60
+
+
+def test_with_column_classification_sets_the_section():
+    builder = ConfigBuilder().with_column_classification(use_llm=False, max_workers=2)
+    builder.with_data_source(pd.DataFrame({"value": [1, 2]})).resolve()
+
+    assert builder._nss_config is not None
+    assert builder._nss_config.column_classification.use_llm is False
+    assert builder._nss_config.column_classification.max_workers == 2
 
 
 @pytest.mark.parametrize(
@@ -170,12 +192,12 @@ def test_with_generate_keeps_the_rest_of_the_loaded_section(
 
 
 def test_with_replace_pii_keywords_keep_the_rest_of_the_loaded_section():
-    config = SafeSynthesizerParameters.from_config_source({"replace_pii": {"locale": "fr_FR"}})
+    config = SafeSynthesizerParameters.from_config_source({"replace_pii": {"sampler": {"backend": "faker"}}})
 
     builder = ConfigBuilder(config).with_replace_pii(seed=7)
 
     assert builder._replace_pii_config is not None
-    assert builder._replace_pii_config.locale == "fr_FR"
+    assert builder._replace_pii_config.sampler.backend == "faker"
     assert builder._replace_pii_config.seed == 7
 
 
@@ -184,7 +206,7 @@ def test_with_replace_pii_keywords_after_disabling_start_from_the_defaults():
 
     assert builder._replace_pii_config is not None
     assert builder._replace_pii_config.seed == 7
-    assert builder._replace_pii_config.locale == "en_US"
+    assert builder._replace_pii_config.sampler.backend == "nemotron-personas"
 
 
 def test_with_replace_pii_can_be_disabled():
@@ -301,7 +323,7 @@ def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
     assert builder._data_source["qty"].tolist() == [1000, 20]
 
 
-def test_profile_timestamp_format_survives_a_config_rebuild(tmp_path):
+def test_resolved_column_settings_survive_a_config_rebuild(tmp_path):
     from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
     dataframe = pd.DataFrame({"day": ["01/02/2024", "13/02/2024", "14/02/2024"], "value": ["1", "2", "3"]})
@@ -309,15 +331,18 @@ def test_profile_timestamp_format_survives_a_config_rebuild(tmp_path):
         SafeSynthesizer(save_path=tmp_path)
         .with_data_source(dataframe)
         .with_time_series(is_timeseries=True, timestamp_column="day")
+        .with_column_classification(use_llm=False)
+        .with_replace_pii(enable=False)
     )
-    builder.resolve()
-    builder._use_profile_timestamp_format()
+    builder.plan_columns()
 
-    # PII planning calls resolve() again, which rebuilds the config from its sections.
+    # Later steps call resolve() again, which rebuilds the config from its sections.
     builder.resolve()
 
     assert builder._nss_config is not None
-    assert builder._nss_config.time_series.timestamp_format == "%d/%m/%Y"
+    day = builder._nss_config.data.columns["day"]
+    assert (day.value_type, day.pattern) == ("datetime", "%d/%m/%Y")
+    assert builder._nss_config.data.time_series.timestamp_column == "day"
 
 
 def test_csv_na_filter_false_keeps_empty_cells_as_values(tmp_path):

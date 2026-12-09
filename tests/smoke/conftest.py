@@ -175,6 +175,7 @@ def fixture_base_smoke_config(fixture_local_tinyllama_dir) -> SafeSynthesizerPar
     """
     return SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model=str(fixture_local_tinyllama_dir),
         num_input_records_to_sample=10,
         num_records=5,
