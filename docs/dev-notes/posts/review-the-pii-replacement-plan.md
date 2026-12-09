@@ -152,7 +152,7 @@ Point `replacement_plan` at the edited file. The planning model does not run aga
 
     ```bash
     safe-synthesizer run --data-source data.csv \
-      --replace_pii__replacement_plan pii_replacement_plan.yaml
+      --replace_pii__replacement_plan <run-dir>/pii_replacement_plan.yaml
     ```
 
 ## A Few More Controls
