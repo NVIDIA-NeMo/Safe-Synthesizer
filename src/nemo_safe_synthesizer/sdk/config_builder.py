@@ -22,6 +22,7 @@ from ..config import (
     TimeSeriesParameters,
     TrainingHyperparams,
 )
+from ..config.column_classification import ColumnClassificationParameters
 from ..config.unknown_fields import (
     DEFAULT_UNKNOWN_FIELDS,
     UnknownFieldBehavior,
@@ -78,7 +79,7 @@ class ConfigBuilder:
             self._training_config = self._nss_config.training
             self._generation_config = self._nss_config.generation
             self._data_config = self._nss_config.data
-            self._time_series_config = self._nss_config.time_series
+            self._column_classification_config = self._nss_config.column_classification
         else:
             self._data_config: DataParameters = DataParameters()
             self._evaluation_config: EvaluationParameters = EvaluationParameters()
@@ -87,7 +88,7 @@ class ConfigBuilder:
             self._preflight_config = PreflightParameters()
             self._privacy_config: DifferentialPrivacyHyperparams = DifferentialPrivacyHyperparams()
             self._training_config: TrainingHyperparams = TrainingHyperparams()
-            self._time_series_config: TimeSeriesParameters = TimeSeriesParameters()
+            self._column_classification_config = ColumnClassificationParameters()
             self._emit_telemetry_config = _telemetry_enabled()
 
         self._data_source: DataSource | None = None
@@ -188,17 +189,36 @@ class ConfigBuilder:
         return self
 
     def with_time_series(self, config: TimeSeriesParameters | RawConfig | None = None, **kwargs: object) -> Self:
-        """Configure time-series synthesis settings.
+        """Configure time-series synthesis settings, in ``data.time_series``.
 
         Args:
             config: Time-series configuration object or raw mapping. Fields that neither it
                 nor ``kwargs`` set keep their current values.
-            **kwargs: Field-level overrides (e.g. ``time_column``).
+            **kwargs: Field-level overrides (e.g. ``timestamp_column``).
 
         Returns:
             This builder instance with time-series synthesis settings applied.
         """
-        self._time_series_config = self._overlay_section(TimeSeriesParameters, self._time_series_config, config, kwargs)
+        time_series = self._overlay_section(TimeSeriesParameters, self._data_config.time_series, config, kwargs)
+        self._data_config = self._data_config.model_copy(update={"time_series": time_series})
+        return self
+
+    def with_column_classification(
+        self, config: ColumnClassificationParameters | RawConfig | None = None, **kwargs: object
+    ) -> Self:
+        """Configure how NSS decides each column's entity type.
+
+        Args:
+            config: Column classification configuration object or raw mapping. Fields that neither it
+                nor ``kwargs`` set keep their current values.
+            **kwargs: Field-level overrides (e.g. ``use_llm=False`` for rule-based classification only).
+
+        Returns:
+            This builder instance with column classification settings applied.
+        """
+        self._column_classification_config = self._overlay_section(
+            ColumnClassificationParameters, self._column_classification_config, config, kwargs
+        )
         return self
 
     def with_differential_privacy(
@@ -224,9 +244,10 @@ class ConfigBuilder:
     ) -> Self:
         """Request or disable PII replacement.
 
-        The configuration drives :meth:`SafeSynthesizer.plan_pii_replacement`.
-        Pass ``enable=False`` to set ``replace_pii=None`` and run the synthesis
-        pipeline without replacement.
+        Which columns are replaced is each column's ``replace`` setting in ``data.columns``
+        (see :meth:`with_data`); this section sets how new values are generated. Pass
+        ``enable=False`` to set ``replace_pii=None`` and run the synthesis pipeline without
+        replacement; every column's ``replace`` setting is then left as written.
 
         Args:
             config: PII replacement configuration object or raw mapping. Fields that neither it
@@ -295,7 +316,7 @@ class ConfigBuilder:
             "training": self._training_config,
             "generation": self._generation_config,
             "privacy": self._privacy_config,
-            "time_series": self._time_series_config,
+            "column_classification": self._column_classification_config,
             "replace_pii": self._replace_pii_config,
             "preflight": self._preflight_config,
             "emit_telemetry": self._emit_telemetry_config,
@@ -350,6 +371,7 @@ class ConfigBuilder:
             from_text=from_text,
             locale=data_config.locale,
             missing_values=missing_values,
+            settings=data_config.columns,
             # A CSV's text read has no other user, so each column's text is freed once it is converted.
             consume=from_text,
         )
