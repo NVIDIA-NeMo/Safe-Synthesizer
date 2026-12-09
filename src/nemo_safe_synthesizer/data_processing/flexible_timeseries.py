@@ -53,7 +53,7 @@ def resolve_flexible_timeseries_metadata(
         FlexibleTimeseriesMetadata.DEFAULT_MARKER_COLUMN,
         [*columns, index_column],
     )
-    source_timestamp_column = config.time_series.timestamp_column
+    source_timestamp_column = config.data.time_series.timestamp_column
     has_source_timestamp = source_timestamp_column is not None
     return FlexibleTimeseriesMetadata(
         index_column=index_column,
@@ -61,13 +61,13 @@ def resolve_flexible_timeseries_metadata(
         max_records=max_records,
         source_timestamp_column=source_timestamp_column,
         source_timestamp_format=source_timestamp_format if has_source_timestamp else None,
-        source_interval_seconds=config.time_series.timestamp_interval_seconds if has_source_timestamp else None,
+        source_interval_seconds=config.data.time_series.timestamp_interval_seconds if has_source_timestamp else None,
     )
 
 
 def _source_order_column(data: pd.DataFrame, config: SafeSynthesizerParameters) -> str | None:
     """Resolve the source column used for deterministic within-group ordering."""
-    timestamp_column = config.time_series.timestamp_column
+    timestamp_column = config.data.time_series.timestamp_column
     if timestamp_column is not None:
         check_timestamp_column(data, timestamp_column)
         return timestamp_column
@@ -100,7 +100,7 @@ def prepare_flexible_timeseries_data(
     Returns:
         The transformed data and effective group-column name.
     """
-    ts_config = config.time_series
+    ts_config = config.data.time_series
 
     group_column = config.data.group_training_examples_by
     working = data.copy()
@@ -187,5 +187,5 @@ def finalize_flexible_timeseries_controls(
     working = data.reset_index(drop=True)
     _assign_sequence_controls(working, group_column, metadata)
     max_records = int(working.groupby(group_column, sort=False).size().max())
-    config.time_series.stop_timestamp = max_records - 1
+    config.data.time_series.stop_timestamp = max_records - 1
     return working, metadata.model_copy(update={"max_records": max_records})

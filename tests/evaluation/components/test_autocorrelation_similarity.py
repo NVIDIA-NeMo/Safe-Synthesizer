@@ -27,8 +27,10 @@ def _config(
     group_column: str | None = None,
 ) -> SafeSynthesizerParameters:
     return SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by=group_column),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by=group_column,
+            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        ),
         evaluation=EvaluationParameters(
             time_series=TimeSeriesEvaluationParameters(
                 enabled=True,
@@ -401,7 +403,7 @@ def test_autocorrelation_similarity_preserves_bare_timestamp_column_override():
         rope_scaling_factor=1,
     )
 
-    assert config.time_series.timestamp_column == "event_time"
+    assert config.data.time_series.timestamp_column == "event_time"
 
 
 def test_autocorrelation_similarity_group_cap_uses_seeded_selection():

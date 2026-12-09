@@ -55,9 +55,22 @@ class _ResolvedTimeseriesSettings:
     @classmethod
     def from_config(cls, config: SafeSynthesizerParameters, metadata: ModelMetadata) -> Self:
         """Validate and extract the time-series values required by generation."""
-        timestamp_column = config.time_series.timestamp_column
+        ts_config = config.data.time_series
+        saved = metadata.timeseries_metadata
+        timestamp_column = ts_config.timestamp_column
         group_column = config.data.group_training_examples_by
-        start_timestamp = config.time_series.start_timestamp
+        # Resolved during training; a resumed run reads them from the model's saved time-series metadata.
+        start_timestamp = (
+            ts_config.start_timestamp
+            if ts_config.start_timestamp is not None
+            else (saved.start_timestamp if saved is not None else None)
+        )
+        stop_timestamp = (
+            ts_config.stop_timestamp
+            if ts_config.stop_timestamp is not None
+            else (saved.stop_timestamp if saved is not None else None)
+        )
+        timestamp_format = ts_config.timestamp_format or (saved.timestamp_format if saved is not None else None)
         if timestamp_column is None or group_column is None or start_timestamp is None:
             missing = [
                 name
@@ -76,9 +89,9 @@ class _ResolvedTimeseriesSettings:
             timestamp_column=timestamp_column,
             group_column=group_column,
             start_timestamp=start_timestamp,
-            stop_timestamp=config.time_series.stop_timestamp,
-            timestamp_interval_seconds=config.time_series.timestamp_interval_seconds,
-            timestamp_format=config.time_series.timestamp_format or "",
+            stop_timestamp=stop_timestamp,
+            timestamp_interval_seconds=ts_config.timestamp_interval_seconds,
+            timestamp_format=timestamp_format or "",
             timeseries_metadata=metadata.timeseries_metadata,
         )
 
@@ -1450,7 +1463,7 @@ class TimeseriesBackend(VllmBackend):
             states_to_remove = []
             for state in active_states:
                 batch = group_batches[state.group_id]
-                if self.config.time_series.timestamp_interval_seconds is not None:
+                if self.config.data.time_series.timestamp_interval_seconds is not None:
                     self._check_chronological_for_group(batch, state)
                 outcomes = self._evaluate_responses(state, batch, batches)
                 selected_index = self._select_response(outcomes)

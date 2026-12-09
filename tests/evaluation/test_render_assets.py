@@ -324,8 +324,10 @@ def _window_group_mia_card(*, with_holdout: bool, columns: int) -> tuple[WindowG
         training, training.copy(), test=frame("h", 3) if with_holdout else None, enable_sampling=False
     )
     config = SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by="entity"),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by="entity",
+            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        ),
         evaluation=EvaluationParameters(
             time_series=TimeSeriesEvaluationParameters(window_group_mia=WindowGroupMIAParameters(max_windows=50))
         ),

@@ -641,7 +641,7 @@ class HuggingFaceBackend(TrainingBackend):
         Returns:
             The processed DataFrame (potentially sorted and with timestamp column).
         """
-        is_time_series = bool(self.params.time_series.is_timeseries)
+        is_time_series = bool(self.params.data.time_series.is_timeseries)
 
         if not is_time_series:
             return df
@@ -660,6 +660,23 @@ class HuggingFaceBackend(TrainingBackend):
         self.model_metadata.timeseries_metadata = metadata.model_copy(update={"flexible": flexible})
         return df
 
+    def _save_resolved_timeseries_settings(self) -> None:
+        """Keep the resolved timestamp format and range with the model, which generation reads on resume.
+
+        They are resolved during preprocessing and aren't configuration, so the saved configuration lacks them.
+        """
+        metadata = self.model_metadata.timeseries_metadata
+        if metadata is None:
+            return
+        ts_config = self.params.data.time_series
+        self.model_metadata.timeseries_metadata = metadata.model_copy(
+            update={
+                "timestamp_format": ts_config.timestamp_format,
+                "start_timestamp": ts_config.start_timestamp,
+                "stop_timestamp": ts_config.stop_timestamp,
+            }
+        )
+
     def _create_example_assembler(self, hf_dataset: Dataset) -> TrainingExampleAssembler:
         """Create the example assembler for training.
 
@@ -675,8 +692,8 @@ class HuggingFaceBackend(TrainingBackend):
             dataset=hf_dataset,
             tokenizer=self.tokenizer,
             cache_file_path=self.training_output_dir,
-            is_timeseries=self.params.time_series.is_timeseries,
-            timestamp_column=self.params.time_series.timestamp_column,
+            is_timeseries=self.params.data.time_series.is_timeseries,
+            timestamp_column=self.params.data.time_series.timestamp_column,
             json_columns=self._json_columns,
         )
 
@@ -728,6 +745,7 @@ class HuggingFaceBackend(TrainingBackend):
 
         training_df = self._apply_preprocessing(training_df)
         training_df = self._finalize_flexible_timeseries(training_df)
+        self._save_resolved_timeseries_settings()
         test_df = None
 
         hf_dataset = Dataset.from_pandas(training_df, preserve_index=False)
@@ -738,7 +756,7 @@ class HuggingFaceBackend(TrainingBackend):
         for name in self._json_columns:
             schema_df[name] = schema_df[name].map(json.loads, na_action="ignore")
         # The job's profile says which columns are categorical; the allowed values come from the training split.
-        self.dataset_schema = make_json_schema(schema_df, self.dataset_profile)
+        self.dataset_schema = make_json_schema(schema_df, self.dataset_profile, settings=self.params.data.columns)
         self.training_df = training_df
         self.test_df = test_df
 
@@ -764,7 +782,7 @@ class HuggingFaceBackend(TrainingBackend):
         # Number of records, if group_training_examples_by is None, or else number of groups
         self.true_dataset_size = len(assembler.training_dataset)
 
-        if self.params.time_series.is_timeseries:
+        if self.params.data.time_series.is_timeseries:
             self.model_metadata.timeseries_group_values = (
                 assembler._get_timeseries_group_values()  # ty: ignore[unresolved-attribute]
             )

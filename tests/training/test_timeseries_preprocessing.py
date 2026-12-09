@@ -27,14 +27,56 @@ def test_process_timeseries_data_adds_pseudo_group_and_elapsed_timestamp():
     assert PSEUDO_GROUP_COLUMN in df_result.columns
     assert result_config.data.group_training_examples_by == PSEUDO_GROUP_COLUMN
     assert result_config.data.order_training_examples_by == "elapsed_seconds"
-    assert result_config.time_series.timestamp_column == "elapsed_seconds"
-    assert result_config.time_series.timestamp_format == "elapsed_seconds"
-    assert result_config.time_series.timestamp_interval_seconds == 60
-    assert result_config.time_series.start_timestamp == "0"
-    assert result_config.time_series.stop_timestamp == "120"
+    assert result_config.data.time_series.timestamp_column == "elapsed_seconds"
+    assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
+    assert result_config.data.time_series.timestamp_interval_seconds == 60
+    assert result_config.data.time_series.start_timestamp == "0"
+    assert result_config.data.time_series.stop_timestamp == "120"
     assert list(df_result["elapsed_seconds"]) == [0, 60, 120]
     assert df_result[PSEUDO_GROUP_COLUMN].nunique() == 1
     assert list(df_result.columns) == [PSEUDO_GROUP_COLUMN, "elapsed_seconds", "value"]
+
+
+def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_pattern():
+    """The timestamp column's pattern in data.columns is the resolved format, so day-first dates aren't guessed."""
+    df = pd.DataFrame(
+        {
+            "group_id": ["A", "A", "B", "B"],
+            "ts": ["03/04/2024", "04/04/2024", "03/04/2024", "04/04/2024"],
+            "value": [1, 2, 3, 4],
+        }
+    )
+    config = SafeSynthesizerParameters.from_params(
+        group_training_examples_by="group_id",
+        is_timeseries=True,
+        timestamp_column="ts",
+        columns={"ts": {"value_type": "datetime", "pattern": "%d/%m/%Y"}},
+        rope_scaling_factor=1,
+    )
+
+    _, result_config, _ = process_timeseries_data(df.copy(), config)
+
+    time_series = result_config.data.time_series
+    assert time_series.timestamp_format == "%d/%m/%Y"
+    assert time_series.start_timestamp == str(pd.Timestamp("2024-04-03"))
+    assert time_series.stop_timestamp == str(pd.Timestamp("2024-04-04"))
+
+
+def test_process_timeseries_data_takes_range_bounds_the_user_moved():
+    """A max_value that widens the range sets where generation stops; a bound equal to the data's is kept as read."""
+    df = pd.DataFrame({"group_id": ["A", "A", "B", "B"], "ts": [0, 60, 0, 60], "value": [1, 2, 3, 4]})
+    config = SafeSynthesizerParameters.from_params(
+        group_training_examples_by="group_id",
+        is_timeseries=True,
+        timestamp_column="ts",
+        columns={"ts": {"value_type": "integer", "min_value": 0, "max_value": 300}},
+        rope_scaling_factor=1,
+    )
+
+    _, result_config, _ = process_timeseries_data(df.copy(), config)
+
+    assert result_config.data.time_series.start_timestamp == "0"
+    assert result_config.data.time_series.stop_timestamp == "300"
 
 
 def test_process_timeseries_data_preserves_existing_group_column():
@@ -68,7 +110,7 @@ def test_process_timeseries_data_sorts_by_group_and_timestamp():
         group_training_examples_by="group_id",
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        columns={"timestamp": {"value_type": "decimal"}},
         rope_scaling_factor=1,
     )
 
@@ -92,7 +134,7 @@ def test_process_timeseries_data_sorts_ungrouped_timestamp_data():
         group_training_examples_by=None,
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        columns={"timestamp": {"value_type": "decimal"}},
         rope_scaling_factor=1,
     )
 
@@ -122,35 +164,35 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         ],
     )
     def test_explicit_elapsed_seconds_accepts_numeric_dtype(self, ts_values, expected_values):
-        """timestamp_format='elapsed_seconds' is accepted for any numeric dtype.
+        """A numeric timestamp column is read as elapsed seconds, whatever its numeric dtype.
 
-        Float is allowed when the user opts in explicitly, even though downstream
+        Float is allowed when the column's value type says so, even though downstream
         interval handling currently operates at integer-second resolution.
         """
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
             timestamp_column="ts",
-            timestamp_format="elapsed_seconds",
+            columns={"ts": {"value_type": "decimal"}},
             group_training_examples_by="group",
         )
 
         result_df, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        assert result_config.time_series.timestamp_format == "elapsed_seconds"
+        assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
         assert list(result_df["ts"]) == expected_values
 
     @pytest.mark.parametrize(
-        "ts_values,timestamp_format,expected_match",
+        "ts_values,columns,expected_match",
         [
             pytest.param(
                 ["0", "60", "120"],
-                "elapsed_seconds",
+                {"ts": {"value_type": "integer"}},
                 "requires timestamp column .* to be numeric",
                 id="explicit_elapsed_seconds_rejects_string",
             ),
             pytest.param(
                 [0.0, 0.5, 1.0],
-                None,
+                {},
                 "was not read as dates or times",
                 id="auto_detection_rejects_float",
             ),
@@ -162,10 +204,10 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             ),
         ],
     )
-    def test_elapsed_seconds_detection_rejects_unsupported_dtypes(self, ts_values, timestamp_format, expected_match):
+    def test_elapsed_seconds_detection_rejects_unsupported_dtypes(self, ts_values, columns, expected_match):
         """Non-supported dtypes raise ParameterError with an actionable message.
 
-        Explicit ``elapsed_seconds`` on non-numeric data fails fast instead of surfacing
+        A numeric value type in ``data.columns`` on non-numeric data fails fast instead of surfacing
         a cryptic TypeError later. Auto-detection is intentionally restricted to integer
         dtypes (see ``_detect_elapsed_seconds_format``); floats must opt in explicitly.
         Date strings need a format, which a job takes from the dataset profile.
@@ -173,7 +215,7 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
             timestamp_column="ts",
-            timestamp_format=timestamp_format,
+            columns=columns,
             group_training_examples_by="group",
         )
 
@@ -190,22 +232,22 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         """Auto-detection: integer columns are marked elapsed."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(timestamp_column="ts", group_training_examples_by="group")
-        assert config.time_series.timestamp_format is None
+        assert config.data.time_series.timestamp_format is None
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        is_elapsed = result_config.time_series.timestamp_format == "elapsed_seconds"
+        is_elapsed = result_config.data.time_series.timestamp_format == "elapsed_seconds"
         assert is_elapsed is expected_format_is_elapsed
 
     def test_numeric_column_auto_detected_without_group(self):
         """Auto-detection works when no group_by column is provided (pseudo-group path)."""
         df = pd.DataFrame({"ts": [0, 10, 20], "value": [1, 2, 3]})
         config = self._make_config(timestamp_column="ts")
-        assert config.time_series.timestamp_format is None
+        assert config.data.time_series.timestamp_format is None
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        assert result_config.time_series.timestamp_format == "elapsed_seconds"
+        assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
 
     def test_missing_timestamp_column_raises_parameter_error(self):
         """A timestamp_column that doesn't exist in the DataFrame raises ParameterError.
@@ -238,13 +280,13 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         )
         config = self._make_config(
             timestamp_column="ts",
-            timestamp_format="elapsed_seconds",
+            columns={"ts": {"value_type": "decimal"}},
             group_training_examples_by="group",
         )
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        assert result_config.time_series.timestamp_interval_seconds == 60
+        assert result_config.data.time_series.timestamp_interval_seconds == 60
 
 
 @pytest.fixture
@@ -336,7 +378,7 @@ def test_process_fills_order_column_from_timestamp_column():
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert resolved.data.order_training_examples_by == resolved.time_series.timestamp_column == "timestamp"
+    assert resolved.data.order_training_examples_by == resolved.data.time_series.timestamp_column == "timestamp"
     assert result["value"].tolist() == [1, 2, 3, 4]
 
 
@@ -360,7 +402,7 @@ def test_process_order_column_with_interval_is_treated_as_timestamp():
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert resolved.time_series.timestamp_column == "event"
+    assert resolved.data.time_series.timestamp_column == "event"
     assert resolved.data.order_training_examples_by == "event"
     assert "elapsed_seconds" not in result.columns
     assert result["group"].tolist() == ["A", "A", "B", "B"]
@@ -430,7 +472,7 @@ def test_process_matching_interval_with_different_lengths_routes_flexible():
     assert flexible is not None
     assert flexible.source_timestamp_column == "timestamp"
     assert flexible.source_interval_seconds == 60
-    assert resolved.time_series.timestamp_column == flexible.index_column
+    assert resolved.data.time_series.timestamp_column == flexible.index_column
     assert "_is_last_row" in result.columns
 
 

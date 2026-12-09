@@ -33,8 +33,10 @@ def _config(
     group_column: str | None = "entity",
 ) -> SafeSynthesizerParameters:
     return SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by=group_column),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by=group_column,
+            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        ),
         evaluation=EvaluationParameters(
             time_series=TimeSeriesEvaluationParameters(
                 enabled=True,
