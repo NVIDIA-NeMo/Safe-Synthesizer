@@ -5,11 +5,11 @@
 
 from __future__ import annotations
 
+import secrets
 import time
 from typing import TYPE_CHECKING
 
 from ..config.data import DataParameters
-from ..config.inference_environment import InferenceEnvironment
 from ..config.replace_pii import (
     EntityType,
     PiiReplacementPlan,
@@ -17,10 +17,8 @@ from ..config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from ..config.time_series import TimeSeriesParameters
 from ..errors import InternalError
 from ..observability import get_logger
-from .planning import resolve_replacement_config
 from .replacement.detection import CompositeFreeTextDetector
 from .replacement.executor import ReplacementExecutor
 from .replacement.generation import ReplacementGenerator
@@ -38,45 +36,35 @@ _FIND_AND_REPLACE_LOCALE = "en_US"
 
 
 class TabularPiiReplacer:
-    """Replace PII in a dataframe through one plan-driven interface.
+    """Replace PII in a dataframe by executing one replacement plan.
 
-    The replacement module owns plan resolution, DAG execution, free-text span
-    detection and rewriting, positional row identity, scope keys, synthetic
-    value generation, and statistics. ``replace`` returns a new dataframe and
-    never mutates the caller's frame or writes artifacts. The pipeline remains
-    responsible for deciding whether and where to persist the resolved
-    configuration.
+    The plan comes from the resolved ``data.columns``: see
+    ``pii_replacer.planning.resolve_columns``, which also resolves ``config``'s sampler and seed.
+    The replacement module owns DAG execution, free-text span detection and rewriting,
+    positional row identity, scope keys, synthetic value generation, and statistics.
+    ``replace`` returns a new dataframe and never mutates the caller's frame or writes artifacts.
 
     Args:
-        config: PII replacement configuration, including the replacement plan.
-        data_config: Input data configuration used to validate and execute the
-            resolved plan.
-        time_series: Optional time-series configuration used to protect ordering
-            and grouping columns.
-        inference: Inference settings passed in code for LLM-assisted plan
-            discovery, in place of the ``NSS_INFERENCE_*`` variables.
+        config: PII replacement configuration: seed, sampler and free-text detection. A missing
+            seed is drawn at random.
+        plan: The columns to replace, with their patterns, dependencies and value mapping.
+        data_config: Input data configuration: the group column and the locale.
     """
 
     def __init__(
         self,
         config: ReplacePiiConfig,
         *,
+        plan: PiiReplacementPlan,
         data_config: DataParameters,
-        time_series: TimeSeriesParameters | None = None,
-        inference: InferenceEnvironment | None = None,
     ) -> None:
+        if config.seed is None:
+            config = config.model_copy(update={"seed": secrets.randbits(63)})
         self._config = config
+        self._plan = plan
         self._data_config = data_config
-        self._time_series = time_series
-        self._inference = inference
 
-    def replace(
-        self,
-        df: pd.DataFrame,
-        *,
-        capture_replacement_map: bool = False,
-        check_pattern_coverage: bool = True,
-    ) -> TransformResult:
+    def replace(self, df: pd.DataFrame, *, capture_replacement_map: bool = False) -> TransformResult:
         """Return a replacement result for ``df`` without mutating ``df``.
 
         Args:
@@ -85,77 +73,50 @@ class TabularPiiReplacer:
                 provenance and accepted free-text span traces in the result. The
                 default leaves this data unavailable so ordinary calls do not
                 accidentally persist original PII.
-            check_pattern_coverage: Require each pattern to cover at least 99%
-                of ``df``'s values. Pass ``False`` when ``df`` is a subset of
-                data the plan was already resolved against, such as the
-                pipeline's training split, so a subset that falls just below
-                the threshold does not reject a plan the full input accepted.
 
         Raises:
-            ParameterError: If the configured plan is invalid for ``df``.
             GenerationError: If a replacement cannot be generated.
         """
         started = time.perf_counter()
-        resolved_config = resolve_replacement_config(
-            df,
-            self._config,
-            self._data_config,
-            self._time_series,
-            check_pattern_coverage=check_pattern_coverage,
-            inference=self._inference,
-        )
-        if resolved_config.inline_plan is not None and not resolved_config.inline_plan.columns_to_replace:
-            logger.user.warning("The PII replacement plan lists no columns, so no values are replaced")
-        executor = self._executor(resolved_config, capture_replacement_map=capture_replacement_map)
+        if not self._plan.columns_to_replace:
+            logger.user.warning("No column in data.columns has replace: true, so no values are replaced")
+        executor = self._executor(capture_replacement_map=capture_replacement_map)
         execution = executor.execute(df)
         return TransformResult(
             transformed_df=execution.dataframe,
             column_statistics=execution.column_statistics,
-            resolved_config=resolved_config,
+            resolved_config=self._config,
+            replacement_plan=self._plan,
             generation_statistics=execution.generation_statistics,
             replacement_time_seconds=time.perf_counter() - started,
             replacement_map=execution.replacement_map,
         )
 
-    def detect(self, df: pd.DataFrame, *, check_pattern_coverage: bool = True) -> DetectionResult:
+    def detect(self, df: pd.DataFrame) -> DetectionResult:
         """Return the column statistics ``replace`` would report for ``df``, without replacing anything.
 
-        The plan is resolved and PII is detected exactly as in ``replace``, but no replacement value is
-        generated and ``df`` is not copied or changed.
-
-        Args:
-            df: Dataframe whose PII should be detected.
-            check_pattern_coverage: Same as for ``replace``.
+        PII is detected exactly as in ``replace``, but no replacement value is generated and ``df``
+        is not copied or changed.
 
         Raises:
-            ParameterError: If the configured plan is invalid for ``df``.
             GenerationError: If free-text detection fails.
         """
         started = time.perf_counter()
-        resolved_config = resolve_replacement_config(
-            df,
-            self._config,
-            self._data_config,
-            self._time_series,
-            check_pattern_coverage=check_pattern_coverage,
-            inference=self._inference,
-        )
-        column_statistics = self._executor(resolved_config).detect(df)
+        column_statistics = self._executor().detect(df)
         return DetectionResult(
             column_statistics=column_statistics,
-            resolved_config=resolved_config,
+            replacement_plan=self._plan,
             detection_time_seconds=time.perf_counter() - started,
         )
 
-    def _executor(
-        self, resolved_config: ReplacePiiConfig, *, capture_replacement_map: bool = False
-    ) -> ReplacementExecutor:
-        plan = resolved_config.inline_plan
-        if plan is None or resolved_config.seed is None:
-            raise InternalError("PII replacement configuration was not fully resolved")
+    def _executor(self, *, capture_replacement_map: bool = False) -> ReplacementExecutor:
+        config, plan = self._config, self._plan
+        if config.seed is None:
+            raise InternalError("PII replacement configuration has no seed")
+        locale = self._data_config.replacement_locale
         # Street-address columns also use the detector, to find the street inside a full address.
         free_text_detector = (
-            CompositeFreeTextDetector(resolved_config.free_text_detection, locale=resolved_config.locale)
+            CompositeFreeTextDetector(config.free_text_detection, locale=locale)
             if any(
                 spec.entity_type in {EntityType.FREE_TEXT, EntityType.STREET_ADDRESS}
                 for spec in plan.columns_to_replace
@@ -164,13 +125,13 @@ class TabularPiiReplacer:
         )
         return ReplacementExecutor(
             plan,
-            self._replacement_generator(resolved_config.sampler, resolved_config.locale),
+            self._replacement_generator(config.sampler, locale),
             group_column=self._data_config.group_training_examples_by,
-            base_seed=resolved_config.seed,
+            base_seed=config.seed,
             free_text_detector=free_text_detector,
             capture_replacement_map=capture_replacement_map,
-            find_and_replace=_find_and_replace_enabled(resolved_config, plan),
-            locale=resolved_config.locale,
+            find_and_replace=_find_and_replace_enabled(config, plan, locale),
+            locale=locale,
         )
 
     def _replacement_generator(self, sampler: PiiSamplerConfig, locale: str) -> ReplacementGenerator:
@@ -185,15 +146,15 @@ class TabularPiiReplacer:
         raise InternalError(f"Unsupported PII sampler backend: {sampler.backend!r}")
 
 
-def _find_and_replace_enabled(config: ReplacePiiConfig, plan: PiiReplacementPlan) -> bool:
+def _find_and_replace_enabled(config: ReplacePiiConfig, plan: PiiReplacementPlan, locale: str) -> bool:
     """Return whether to search free text for known values, warning when the locale turns the search off."""
     if not config.free_text_detection.find_and_replace:
         return False
-    if config.locale == _FIND_AND_REPLACE_LOCALE:
+    if locale == _FIND_AND_REPLACE_LOCALE:
         return True
     if any(spec.entity_type is EntityType.FREE_TEXT for spec in plan.columns_to_replace):
         logger.user.warning(
-            f"Skipping free_text_detection.find_and_replace for locale {config.locale!r}: it relies on a list of "
+            f"Skipping free_text_detection.find_and_replace for locale {locale!r}: it relies on a list of "
             f"common English words and runs only for {_FIND_AND_REPLACE_LOCALE}. Detected free-text spans are "
             "still replaced."
         )

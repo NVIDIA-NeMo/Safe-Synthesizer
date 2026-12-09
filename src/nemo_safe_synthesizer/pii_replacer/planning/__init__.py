@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from .io import save_config, save_plan
+from .io import save_column_settings, save_config
 from .llm import LLMPlanEnhancer
 from .patterns import pattern_grammar_catalog
 from .plan_builder import (
@@ -16,17 +16,19 @@ from .plan_builder import (
     plan_from_classifications,
 )
 from .resolver import (
+    ClassifiedPlan,
     ColumnProfile,
     HeuristicPlanDiscoverer,
     PlanDiscoverer,
     PlanDiscoveryInput,
     PlanEnhancer,
-    resolve_plan,
-    resolve_replacement_config,
+    ResolvedColumns,
+    resolve_columns,
 )
 from .validation import get_protected_columns, validate_plan
 
 __all__ = [
+    "ClassifiedPlan",
     "ColumnClassification",
     "ColumnProfile",
     "DependencyCandidate",
@@ -39,10 +41,10 @@ __all__ = [
     "derive_dependency_candidates",
     "pattern_grammar_catalog",
     "plan_from_classifications",
+    "ResolvedColumns",
     "get_protected_columns",
-    "resolve_plan",
-    "resolve_replacement_config",
+    "resolve_columns",
+    "save_column_settings",
     "save_config",
-    "save_plan",
     "validate_plan",
 ]

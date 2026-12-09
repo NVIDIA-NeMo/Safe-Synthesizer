@@ -13,6 +13,8 @@ them by these names:
 - LLM classification: decides ``entity_type`` where the rules don't.
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
 
+Each step skips a field the user set in ``data.columns`` (see ``config.columns``), and
+``data_processing.column_settings`` combines the steps.
 This module holds value type detection (``read_columns``) and the column flags (``finalize_profile``).
 Rule-based classification has one rule so far, for free text (``_rule_entity_type``).
 
@@ -73,7 +75,6 @@ import re
 import warnings
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -83,16 +84,20 @@ from babel.numbers import get_decimal_symbol
 from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
 from pydantic import BaseModel, Field
 
-from ..config.columns import ValueType
-from ..config.replace_pii import EntityType
-from ..errors import DataError, InternalError
+from ..config.columns import ColumnSettings, ValueType
+from ..config.replace_pii import ENTITY_BY_TYPE, EntityAction, EntityType
+from ..config.types import AUTO_STR
+from ..errors import DataError, InternalError, ParameterError
 from ..observability import get_logger
 from .actions.dates import padded_format, strftime_extra, strptime_pattern
-from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, detect_number_pattern, format_numbers
+from .number_patterns import (
+    MAX_SIGNIFICANT_DIGITS,
+    DetectedNumbers,
+    babel_locale,
+    detect_number_pattern,
+    format_numbers,
+)
 from .record_utils import read_parquet_metadata
-
-if TYPE_CHECKING:
-    from ..config.replace_pii import PiiReplacementPlan
 
 __all__ = [
     "DEFAULT_MISSING_TEXT",
@@ -111,6 +116,7 @@ __all__ = [
     "quality_skip_reason",
     "read_columns",
     "read_saved_profile",
+    "replaced_by_default",
     "restore_input_dtypes",
     "retype_replaced_columns",
 ]
@@ -217,6 +223,7 @@ class ColumnProfile(BaseModel):
             "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
             "known meaning applies. Decided by LLM classification or, failing that, from rule-based "
             "classification, such as free text for values averaging more than 2 spaces."
+            " A value set in data.columns wins."
         ),
     )
     categorical: bool = Field(
@@ -241,6 +248,8 @@ class ColumnProfile(BaseModel):
             "1/2/1980 with no leading zeros, and a number pattern "
             "for DECIMAL, such as '0.00' for two decimal places. None when the values carry their own format."
             " Formatted numbers, INTEGER or DECIMAL, have a Unicode (LDML) number pattern, such as '$#,##0.00'."
+            " A TEXT column PII replacement replaces has the name template or character mask it writes new values "
+            "with, such as 'PT-######'."
         ),
     )
     utc_offset: str | None = Field(
@@ -444,8 +453,15 @@ def read_columns(
     locale: str | None = None,
     missing_values: MissingText | None = None,
     consume: bool = False,
+    settings: Mapping[str, ColumnSettings] | None = None,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
     """Give every column of ``df`` a value type and convert it, one column at a time.
+
+    A column whose ``value_type`` is set in ``settings`` gets that type, and its values must
+    convert; a ``pattern`` set there reads a DATETIME column's dates and writes an INTEGER or
+    DECIMAL column's numbers. With ``value_type`` left ``auto``, a strftime ``pattern`` (one
+    with a ``%`` code) makes the column DATETIME if it reads every value, as for day-first dates
+    with no ``locale``; any other pattern leaves detection as it is.
 
     Args:
         df: The input. With ``from_text`` true, every cell must be the string written in the
@@ -462,6 +478,7 @@ def read_columns(
         consume: Remove each column from ``df`` as soon as it is converted, so its text is freed
             and memory peaks at about one column more than the text table. ``df`` ends up with
             no columns. Pass it only for a table nothing else uses, such as a CSV's text read.
+        settings: The user's per-column settings from ``data.columns``, by column name.
 
     Returns:
         The converted DataFrame, with the same columns and index as ``df``, and the dataset profile.
@@ -469,6 +486,7 @@ def read_columns(
 
     Raises:
         DataError: If two columns have the same name.
+        ParameterError: If a column's ``value_type`` or ``pattern`` set in ``settings`` doesn't fit its values.
     """
     if duplicates := sorted({str(name) for name in df.columns[df.columns.duplicated()]}):
         raise DataError(f"Column names must be unique; these appear more than once: {', '.join(duplicates)}")
@@ -486,12 +504,13 @@ def read_columns(
         pending = {name: df[name] for name in df.columns}
     for name in list(pending):
         series = pending.pop(name)
+        user = (settings or {}).get(str(name))
         if from_text:
             values, column = _read_text_column(
-                series, name=str(name), missing=missing.for_column(str(name)), locale=parsed_locale
+                series, name=str(name), missing=missing.for_column(str(name)), locale=parsed_locale, settings=user
             )
         else:
-            values, column = _read_typed_column(series, name=str(name), locale=parsed_locale)
+            values, column = _read_typed_column(series, name=str(name), locale=parsed_locale, settings=user)
         converted[name] = values
         types.append(column)
         del series
@@ -502,16 +521,19 @@ def read_columns(
 def finalize_profile(
     profile: DatasetProfile,
     *,
-    plan: PiiReplacementPlan | None = None,
+    settings: Mapping[str, ColumnSettings] | None = None,
 ) -> DatasetProfile:
     """Decide each column's entity type and set its column flags: ``categorical``, ``replace`` and ``evaluate_quality``.
 
-    Entity types come from the PII replacement plan: each column it replaces and each column those
-    depend on. Every other column, or every column when there is no plan, gets its entity type
-    from rule-based classification (``_rule_entity_type``): a TEXT column whose values average
-    more than 2 spaces is ``free_text``, and a column no rule matches is ``other``.
+    ``settings`` are the column settings decided so far, by column name, as
+    ``data_processing.column_settings.resolve_column_settings`` passes them. A field there that
+    holds a value, a ``pattern`` the user set included, is copied to the profile. A column without
+    an entity type there gets one from rule-based classification (``_rule_entity_type``): a TEXT
+    column whose values average more than 2 spaces is ``free_text``, and a column no rule matches
+    is ``other``.
 
-    A column is replaced when the plan lists it in ``columns_to_replace``, free text included.
+    A column without a ``replace`` setting is replaced when PII replacement replaces its entity
+    type, or rewrites the PII in it, as for ``free_text``.
 
     ``categorical`` is true when the input column was a pandas category, unless the column is
     replaced. Otherwise the first rule that matches wins, with ``n`` the number of rows:
@@ -522,6 +544,8 @@ def finalize_profile(
        values that appear once is categorical, as is an INTEGER column with at most 10 distinct
        values (blanks not counted), negative or not.
 
+    Setting ``enum_values`` makes a column categorical, as ``categorical: true`` does.
+
     The decisions read only the profile, which holds no data values.
 
     ``evaluate_quality`` is false for EMPTY and NESTED columns, identifier-like columns (see
@@ -531,22 +555,39 @@ def finalize_profile(
 
     Args:
         profile: The profile value type detection (``read_columns``) made of the data.
-        plan: The resolved PII replacement plan, or None when PII replacement is off.
+        settings: Column settings by column name; every field may be ``auto``.
 
     Returns:
         A copy of ``profile`` with the four fields decided for every column.
     """
-    planned_types, replaced = _plan_entity_types(plan)
+    settings = settings or {}
     columns = []
     for column in profile.columns:
-        entity_type = planned_types.get(column.name) or _rule_entity_type(column)
-        replace = column.name in replaced
-        is_categorical = _is_categorical(column, entity_type=entity_type, replace=replace, override=None)
-        decided = column.model_copy(
-            update={"entity_type": entity_type, "replace": replace, "categorical": is_categorical}
+        user = settings.get(column.name) or ColumnSettings()
+        entity_type = EntityType(user.entity_type) if user.entity_type != AUTO_STR else _rule_entity_type(column)
+        replace = user.replace if isinstance(user.replace, bool) else replaced_by_default(entity_type)
+        override = user.categorical if isinstance(user.categorical, bool) else None
+        if override is None and isinstance(user.enum_values, list):
+            override = True
+        is_categorical = _is_categorical(column, entity_type=entity_type, replace=replace, override=override)
+        update: dict[str, object] = {"entity_type": entity_type, "replace": replace, "categorical": is_categorical}
+        if user.pattern != AUTO_STR:
+            update["pattern"] = user.pattern
+        decided = column.model_copy(update=update)
+        evaluate = (
+            user.evaluate_quality if isinstance(user.evaluate_quality, bool) else quality_skip_reason(decided) is None
         )
-        columns.append(decided.model_copy(update={"evaluate_quality": quality_skip_reason(decided) is None}))
+        columns.append(decided.model_copy(update={"evaluate_quality": evaluate}))
     return profile.model_copy(update={"columns": columns})
+
+
+def replaced_by_default(entity_type: EntityType) -> bool:
+    """Return whether PII replacement replaces a column of ``entity_type`` when its ``replace`` is ``auto``.
+
+    True for the types it replaces, such as names and IDs, and for ``free_text``, whose PII it
+    rewrites; false for context types, such as ``gender`` and ``state``, and for ``other``.
+    """
+    return ENTITY_BY_TYPE[entity_type].action is not EntityAction.IDENTIFY_ONLY
 
 
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> DatasetProfile:
@@ -576,24 +617,11 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> Da
     return DatasetProfile(columns=columns)
 
 
-def _plan_entity_types(plan: PiiReplacementPlan | None) -> tuple[dict[str, EntityType], set[str]]:
-    """Return the entity type the plan gives each column it names, and the columns it replaces."""
-    if plan is None:
-        return {}, set()
-    entity_types: dict[str, EntityType] = {}
-    for spec in plan.columns_to_replace:
-        entity_types[spec.column_name] = spec.entity_type
-    for spec in plan.columns_to_replace:
-        for dependency in spec.depends_on:
-            if dependency.entity_type is not None:
-                entity_types.setdefault(dependency.column_name, dependency.entity_type)
-    return entity_types, {spec.column_name for spec in plan.columns_to_replace}
-
-
 def _rule_entity_type(column: ColumnProfile) -> EntityType:
     """Return a column's entity type from rule-based classification, or ``other`` when no rule matches.
 
-    Used for the columns the PII plan doesn't name. The one rule so far is free text: a TEXT column whose values average more than 2
+    Used for the columns whose entity type is neither set by the user nor decided by LLM classification.
+    The one rule so far is free text: a TEXT column whose values average more than 2
     spaces. More rules, such as ID shapes and column names, join this function later.
     """
     if column.value_type == ValueType.TEXT and _counts(column).mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
@@ -613,11 +641,14 @@ def _counts(column: ColumnProfile) -> ColumnStats:
 
 
 def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: bool, override: bool | None) -> bool:
-    """Return whether a column is categorical; see ``finalize_profile`` for the rules."""
+    """Return whether a column is categorical; see ``finalize_profile`` for the rules.
+
+    ``categorical: true`` on a replaced column is rejected before this runs, by the column settings checks.
+    """
+    if override is not None:
+        return override and not replace
     if replace:
         return False
-    if override is not None:
-        return override
     if column.input_dtype == "category":
         return True
     if column.value_type in (ValueType.EMPTY, ValueType.NESTED) or entity_type in NEVER_CATEGORICAL_ENTITY_TYPES:
@@ -635,10 +666,11 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
 def quality_skip_reason(column: ColumnProfile) -> str | None:
     """Return why the quality metrics don't score a column by default, or ``None`` when they do.
 
-    ``finalize_profile`` sets ``evaluate_quality`` to whether this returns ``None``. The first rule
-    that matches gives the reason: EMPTY columns, NESTED columns, identifier-like columns (see
-    ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
-    DATETIME columns that aren't categorical. Replacement plays no part.
+    ``finalize_profile`` sets ``evaluate_quality`` to whether this returns ``None``, unless the
+    column's settings set it. The first rule that matches gives the reason: EMPTY columns, NESTED
+    columns, identifier-like columns (see ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are
+    neither categorical nor free text, and DATETIME columns that aren't categorical. Replacement
+    plays no part.
     """
     if column.value_type == ValueType.EMPTY:
         return "Every value is missing"
@@ -939,19 +971,15 @@ def _read_text_column(
     name: str,
     missing: frozenset[str],
     locale: Locale | None,
+    settings: ColumnSettings | None = None,
 ) -> tuple[pd.Series, ColumnProfile]:
-    """Apply the text rules to one column whose cells are all strings."""
+    """Apply the text rules to one column whose cells are all strings, honoring the user's ``settings``."""
     is_missing = text.isin(list(missing)) | text.isna()
     present = text[~is_missing].astype(str)
     # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
-    value_type, pattern = _classify_text(present.str.strip(), locale=locale)
-    numbers = None
-    if value_type == ValueType.TEXT:
-        # The last rule before TEXT: formatted numbers such as $1,234.50 that one LDML pattern writes back.
-        numbers = detect_number_pattern(present.str.strip().unique(), locale)
-        if numbers is not None:
-            value_type = ValueType.INTEGER if numbers.is_integer else ValueType.DECIMAL
-            pattern = numbers.pattern
+    value_type, pattern, numbers = _classify_with_settings(
+        present.str.strip(), name=name, locale=locale, settings=settings
+    )
     column = ColumnProfile(name=name, value_type=value_type, pattern=pattern, stats=_empty_stats())
     source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
     if numbers is not None:
@@ -964,8 +992,32 @@ def _read_text_column(
     return values, column.model_copy(update={"stats": _stats(values, column.value_type, text=present)})
 
 
-def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -> tuple[pd.Series, ColumnProfile]:
-    """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types."""
+def _read_typed_column(
+    series: pd.Series, *, name: str, locale: Locale | None, settings: ColumnSettings | None = None
+) -> tuple[pd.Series, ColumnProfile]:
+    """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types.
+
+    A ``value_type`` the user set must match the stored type, except that ``text`` turns any column into text.
+    """
+    values, column = _read_typed_column_as_stored(series, name=name, locale=locale, settings=settings)
+    wanted = settings.value_type if settings is not None else AUTO_STR
+    if wanted == AUTO_STR or wanted == column.value_type:
+        return values, column
+    if wanted == ValueType.TEXT:
+        text = column.format_datetimes(values) if column.value_type == ValueType.DATETIME else values
+        text = text.where(text.isna(), text.astype(str)).astype(object)
+        column = column.model_copy(update={"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None})
+        return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
+    raise ParameterError(
+        f"data.columns.{name}.value_type is {wanted}, but the input stores the column as {series.dtype}, which "
+        f"reads as {column.value_type}. Set value_type to {column.value_type} or text, or leave it auto"
+    )
+
+
+def _read_typed_column_as_stored(
+    series: pd.Series, *, name: str, locale: Locale | None, settings: ColumnSettings | None
+) -> tuple[pd.Series, ColumnProfile]:
+    """Classify one column of a DataFrame or Parquet input by its stored type; text columns use the text rules."""
     input_dtype = str(series.dtype)
     if isinstance(series.dtype, pd.CategoricalDtype):
         series = _from_category(series)
@@ -1008,7 +1060,7 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         )
         return values, column.model_copy(update={"stats": _stats(values, ValueType.NESTED)})
     elif _holds_only_strings(series):
-        values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
+        values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale, settings=settings)
         return values, column.model_copy(update={"input_dtype": input_dtype})
     elif (kind := _object_kind(series)) is not None:
         # Parquet date and decimal columns read as Python dates and Decimals. Their text, such as
@@ -1188,6 +1240,86 @@ def _holds_only_strings(series: pd.Series) -> bool:
     except TypeError:
         return False  # lists or dicts, which can't be hashed, next to other values
     return all(isinstance(value, str) for value in distinct)
+
+
+def _classify_with_settings(
+    present: pd.Series, *, name: str, locale: Locale | None, settings: ColumnSettings | None
+) -> tuple[ValueType, str | None, DetectedNumbers | None]:
+    """Return ``_classify_text``'s answer, changed by the ``value_type`` and ``pattern`` the user set.
+
+    Raises:
+        ParameterError: If the set value type or pattern doesn't read the values.
+    """
+    wanted = settings.value_type if settings is not None else AUTO_STR
+    pattern = settings.pattern if settings is not None else AUTO_STR
+    user_pattern = pattern if isinstance(pattern, str) and pattern != AUTO_STR else None
+    distinct = pd.Series(present.unique(), dtype=object)
+    where = f"data.columns.{name}"
+    if wanted == ValueType.TEXT:
+        return ValueType.TEXT, None, None
+    if wanted == ValueType.EMPTY:
+        if not present.empty:
+            raise ParameterError(f"{where}.value_type is empty, but the column has {len(present)} values")
+        return ValueType.EMPTY, None, None
+    if present.empty:
+        return ValueType.EMPTY, None, None
+    if wanted == ValueType.DATETIME or (wanted == AUTO_STR and user_pattern is not None and "%" in user_pattern):
+        if user_pattern is not None:
+            if not _reads_every_value(distinct, user_pattern):
+                raise ParameterError(
+                    f"{where}.pattern {user_pattern!r} doesn't read every value of the column as a date; fix the "
+                    "pattern, or remove it to let NSS find the format"
+                )
+            return ValueType.DATETIME, user_pattern, None
+        if (date_format := _datetime_format(distinct, locale=locale)) is None:
+            raise ParameterError(
+                f"{where}.value_type is datetime, but no single date format reads every value; set the "
+                "column's pattern, such as '%d/%m/%Y'"
+            )
+        return ValueType.DATETIME, date_format, None
+    detected, detected_pattern = _classify_text(present, locale=locale)
+    numbers = None
+    if detected == ValueType.TEXT:
+        # The last rule before TEXT: formatted numbers such as $1,234.50 that one LDML pattern writes back.
+        numbers = detect_number_pattern(present.unique(), locale)
+        if numbers is not None:
+            detected = ValueType.INTEGER if numbers.is_integer else ValueType.DECIMAL
+            detected_pattern = numbers.pattern
+    if wanted in (ValueType.INTEGER, ValueType.DECIMAL):
+        if detected not in (ValueType.INTEGER, ValueType.DECIMAL):
+            raise ParameterError(
+                f"{where}.value_type is {wanted}, but not every value is a number in one format; set "
+                "value_type to text, or leave it auto"
+            )
+        if wanted == ValueType.INTEGER and detected == ValueType.DECIMAL:
+            raise ParameterError(f"{where}.value_type is integer, but some values have decimal places")
+        detected = ValueType(wanted)
+    if detected in (ValueType.INTEGER, ValueType.DECIMAL) and user_pattern is not None:
+        _check_number_pattern(user_pattern, where=where, locale=locale)
+        detected_pattern = user_pattern
+    return detected, detected_pattern, numbers
+
+
+def _reads_every_value(distinct: pd.Series, pattern: str) -> bool:
+    """Return whether a strftime ``pattern`` reads every distinct value as a date."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            parsed = pd.to_datetime(distinct, format=strptime_pattern(pattern), errors="coerce")
+        except (ValueError, TypeError, OverflowError):
+            return False
+    return pd.api.types.is_datetime64_any_dtype(parsed) and not parsed.isna().any()
+
+
+def _check_number_pattern(pattern: str, *, where: str, locale: Locale | None) -> None:
+    """Raise unless ``pattern`` is a Unicode (LDML) number pattern that can write a number."""
+    try:
+        format_numbers([1234.5], pattern, locale)
+    except Exception as exc:
+        raise ParameterError(
+            f"{where}.pattern {pattern!r} is not a Unicode (LDML) number pattern, such as '#,##0.00', which an "
+            f"integer or decimal column needs ({exc})"
+        ) from exc
 
 
 def _classify_text(present: pd.Series, *, locale: Locale | None) -> tuple[ValueType, str | None]:

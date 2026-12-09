@@ -8,8 +8,8 @@ import os
 
 import pytest
 
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
-from nemo_safe_synthesizer.config.replace_pii import LLMConfig
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings, InvalidRequestSettingsError
 from nemo_safe_synthesizer.pii_replacer.local_inference import (
@@ -27,7 +27,7 @@ NEMOTRON = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
 GATEWAY = "https://gateway.example/v1"
 
 
-def _local_request(config: LLMConfig, environ: dict[str, str]) -> LocalServerRequest:
+def _local_request(config: ColumnClassificationParameters, environ: dict[str, str]) -> LocalServerRequest:
     request = resolve_planning_inference(config, environ=environ)
     assert isinstance(request, LocalServerRequest)
     return request
@@ -43,7 +43,7 @@ class TestResolvePlanningInference:
     def test_endpoint_without_profile_selects_that_endpoint(self, endpoint: str) -> None:
         environ = {"NSS_INFERENCE_ENDPOINT": endpoint, "NSS_INFERENCE_TIMEOUT": "90"}
 
-        settings = resolve_planning_inference(LLMConfig(model_id="served/model"), environ=environ)
+        settings = resolve_planning_inference(ColumnClassificationParameters(model_id="served/model"), environ=environ)
 
         assert isinstance(settings, InferenceSettings)
         assert (settings.endpoint_url, settings.model_id, settings.timeout_seconds) == (endpoint, "served/model", 90)
@@ -54,30 +54,34 @@ class TestResolvePlanningInference:
         ids=["nothing-set", "key-alone"],
     )
     def test_without_endpoint_the_default_is_a_local_nemotron_server(self, environ: dict[str, str]) -> None:
-        request = _local_request(LLMConfig(), environ)
+        request = _local_request(ColumnClassificationParameters(), environ)
 
         assert (request.host, request.port, request.profile.served_name) == ("127.0.0.1", None, NEMOTRON)
 
     @pytest.mark.parametrize(
         ("config", "environ"),
         [
-            pytest.param(LLMConfig(model_id=GPT_OSS), {}, id="yaml-model"),
-            pytest.param(LLMConfig(), {"NSS_INFERENCE_MODEL": GPT_OSS}, id="env-model"),
+            pytest.param(ColumnClassificationParameters(model_id=GPT_OSS), {}, id="yaml-model"),
+            pytest.param(ColumnClassificationParameters(), {"NSS_INFERENCE_MODEL": GPT_OSS}, id="env-model"),
         ],
     )
-    def test_model_id_selects_the_bundled_profile(self, config: LLMConfig, environ: dict[str, str]) -> None:
+    def test_model_id_selects_the_bundled_profile(
+        self, config: ColumnClassificationParameters, environ: dict[str, str]
+    ) -> None:
         assert _local_request(config, environ).profile == load_profile("gpt-oss-120b")
 
     @pytest.mark.parametrize(
         ("config", "environ"),
         [
-            pytest.param(LLMConfig(model_id="nvidia/nemotron-3-ultra-550b-a55b"), {}, id="yaml-model"),
-            pytest.param(LLMConfig(), {"NSS_INFERENCE_MODEL": "org/unbundled"}, id="env-model"),
+            pytest.param(
+                ColumnClassificationParameters(model_id="nvidia/nemotron-3-ultra-550b-a55b"), {}, id="yaml-model"
+            ),
+            pytest.param(ColumnClassificationParameters(), {"NSS_INFERENCE_MODEL": "org/unbundled"}, id="env-model"),
         ],
     )
     def test_model_without_bundled_profile_points_to_an_endpoint_or_profile(
         self,
-        config: LLMConfig,
+        config: ColumnClassificationParameters,
         environ: dict[str, str],
     ) -> None:
         with pytest.raises(
@@ -104,7 +108,7 @@ class TestResolvePlanningInference:
         if endpoint is not None:
             environ["NSS_INFERENCE_ENDPOINT"] = endpoint
 
-        request = _local_request(LLMConfig(), environ)
+        request = _local_request(ColumnClassificationParameters(), environ)
 
         assert (request.host, request.port, request.profile.served_name) == (host, port, GPT_OSS)
 
@@ -122,18 +126,28 @@ class TestResolvePlanningInference:
         environ = {"NSS_INFERENCE_LOCAL_PROFILE": "gpt-oss-120b", "NSS_INFERENCE_ENDPOINT": endpoint}
 
         with pytest.raises(InvalidLocalServerSettingsError, match="NSS_INFERENCE_ENDPOINT must be"):
-            resolve_planning_inference(LLMConfig(), environ=environ)
+            resolve_planning_inference(ColumnClassificationParameters(), environ=environ)
 
     @pytest.mark.parametrize(
         ("config", "environ", "match"),
         [
-            pytest.param(LLMConfig(model_id="other/model"), {}, "replace_pii.llm.model_id", id="yaml-model"),
-            pytest.param(LLMConfig(), {"NSS_INFERENCE_MODEL": "other/model"}, "NSS_INFERENCE_MODEL", id="env-model"),
+            pytest.param(
+                ColumnClassificationParameters(model_id="other/model"),
+                {},
+                "column_classification.model_id",
+                id="yaml-model",
+            ),
+            pytest.param(
+                ColumnClassificationParameters(),
+                {"NSS_INFERENCE_MODEL": "other/model"},
+                "NSS_INFERENCE_MODEL",
+                id="env-model",
+            ),
         ],
     )
     def test_conflicting_model_name_is_rejected_before_launch(
         self,
-        config: LLMConfig,
+        config: ColumnClassificationParameters,
         environ: dict[str, str],
         match: str,
     ) -> None:
@@ -142,7 +156,9 @@ class TestResolvePlanningInference:
 
     def test_invalid_profile_reference_is_a_local_server_settings_error(self) -> None:
         with pytest.raises(InvalidLocalServerSettingsError, match="neither a bundled profile"):
-            resolve_planning_inference(LLMConfig(), environ={"NSS_INFERENCE_LOCAL_PROFILE": "missing"})
+            resolve_planning_inference(
+                ColumnClassificationParameters(), environ={"NSS_INFERENCE_LOCAL_PROFILE": "missing"}
+            )
 
     @pytest.mark.parametrize(
         ("environ", "expected"),
@@ -152,7 +168,7 @@ class TestResolvePlanningInference:
     def test_planner_timeout_comes_from_profile_unless_set_explicitly(
         self, environ: dict[str, str], expected: float
     ) -> None:
-        request = _local_request(LLMConfig(model_id=GPT_OSS), environ)
+        request = _local_request(ColumnClassificationParameters(model_id=GPT_OSS), environ)
 
         assert request.timeout_seconds == expected
 
@@ -169,7 +185,7 @@ class TestResolvePlanningInference:
     def test_request_options_merge_profile_and_explicit_fields(
         self, environ: dict[str, str], expected_options: dict[str, object]
     ) -> None:
-        request = _local_request(LLMConfig(model_id=GPT_OSS), environ)
+        request = _local_request(ColumnClassificationParameters(model_id=GPT_OSS), environ)
 
         assert request.request_options == expected_options
 
@@ -180,7 +196,7 @@ class TestResolvePlanningInference:
     )
     def test_invalid_request_settings_are_rejected_before_launch(self, environ: dict[str, str]) -> None:
         with pytest.raises(InvalidRequestSettingsError):
-            resolve_planning_inference(LLMConfig(), environ=environ)
+            resolve_planning_inference(ColumnClassificationParameters(), environ=environ)
 
 
 @pytest.mark.unit
@@ -190,7 +206,9 @@ class TestPlanningInferenceSettings:
     ) -> None:
         environ = {"NSS_INFERENCE_ENDPOINT": "https://hosted.example/v1"}
 
-        with planning_inference_settings(LLMConfig(model_id="served/model"), environ=environ) as settings:
+        with planning_inference_settings(
+            ColumnClassificationParameters(model_id="served/model"), environ=environ
+        ) as settings:
             assert (settings.endpoint_url, settings.model_id) == ("https://hosted.example/v1", "served/model")
 
         assert fixture_fake_local_servers == []
@@ -214,7 +232,7 @@ class TestPlanningInferenceSettings:
         environ = {"NSS_INFERENCE_ENDPOINT": endpoint}
 
         with pytest.raises(ParameterError, match=message):
-            with planning_inference_settings(LLMConfig(model_id="m"), environ=environ):
+            with planning_inference_settings(ColumnClassificationParameters(model_id="m"), environ=environ):
                 pass
 
         assert "secret" not in caplog.text
@@ -228,7 +246,7 @@ class TestPlanningInferenceSettings:
             "NSS_INFERENCE_TIMEOUT": "45",
         }
 
-        with planning_inference_settings(LLMConfig(max_workers=3), environ=environ) as settings:
+        with planning_inference_settings(ColumnClassificationParameters(max_workers=3), environ=environ) as settings:
             (server,) = fixture_fake_local_servers
             assert server.running
             assert (settings.model_id, settings.max_workers, settings.timeout_seconds) == (GPT_OSS, 3, 45.0)
@@ -242,7 +260,7 @@ class TestPlanningInferenceSettings:
     ) -> None:
         caplog.set_level(logging.WARNING)
 
-        with planning_inference_settings(LLMConfig(), environ={"NSS_INFERENCE_KEY": "hosted-key"}):
+        with planning_inference_settings(ColumnClassificationParameters(), environ={"NSS_INFERENCE_KEY": "hosted-key"}):
             pass
 
         assert "NSS_INFERENCE_KEY is set, but PII planning runs in a local vLLM server" in caplog.text
@@ -258,7 +276,7 @@ class TestInferencePassedInCode:
         monkeypatch.setenv("NSS_INFERENCE_TIMEOUT", "soon")
         inference = InferenceEnvironment(endpoint=GATEWAY, model_id="gateway-model")
 
-        settings = resolve_planning_inference(LLMConfig(max_workers=3), inference=inference)
+        settings = resolve_planning_inference(ColumnClassificationParameters(max_workers=3), inference=inference)
 
         assert settings == InferenceSettings(endpoint_url=GATEWAY, model_id="gateway-model", max_workers=3)
 
@@ -270,7 +288,9 @@ class TestInferencePassedInCode:
     def test_model_passed_in_code_wins_over_the_saved_model(self, passed_model: str | None, expected: str) -> None:
         inference = InferenceEnvironment(endpoint=GATEWAY, model_id=passed_model)
 
-        settings = resolve_planning_inference(LLMConfig(model_id="saved-model"), inference=inference)
+        settings = resolve_planning_inference(
+            ColumnClassificationParameters(model_id="saved-model"), inference=inference
+        )
 
         assert isinstance(settings, InferenceSettings)
         assert settings.model_id == expected
@@ -284,7 +304,7 @@ class TestInferencePassedInCode:
             request_options={"temperature": 0.2},
         )
 
-        settings = resolve_planning_inference(LLMConfig(), inference=inference)
+        settings = resolve_planning_inference(ColumnClassificationParameters(), inference=inference)
 
         assert isinstance(settings, InferenceSettings)
         assert (settings.api_key, settings.timeout_seconds, settings.request_options) == (
@@ -299,7 +319,7 @@ class TestInferencePassedInCode:
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
         inference = InferenceEnvironment(endpoint=GATEWAY, model_id="gateway-model")
 
-        with planning_inference_settings(LLMConfig(), inference=inference) as settings:
+        with planning_inference_settings(ColumnClassificationParameters(), inference=inference) as settings:
             assert settings.endpoint_url == GATEWAY
 
         assert fixture_fake_local_servers == []
@@ -309,7 +329,7 @@ class TestInferencePassedInCode:
     ) -> None:
         inference = InferenceEnvironment(local_profile="gpt-oss-120b")
 
-        with planning_inference_settings(LLMConfig(), inference=inference) as settings:
+        with planning_inference_settings(ColumnClassificationParameters(), inference=inference) as settings:
             assert settings.model_id == GPT_OSS
 
         (server,) = fixture_fake_local_servers

@@ -19,15 +19,16 @@ from typing import Annotated, Any, Literal, TypeVar, cast
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, create_model
 
+from ...config.column_classification import ColumnClassificationParameters
 from ...config.replace_pii import (
     ENTITIES,
     ENTITY_BY_TYPE,
     EXCLUSIVE_DEPENDS_ON_GROUPS,
     DataToSamplerValueMapping,
     EntityType,
-    LLMConfig,
     PiiColumnPlan,
     PiiReplacementPlan,
+    is_columns_to_replace_type,
 )
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
@@ -49,7 +50,7 @@ from .plan_builder import (
     derive_dependency_candidates,
     plan_from_classifications,
 )
-from .resolver import ColumnProfile, PlanDiscoveryInput, PlanEnhancer
+from .resolver import ClassifiedPlan, ColumnProfile, PlanDiscoveryInput, PlanEnhancer
 from .validation import column_pattern_issue, column_pattern_syntax_issue, identifier_mask_capacity_issue
 
 __all__ = [
@@ -788,7 +789,7 @@ class LLMPlanEnhancer(PlanEnhancer):
 
     def __init__(
         self,
-        config: LLMConfig,
+        config: ColumnClassificationParameters,
         *,
         settings: InferenceSettings | None = None,
         transport: LLMTransport | None = None,
@@ -808,23 +809,71 @@ class LLMPlanEnhancer(PlanEnhancer):
         ``baseline`` is not sent to the model. The heuristic discoverer returns an empty plan, and a hint that always
         says nothing reads as a negative signal, so prompts carry no heuristic classifications or dependency choices.
         """
-        classifications = self._classify_columns(discovery_input)
+        return self.classify_and_plan(discovery_input).plan
+
+    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+        """Classify the columns in ``discovery_input.classify`` and build the plan with the user's fixed settings.
+
+        Columns with an entity type the user set are not classified again. When such a column takes
+        a pattern and the user left its pattern ``auto``, the LLM still proposes one. Kept columns are
+        never targets, a target with ``depends_on`` set by the user keeps it, and a column may depend on
+        a replaceable column only if that column is replaced too.
+        """
+        classified = self._classify_columns(discovery_input)
+        classified.extend(self._fixed_classifications_with_patterns(discovery_input))
         expected_columns = {profile.column_name for profile in discovery_input.column_profiles}
-        plan = plan_from_classifications(
-            classifications,
-            expected_columns=expected_columns,
-            protected_columns=discovery_input.protected_columns,
-        )
+        excluded = discovery_input.protected_columns | discovery_input.kept_columns
+        plan = plan_from_classifications(classified, expected_columns=expected_columns, protected_columns=excluded)
         # Repair first so dependency selection sees each target's final pattern.
         plan = self._repair_invalid_patterns(discovery_input, plan)
-        candidates = derive_dependency_candidates(
-            classifications,
-            expected_columns=expected_columns,
-            protected_columns=discovery_input.protected_columns,
-        )
+        targets = {spec.column_name for spec in plan.columns_to_replace}
+        replaceable = {
+            item.column_name
+            for item in classified
+            if item.entity_type is not None and is_columns_to_replace_type(item.entity_type)
+        }
+        candidates = [
+            candidate
+            for candidate in derive_dependency_candidates(
+                classified, expected_columns=expected_columns, protected_columns=excluded
+            )
+            if candidate.target_column not in discovery_input.fixed_dependencies
+            and (candidate.source_column not in replaceable or candidate.source_column in targets)
+        ]
         if candidates:
-            plan = self._select_dependencies(plan, candidates, classifications, discovery_input.dataframe)
-        return plan
+            plan = self._select_dependencies(plan, candidates, classified, discovery_input.dataframe)
+        return ClassifiedPlan(classifications=tuple(classified), plan=plan)
+
+    def _fixed_classifications_with_patterns(self, discovery_input: PlanDiscoveryInput) -> list[ColumnClassification]:
+        """Return the user's fixed classifications, with a proposed pattern where the user left it ``auto``."""
+        fixed = list(discovery_input.fixed_classifications)
+        wanted = {
+            item.column_name: item.entity_type
+            for item in fixed
+            if item.column_name not in discovery_input.fixed_patterns
+            and item.column_name not in discovery_input.kept_columns
+            and item.entity_type is not None
+            and _pattern_syntax(item.entity_type) is not None
+        }
+        if not wanted:
+            return fixed
+        profiles = [profile for profile in discovery_input.column_profiles if profile.column_name in wanted]
+        patterns: dict[str, str | None] = {}
+        protected = discovery_input.protected_columns
+        for batch in _profile_batches(profiles):
+            patterns.update(self._propose_patterns(batch, wanted, protected))
+        return [
+            item.model_copy(
+                update={
+                    "pattern": _usable_pattern(
+                        item.column_name, item.entity_type, patterns.get(item.column_name), protected
+                    )
+                }
+            )
+            if item.column_name in wanted
+            else item
+            for item in fixed
+        ]
 
     def discover_data_to_sampler_value_mapping(
         self,
@@ -893,7 +942,7 @@ class LLMPlanEnhancer(PlanEnhancer):
         )
 
     def _classify_columns(self, discovery_input: PlanDiscoveryInput) -> list[ColumnClassification]:
-        batches = _profile_batches(discovery_input.column_profiles)
+        batches = _profile_batches(discovery_input.profiles_to_classify)
         if not batches:
             return []
         classify = partial(self._classify_batch, discovery_input)
@@ -1089,6 +1138,10 @@ class LLMPlanEnhancer(PlanEnhancer):
         profiles = {profile.column_name: profile for profile in discovery_input.column_profiles}
         repaired_specs: list[PiiColumnPlan] = []
         for spec in plan.columns_to_replace:
+            if spec.column_name in discovery_input.fixed_patterns:
+                # A pattern the user set is checked against the data by plan validation, never rewritten.
+                repaired_specs.append(spec)
+                continue
             issue = column_pattern_issue(dataframe, spec) or identifier_mask_capacity_issue(dataframe, spec)
             if issue is None:
                 repaired_specs.append(spec)

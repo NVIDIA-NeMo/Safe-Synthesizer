@@ -14,16 +14,17 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel
 
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
 from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
+from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
     EntityType,
-    LLMConfig,
     PiiColumnPlan,
     PiiReplacementPlan,
-    ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
 from nemo_safe_synthesizer.pii_replacer.planning import (
@@ -31,8 +32,7 @@ from nemo_safe_synthesizer.pii_replacer.planning import (
     PlanDiscoverer,
     PlanDiscoveryInput,
     PlanEnhancer,
-    resolve_plan,
-    resolve_replacement_config,
+    resolve_columns,
 )
 from nemo_safe_synthesizer.pii_replacer.planning import llm as llm_module
 from nemo_safe_synthesizer.pii_replacer.planning.llm import (
@@ -47,6 +47,8 @@ from nemo_safe_synthesizer.pii_replacer.planning.llm import (
     _profile_batches,
     _submitted_names,
 )
+from nemo_safe_synthesizer.pii_replacer.planning.resolver import _profile_columns
+from nemo_safe_synthesizer.pii_replacer.planning.validation import get_protected_columns, validate_plan
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,16 @@ class ScriptedTransport:
         )
 
 
+class FixedEnhancer(PlanEnhancer):
+    """Return one plan, whatever the input, without an LLM."""
+
+    def __init__(self, plan: PiiReplacementPlan) -> None:
+        self.plan = plan
+
+    def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
+        return self.plan
+
+
 class FixedDiscoverer(PlanDiscoverer):
     def __init__(self, plan: PiiReplacementPlan) -> None:
         self.plan = plan
@@ -115,8 +127,32 @@ class FixedDiscoverer(PlanDiscoverer):
         return self.plan
 
 
-def _local_config(*, max_workers: int = 8) -> LLMConfig:
-    return LLMConfig(model_id="local-model", max_workers=max_workers)
+def resolve_plan(
+    dataframe: pd.DataFrame,
+    data_config: DataParameters,
+    *,
+    enhancer: PlanEnhancer,
+    discoverer: PlanDiscoverer | None = None,
+) -> PiiReplacementPlan:
+    """Run ``enhancer`` on every column of ``dataframe`` and check the plan against it, as column resolution does."""
+    discovery_input = PlanDiscoveryInput(
+        dataframe=dataframe,
+        group_column=data_config.group_training_examples_by,
+        protected_columns=get_protected_columns(data_config, data_config.time_series),
+        column_profiles=_profile_columns(dataframe),
+    )
+    baseline = discoverer.discover(discovery_input) if discoverer is not None else PiiReplacementPlan()
+    plan = enhancer.enhance(discovery_input, baseline)
+    validate_plan(dataframe, plan, data_config=data_config, time_series=data_config.time_series)
+    return plan
+
+
+def _profile(dataframe: pd.DataFrame) -> DatasetProfile:
+    return read_columns(dataframe, from_text=False)[1]
+
+
+def _local_config(*, max_workers: int = 8) -> ColumnClassificationParameters:
+    return ColumnClassificationParameters(model_id="local-model", max_workers=max_workers)
 
 
 def _classifications(
@@ -192,7 +228,6 @@ class TestClassificationBatching:
 
         resolve_plan(
             dataframe,
-            ReplacePiiConfig(),
             DataParameters(),
             discoverer=CapturingDiscoverer(),
             enhancer=PassThroughEnhancer(),
@@ -234,7 +269,7 @@ class TestDependencyBatching:
             max_workers=1,
         )
 
-        plan = resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         depends_on = {
             spec.column_name: [item.column_name for item in spec.depends_on] for spec in plan.columns_to_replace
@@ -336,10 +371,10 @@ class TestLLMPlanEnhancer:
             ]
         )
 
-        resolved = resolve_replacement_config(
+        resolved = resolve_columns(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
-            DataParameters(),
+            _profile(dataframe),
+            SafeSynthesizerParameters(),
             enhancer=enhancer,
             mapping_discoverer=enhancer,
             sampler_value_catalog={
@@ -348,11 +383,11 @@ class TestLLMPlanEnhancer:
             },
         )
 
-        assert resolved.inline_plan is not None
-        assert resolved.inline_plan.data_to_sampler_value_mapping == {
+        assert resolved.plan.data_to_sampler_value_mapping == {
             "sex": {"Non-binary": ["female", "male"]},
             "race": {"Asian": ["east asian", "south asian"]},
         }
+        assert resolved.settings["sex"].sampler_values == {"Non-binary": ["female", "male"]}
         assert len(transport.calls) == 3
         mapping_payload = json.loads(transport.calls[2][0][1]["content"])
         assert mapping_payload == [
@@ -437,7 +472,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             discoverer=FixedDiscoverer(baseline),
             enhancer=enhancer,
@@ -523,7 +557,6 @@ class TestLLMPlanEnhancer:
 
         resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             discoverer=FixedDiscoverer(baseline),
             enhancer=enhancer,
@@ -557,7 +590,7 @@ class TestLLMPlanEnhancer:
             ]
         )
 
-        plan = resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert {spec.column_name: spec.pattern for spec in plan.columns_to_replace} == {
             "phone": "&#-%#",
@@ -606,7 +639,6 @@ class TestLLMPlanEnhancer:
 
         resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -647,7 +679,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(
                 group_training_examples_by="patient_id",
                 order_training_examples_by="event_index",
@@ -695,7 +726,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -735,7 +765,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -764,7 +793,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -781,7 +809,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -796,7 +823,7 @@ class TestLLMPlanEnhancer:
             [_classifications({"phone": "phone_number", "visits": None}, pattern_responses=[patterns])]
         )
 
-        plan = resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert {spec.column_name: spec.pattern for spec in plan.columns_to_replace} == {" phone": "###-####"}
         assert len(transport.calls) == 1
@@ -825,7 +852,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -850,7 +876,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -883,7 +908,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -906,7 +930,6 @@ class TestLLMPlanEnhancer:
 
         resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -937,7 +960,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -962,7 +984,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -974,7 +995,7 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({"ssn": ["123-45-6789"], "visits": [3]})
         enhancer, transport = _enhancer([_classifications({"ssn": "national_id", "visits": None})])
 
-        plan = resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert [spec.column_name for spec in plan.columns_to_replace] == ["ssn"]
         assert transport.pattern_calls == []
@@ -992,7 +1013,7 @@ class TestLLMPlanEnhancer:
             ]
         )
 
-        plan = resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert {spec.column_name: spec.pattern for spec in plan.columns_to_replace} == {
             "phone": "###-####",
@@ -1025,7 +1046,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(
                 group_training_examples_by="patient_id",
                 order_training_examples_by="event_index",
@@ -1043,7 +1063,6 @@ class TestLLMPlanEnhancer:
         with pytest.raises(GenerationError) as exc_info:
             resolve_plan(
                 dataframe,
-                ReplacePiiConfig(llm=_local_config()),
                 DataParameters(),
                 enhancer=enhancer,
             )
@@ -1062,7 +1081,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1082,7 +1100,7 @@ class TestLLMPlanEnhancer:
             sleeps=sleeps,
         )
 
-        resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert len(transport.calls) == 3
         assert len(sleeps) == 2
@@ -1104,7 +1122,7 @@ class TestLLMPlanEnhancer:
             sleeps=sleeps,
         )
 
-        resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert sleeps == [expected_sleep]
 
@@ -1118,7 +1136,7 @@ class TestLLMPlanEnhancer:
             ]
         )
 
-        resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert len(transport.calls) == 3
         for messages, _ in transport.calls[1:]:
@@ -1130,7 +1148,7 @@ class TestLLMPlanEnhancer:
         enhancer, transport = _enhancer([TransientInferenceError("temporary")] * 3, sleeps=sleeps)
 
         with pytest.raises(GenerationError, match="PII column classification failed after 3 attempts") as exc_info:
-            resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+            resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert isinstance(exc_info.value.__cause__, TransientInferenceError)
         assert len(transport.calls) == 3
@@ -1146,7 +1164,7 @@ class TestLLMPlanEnhancer:
         )
 
         with pytest.raises(GenerationError, match="PII pattern repair failed after 3 attempts"):
-            resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+            resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert len(transport.calls) == 4
 
@@ -1163,7 +1181,7 @@ class TestLLMPlanEnhancer:
             ]
         )
 
-        plan = resolve_plan(dataframe, ReplacePiiConfig(llm=_local_config()), DataParameters(), enhancer=enhancer)
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
         assert plan.columns_to_replace[0].pattern is None
         assert len(transport.calls) == 5
@@ -1179,7 +1197,6 @@ class TestLLMPlanEnhancer:
         with pytest.raises(ParameterError, match="authentication failed"):
             resolve_plan(
                 dataframe,
-                ReplacePiiConfig(llm=_local_config()),
                 DataParameters(),
                 enhancer=enhancer,
             )
@@ -1197,7 +1214,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1217,7 +1233,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1235,7 +1250,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1277,7 +1291,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1304,7 +1317,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1326,7 +1338,6 @@ class TestLLMPlanEnhancer:
 
         plan = resolve_plan(
             dataframe,
-            ReplacePiiConfig(llm=_local_config()),
             DataParameters(),
             enhancer=enhancer,
         )
@@ -1374,26 +1385,23 @@ class TestInferencePassedInCode:
         monkeypatch.setenv("NSS_INFERENCE_TIMEOUT", "soon")
         requests = _gateway(monkeypatch, _classifications({"notes": None}).response)
 
-        resolve_replacement_config(
-            pd.DataFrame({"notes": ["hello"]}),
-            ReplacePiiConfig(),
-            DataParameters(),
-            inference=GATEWAY_INFERENCE,
-        )
+        dataframe = pd.DataFrame({"notes": ["hello"]})
+        resolve_columns(dataframe, _profile(dataframe), SafeSynthesizerParameters(), inference=GATEWAY_INFERENCE)
 
         assert requests
         assert {request.url.host for request in requests} == {"gateway.example"}
         assert {json.loads(request.content)["model"] for request in requests} == {"gateway-model"}
         assert all("Authorization" not in request.headers for request in requests)
 
-    def test_resolve_plan_uses_the_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_classification_without_replacement_uses_the_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
         requests = _gateway(monkeypatch, _classifications({"notes": None}).response)
+        dataframe = pd.DataFrame({"notes": ["hello"]})
 
-        resolve_plan(
-            pd.DataFrame({"notes": ["hello"]}),
-            ReplacePiiConfig(),
-            DataParameters(),
+        resolve_columns(
+            dataframe,
+            _profile(dataframe),
+            SafeSynthesizerParameters(replace_pii=None),
             inference=GATEWAY_INFERENCE,
         )
 
@@ -1402,10 +1410,6 @@ class TestInferencePassedInCode:
     def test_mapping_discovery_beside_a_custom_enhancer_uses_the_endpoint(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        class PassThroughEnhancer(PlanEnhancer):
-            def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
-                return baseline
-
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
         requests = _gateway(monkeypatch, _dependency_mappings(("sex", "Non-binary", ["female", "male"])))
         plan = PiiReplacementPlan(
@@ -1418,16 +1422,15 @@ class TestInferencePassedInCode:
             ]
         )
 
-        resolved = resolve_replacement_config(
-            pd.DataFrame({"first_name": ["Ada", "Grace"], "sex": ["Female", "Non-binary"]}),
-            ReplacePiiConfig(),
-            DataParameters(),
-            discoverer=FixedDiscoverer(plan),
-            enhancer=PassThroughEnhancer(),
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Grace"], "sex": ["Female", "Non-binary"]})
+        resolved = resolve_columns(
+            dataframe,
+            _profile(dataframe),
+            SafeSynthesizerParameters(),
+            enhancer=FixedEnhancer(plan),
             sampler_value_catalog={EntityType.GENDER: ("female", "male")},
             inference=GATEWAY_INFERENCE,
         )
 
         assert {request.url.host for request in requests} == {"gateway.example"}
-        assert resolved.inline_plan is not None
-        assert resolved.inline_plan.data_to_sampler_value_mapping["sex"]["Non-binary"] == ["female", "male"]
+        assert resolved.plan.data_to_sampler_value_mapping["sex"]["Non-binary"] == ["female", "male"]
