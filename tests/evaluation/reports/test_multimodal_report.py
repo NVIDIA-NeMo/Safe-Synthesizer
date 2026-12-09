@@ -72,7 +72,7 @@ def _time_series_config(
     time_series_enabled: bool | None = None,
 ) -> SafeSynthesizerParameters:
     return SafeSynthesizerParameters(
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time")),
         evaluation=EvaluationParameters(
             enabled=evaluation_enabled,
             mia_enabled=False,
@@ -675,8 +675,10 @@ def test_time_series_report_charts_carry_no_training_values() -> None:
     synthetic = training.copy()
     synthetic["value"] = np.round(rng.normal(100, 15, 300), 6)
     config = SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by="g"),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by="g",
+            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        ),
         evaluation=EvaluationParameters(
             mia_enabled=False,
             aia_enabled=False,

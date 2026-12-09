@@ -11,7 +11,7 @@ min_gpu_memory_gib: 75
 # One classification request carries up to 48 KiB of column samples,
 # roughly 12-16k tokens before instructions and reasoning.
 max_model_len: 32768
-# Matches the default replace_pii.llm.max_workers.
+# Matches the default column_classification.max_workers.
 max_num_seqs: 8
 extra_args:
   # Mamba state setting recommended by the model card. The card's

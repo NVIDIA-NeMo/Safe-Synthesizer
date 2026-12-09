@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Resolve one validated PII replacement plan from configuration and data."""
+"""Resolve every column's settings, running rule-based and LLM classification, and the replacement plan."""
 
 from __future__ import annotations
 
@@ -9,23 +9,35 @@ import hashlib
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Protocol
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import pandas as pd
 
+from ...config.column_classification import ColumnClassificationParameters
+from ...config.columns import ColumnSettings, ValueType
 from ...config.data import DataParameters
 from ...config.inference_environment import InferenceEnvironment
 from ...config.replace_pii import (
+    ENTITY_BY_TYPE,
     DataToSamplerValueMapping,
     EntityType,
-    LLMConfig,
     PiiReplacementPlan,
     PiiSamplerBackend,
     ReplacePiiConfig,
+    is_columns_to_replace_type,
 )
-from ...config.time_series import TimeSeriesParameters
+from ...config.types import AUTO_STR
+from ...data_processing.column_settings import (
+    Classification,
+    check_column_names,
+    replacement_plan,
+    resolve_column_settings,
+    with_sampler_values,
+)
+from ...data_processing.dataset_profile import DatasetProfile
 from ...errors import ParameterError
 from ...observability import get_logger
 from .dependency_mappings import (
@@ -36,18 +48,25 @@ from .dependency_mappings import (
     validate_data_to_sampler_value_mapping,
     without_non_categorical_dependencies,
 )
+from .plan_builder import ColumnClassification
 from .validation import get_protected_columns, validate_plan
 
 logger = get_logger(__name__)
 
+if TYPE_CHECKING:
+    from ...config.parameters import SafeSynthesizerParameters
+    from .llm import LLMPlanEnhancer
+
 __all__ = [
+    "ClassifiedPlan",
     "ColumnProfile",
     "HeuristicPlanDiscoverer",
     "PlanDiscoverer",
     "PlanDiscoveryInput",
     "PlanEnhancer",
-    "resolve_replacement_config",
-    "resolve_plan",
+    "ResolvedColumns",
+    "resolve_columns",
+    "row_counter_columns",
 ]
 
 MAX_PROFILE_SAMPLES = 8
@@ -74,12 +93,38 @@ class PlanDiscoveryInput:
     means replacements remain consistent within each group; ``None`` means
     each record is replaced independently. This derived choice is intentionally
     not part of the reusable replacement plan.
+
+    ``column_profiles`` describes every column. Only the columns in ``classify`` are sent to
+    LLM classification; the others have an entity type the user set, given in
+    ``fixed_classifications``. ``fixed_patterns`` names the columns whose pattern the user set,
+    which are never proposed or repaired. ``kept_columns`` are never replacement targets, as
+    for ``replace: false``. A target in ``fixed_dependencies`` keeps the ``depends_on`` the user set.
     """
 
     dataframe: pd.DataFrame
     group_column: str | None
     protected_columns: frozenset[str]
     column_profiles: tuple[ColumnProfile, ...]
+    classify: frozenset[str] | None = None
+    fixed_classifications: tuple[ColumnClassification, ...] = ()
+    fixed_patterns: frozenset[str] = frozenset()
+    kept_columns: frozenset[str] = frozenset()
+    fixed_dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+    @property
+    def profiles_to_classify(self) -> tuple[ColumnProfile, ...]:
+        """The profiles of the columns LLM classification decides."""
+        if self.classify is None:
+            return self.column_profiles
+        return tuple(profile for profile in self.column_profiles if profile.column_name in self.classify)
+
+
+@dataclass(frozen=True, slots=True)
+class ClassifiedPlan:
+    """Every column's classification and the replacement plan built from them."""
+
+    classifications: tuple[ColumnClassification, ...]
+    plan: PiiReplacementPlan
 
 
 class PlanDiscoverer(ABC):
@@ -100,6 +145,29 @@ class PlanEnhancer(ABC):
         baseline: PiiReplacementPlan,
     ) -> PiiReplacementPlan:
         """Return a context-free valid replacement for ``baseline``."""
+
+    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+        """Return every column's classification and the plan.
+
+        This default reads the classifications off ``enhance``'s plan: each target's entity type
+        and each dependency's, with the user's fixed classifications; other columns get none.
+        """
+        plan = self.enhance(discovery_input, PiiReplacementPlan())
+        found: dict[str, ColumnClassification] = {
+            fixed.column_name: fixed for fixed in discovery_input.fixed_classifications
+        }
+        for spec in plan.columns_to_replace:
+            found.setdefault(
+                spec.column_name,
+                ColumnClassification(column_name=spec.column_name, entity_type=spec.entity_type, pattern=spec.pattern),
+            )
+            for dependency in spec.depends_on:
+                if dependency.entity_type is not None:
+                    found.setdefault(
+                        dependency.column_name,
+                        ColumnClassification(column_name=dependency.column_name, entity_type=dependency.entity_type),
+                    )
+        return ClassifiedPlan(classifications=tuple(found.values()), plan=plan)
 
 
 class DependencyMappingDiscoverer(Protocol):
@@ -159,248 +227,258 @@ def _profile_columns(df: pd.DataFrame) -> tuple[ColumnProfile, ...]:
     return tuple(profiles)
 
 
-def _prepare_discovery_input(
+@dataclass(frozen=True, slots=True)
+class ResolvedColumns:
+    """Every column's resolved settings, the profile that matches them, and what PII replacement needs."""
+
+    settings: dict[str, ColumnSettings]
+    """Every input column's settings with each field concrete, except the allowed values the user left ``auto``."""
+
+    profile: DatasetProfile
+    """The dataset profile with each column's entity type, pattern and flags."""
+
+    plan: PiiReplacementPlan
+    """The replacement engine's plan: the columns whose ``replace`` is true, with the value mapping."""
+
+    replace_pii: ReplacePiiConfig | None
+    """``replace_pii`` with its sampler and seed resolved, or None when replacement is off."""
+
+    used_llm: bool
+    """Whether LLM classification ran."""
+
+
+class _LLMSession:
+    """Start the planning LLM the first time a step needs it, and only once per resolution."""
+
+    def __init__(
+        self, stack: ExitStack, config: ColumnClassificationParameters, inference: InferenceEnvironment | None
+    ):
+        self._stack = stack
+        self._config = config
+        self._inference = inference
+        self._enhancer: LLMPlanEnhancer | None = None
+
+    def enhancer(self) -> LLMPlanEnhancer:
+        if self._enhancer is None:
+            from ..local_inference import planning_inference_settings
+            from .llm import LLMPlanEnhancer
+
+            settings = self._stack.enter_context(planning_inference_settings(self._config, inference=self._inference))
+            self._enhancer = LLMPlanEnhancer(self._config, settings=settings)
+        return self._enhancer
+
+
+def resolve_columns(
     df: pd.DataFrame,
-    data_config: DataParameters,
-    time_series: TimeSeriesParameters | None,
-) -> PlanDiscoveryInput:
-    group_column = data_config.group_training_examples_by
-    protected_columns = get_protected_columns(data_config, time_series)
-    return PlanDiscoveryInput(
-        dataframe=df,
-        group_column=group_column,
-        protected_columns=protected_columns,
-        column_profiles=_profile_columns(df),
-    )
-
-
-def _enhance_with_default_llm(
-    llm_config: LLMConfig,
-    discovery_input: PlanDiscoveryInput,
-    baseline: PiiReplacementPlan,
-    inference: InferenceEnvironment | None,
-) -> PiiReplacementPlan:
-    """Run the default LLM enhancer inside its inference environment.
-
-    A managed local server, the default without ``NSS_INFERENCE_ENDPOINT``,
-    stops before this returns, so validation, persistence, replacement, and
-    training never run while it holds the GPU.
-    """
-    from ..local_inference import planning_inference_settings
-    from .llm import LLMPlanEnhancer
-
-    with planning_inference_settings(llm_config, inference=inference) as settings:
-        return LLMPlanEnhancer(llm_config, settings=settings).enhance(discovery_input, baseline)
-
-
-def resolve_plan(
-    df: pd.DataFrame,
-    config: ReplacePiiConfig,
-    data_config: DataParameters,
-    time_series: TimeSeriesParameters | None = None,
+    profile: DatasetProfile,
+    config: SafeSynthesizerParameters,
     *,
-    discoverer: PlanDiscoverer | None = None,
-    enhancer: PlanEnhancer | None = None,
-    check_pattern_coverage: bool = True,
-    inference: InferenceEnvironment | None = None,
-) -> PiiReplacementPlan:
-    """Resolve and validate one replacement plan.
-
-    An inline plan is authoritative and bypasses discovery; a pattern of its that covers less than 99% of
-    its column logs a warning instead of failing.
-    Auto-discovery runs the heuristic adapter first, then the LLM enhancer
-    configured by ``config.llm``. When no ``enhancer`` is
-    supplied, the default enhancer runs against a managed local vLLM server
-    unless ``NSS_INFERENCE_ENDPOINT`` selects another service; that server
-    stops as soon as enhancement ends. Dataframe-aware validation occurs once, after the final plan has
-    been selected. Settings passed as ``inference`` replace the ``NSS_INFERENCE_*`` variables for the default
-    enhancer.
-    """
-    if (inline_plan := config.inline_plan) is not None:
-        plan = inline_plan
-    else:
-        discovery_input = _prepare_discovery_input(df, data_config, time_series)
-        baseline = (discoverer or HeuristicPlanDiscoverer()).discover(discovery_input)
-        if enhancer is not None:
-            plan = enhancer.enhance(discovery_input, baseline)
-        else:
-            plan = _enhance_with_default_llm(config.llm, discovery_input, baseline, inference)
-        plan = _without_row_counters(df, plan, discovery_input.group_column)
-
-    validate_plan(
-        df,
-        plan,
-        data_config=data_config,
-        time_series=time_series,
-        check_pattern_coverage=check_pattern_coverage,
-        warn_on_low_pattern_coverage=not config.is_auto_discovery,
-    )
-    return plan
-
-
-def resolve_replacement_config(
-    df: pd.DataFrame,
-    config: ReplacePiiConfig,
-    data_config: DataParameters,
-    time_series: TimeSeriesParameters | None = None,
-    *,
-    discoverer: PlanDiscoverer | None = None,
+    use_llm: bool | None = None,
     enhancer: PlanEnhancer | None = None,
     mapping_discoverer: DependencyMappingDiscoverer | None = None,
     sampler_value_catalog: Mapping[EntityType, tuple[str, ...]] | None = None,
     check_pattern_coverage: bool = True,
     inference: InferenceEnvironment | None = None,
-) -> ReplacePiiConfig:
-    """Resolve the replacement plan and its data-to-sampler value mapping for ``df``.
+) -> ResolvedColumns:
+    """Resolve every column's settings from ``data.columns``, classification and the data.
 
-    The plan comes from ``config`` or, for ``auto_discovery``, from the
-    discoverer and the LLM enhancer. When ``config.sampler`` is not set and
-    the Nemotron-Personas data for ``config.locale`` is missing, the sampler
-    switches to Faker with a warning, unless the plan maps ethnicity
-    values, which only Nemotron-Personas has. The value
-    mapping then combines built-in entries for common gender spellings, the
-    plan's own entries, and, for ``auto_discovery``, discovered entries for any
-    remaining conditioner values without a sampler match, and is checked
-    against the sampler.
+    1. Rule-based classification, and LLM classification for the columns whose ``entity_type`` is
+       ``auto`` unless ``use_llm`` is false. A row counter, such as ``Unnamed: 0``, keeps the rule
+       answer, so it is never replaced as an ID.
+    2. ``data_processing.column_settings.resolve_column_settings`` decides every other field.
+    3. With PII replacement on, the plan is checked against the data, the sampler is chosen
+       (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
+       for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
+       gets built-in entries for common spellings and, with the LLM, entries for the rest. With
+       replacement off, ``sampler_values`` left ``auto`` resolve to ``{}`` and no mapping is asked for.
 
-    A plan the user supplied is not discovered, so two mismatches that leave
-    every column replaceable are warnings instead of errors: a pattern covering
-    less than 99% of its column, and a non-categorical dependency column, which
-    is ignored. Value mapping problems fail for every plan: mapping entries the
-    sampler cannot use, and dataset values without a sampler match or entry.
+    The LLM starts at most once, the first time a step needs it, and stops before this returns.
 
     Args:
-        df: Data the plan is validated against and whose conditioner values are mapped.
-        config: PII replacement configuration to resolve.
-        data_config: Data parameters, used for grouping and protected columns.
-        time_series: Time-series parameters, used for protected columns.
-        discoverer: Plan discoverer for ``auto_discovery``; defaults to the heuristic discoverer.
-        enhancer: Plan enhancer; defaults to the LLM enhancer configured by ``config.llm``.
-        mapping_discoverer: Value-mapping discoverer; defaults to the LLM enhancer configured by ``config.llm``.
-        sampler_value_catalog: Sampler values per entity type; loaded from the configured sampler when omitted.
-        check_pattern_coverage: Require each pattern to cover at least 99% of ``df``'s values; see
-            ``validate_plan``.
-        inference: Inference settings passed in code for the default LLM. They replace the
-            ``NSS_INFERENCE_*`` variables and are never persisted.
-
-    Returns:
-        A copy of ``config`` whose ``replacement_plan`` is the resolved inline plan,
-        including its complete ``data_to_sampler_value_mapping``, whose
-        ``sampler`` is the one used, and whose ``seed`` is set, drawn at random
-        when ``config`` left it unset.
-
-    When both plan enhancement and mapping discovery use the default LLM, they share one inference
-    session, so a managed local vLLM server starts once and stops before this returns. Plan
-    validation runs inside that session, between the two LLM steps.
+        df: The full input, with dates written as text.
+        profile: The profile value type detection made of ``df``.
+        config: The run's configuration; ``data.columns`` holds the user's settings.
+        use_llm: Whether LLM classification may run; defaults to ``column_classification.use_llm``.
+            A ``--validate`` run passes false.
+        enhancer: LLM classification seam; defaults to the LLM ``column_classification`` configures.
+        mapping_discoverer: Value-mapping seam; defaults to the same LLM.
+        sampler_value_catalog: Sampler values per entity type; loaded from the sampler when omitted.
+        check_pattern_coverage: Require each pattern to cover at least 99% of ``df``'s values.
+        inference: Inference settings passed in code, in place of the ``NSS_INFERENCE_*`` variables.
 
     Raises:
-        ParameterError: If the plan is invalid; for a discovered plan, if the
-            mapping does not match the sampler, a conditioner value has no
-            sampler match or mapping entry and cannot be discovered, or the plan
-            maps ethnicity values while Nemotron-Personas data is missing; or if
-            the sampler is set to Nemotron-Personas and its dataset is missing.
-
-    Example:
-        With a plan where ``first_name`` depends on ``sex``, values ``"F"`` and
-        ``"Woman"`` resolve to ``{"sex": {"F": ["female"], "Woman": ["female"]}}``
-        without an LLM, while a value such as ``"X"`` needs a mapping entry.
+        ParameterError: If ``data.columns`` names a column the data lacks, settings break a banned
+            combination, the plan doesn't fit the data, or a conditioning value has no sampler match.
     """
-    if config.is_auto_discovery and enhancer is None and mapping_discoverer is None:
-        from ..local_inference import planning_inference_settings
-        from .llm import LLMPlanEnhancer
-
-        with planning_inference_settings(config.llm, inference=inference) as settings:
-            llm = LLMPlanEnhancer(config.llm, settings=settings)
-            return _resolve_replacement_config(
-                df,
-                config,
-                data_config,
-                time_series,
-                discoverer=discoverer,
-                enhancer=llm,
-                mapping_discoverer=llm,
-                sampler_value_catalog=sampler_value_catalog,
-                check_pattern_coverage=check_pattern_coverage,
+    data_config = config.data
+    user = data_config.columns
+    check_column_names(user, [column.name for column in profile.columns])
+    time_series = data_config.time_series
+    protected = get_protected_columns(data_config, time_series)
+    llm_allowed = config.column_classification.use_llm if use_llm is None else use_llm
+    auto_columns = frozenset(
+        column.name for column in profile.columns if data_config.settings_for(column.name).entity_type == AUTO_STR
+    )
+    with ExitStack() as stack:
+        session = _LLMSession(stack, config.column_classification, inference)
+        classification = Classification()
+        used_llm = bool(llm_allowed and auto_columns)
+        if used_llm:
+            classifier = enhancer or session.enhancer()
+            classified = classifier.classify_and_plan(
+                _discovery_input(df, profile, data_config, protected, auto_columns)
             )
-    return _resolve_replacement_config(
-        df,
-        config,
-        data_config,
-        time_series,
-        discoverer=discoverer,
-        enhancer=enhancer,
-        mapping_discoverer=mapping_discoverer,
-        sampler_value_catalog=sampler_value_catalog,
-        check_pattern_coverage=check_pattern_coverage,
-        inference=inference,
-    )
+            classification = _classification(df, classified, auto_columns, data_config.group_training_examples_by)
+        elif not llm_allowed and auto_columns:
+            logger.user.info(
+                "LLM classification is off; entity types come from rules and data.columns",
+                extra={"columns": len(auto_columns)},
+            )
+        settings, decided = resolve_column_settings(
+            profile, user, classification=classification, protected_columns=protected
+        )
+        plan = replacement_plan(settings)
+        replace_pii = config.replace_pii
+        if replace_pii is None:
+            settings = with_sampler_values(settings, {})
+            return ResolvedColumns(settings=settings, profile=decided, plan=plan, replace_pii=None, used_llm=used_llm)
 
+        validate_plan(
+            df,
+            plan,
+            data_config=data_config,
+            time_series=time_series,
+            check_pattern_coverage=check_pattern_coverage,
+            warn_on_low_pattern_coverage=True,
+        )
+        locale = data_config.replacement_locale
+        replace_pii, sampler_name = _with_available_sampler(replace_pii, locale, plan)
+        if sampler_value_catalog is None and conditioner_columns(plan):
+            from ..sampler_catalog import load_sampler_value_catalog
 
-def _resolve_replacement_config(
-    df: pd.DataFrame,
-    config: ReplacePiiConfig,
-    data_config: DataParameters,
-    time_series: TimeSeriesParameters | None = None,
-    *,
-    discoverer: PlanDiscoverer | None = None,
-    enhancer: PlanEnhancer | None = None,
-    mapping_discoverer: DependencyMappingDiscoverer | None = None,
-    sampler_value_catalog: Mapping[EntityType, tuple[str, ...]] | None = None,
-    check_pattern_coverage: bool = True,
-    inference: InferenceEnvironment | None = None,
-) -> ReplacePiiConfig:
-    """Resolve the plan and value mapping with the given adapters; see ``resolve_replacement_config``."""
-    discover_plan = config.is_auto_discovery
-    plan = resolve_plan(
-        df,
-        config,
-        data_config,
-        time_series,
-        discoverer=discoverer,
-        enhancer=enhancer,
-        check_pattern_coverage=check_pattern_coverage,
-        inference=inference,
-    )
-    config, sampler_name = _with_available_sampler(config, plan)
-
-    if sampler_value_catalog is None and conditioner_columns(plan):
-        from ..sampler_catalog import load_sampler_value_catalog
-
-        sampler_value_catalog = load_sampler_value_catalog(config.sampler, config.locale)
-    catalog = dict(sampler_value_catalog or {})
-    if not discover_plan:
+            sampler_value_catalog = load_sampler_value_catalog(replace_pii.sampler, locale)
+        catalog = dict(sampler_value_catalog or {})
         plan = without_non_categorical_dependencies(df, plan, catalog)
-
-    # Built-in entries for common spellings come first so neither the LLM nor the user has to map them;
-    # the plan's own entries are kept as written.
-    plan = _with_value_mapping(
-        plan, _merged_value_mappings(built_in_value_mappings(df, plan, catalog), plan.data_to_sampler_value_mapping)
-    )
-    mappings = plan.data_to_sampler_value_mapping
-    if discover_plan and mapping_inputs(df, plan, catalog):
-        if mapping_discoverer is not None:
-            discovered = mapping_discoverer.discover_data_to_sampler_value_mapping(df, plan, catalog)
-        else:
-            discovered = _discover_mappings_with_default_llm(config.llm, df, plan, catalog, inference)
-        mappings = _merged_value_mappings(mappings, discovered)
-    resolved_plan = _with_value_mapping(plan, mappings)
+        settings = _with_plan_dependencies(settings, plan)
+        auto_mapping = {name for name, column in settings.items() if column.sampler_values == AUTO_STR}
+        built_in = built_in_value_mappings(df, plan, catalog)
+        # Built-in entries for common spellings come first, so neither the LLM nor the user has to map them;
+        # entries the user set are kept as written.
+        plan = _with_value_mapping(plan, _merged_value_mappings(built_in, plan.data_to_sampler_value_mapping))
+        discovered: DataToSamplerValueMapping = {}
+        if llm_allowed and auto_mapping and mapping_inputs(df, plan, catalog):
+            discoverer = mapping_discoverer or session.enhancer()
+            found = discoverer.discover_data_to_sampler_value_mapping(df, plan, catalog)
+            discovered = {column: values for column, values in found.items() if column in auto_mapping}
+        resolved_plan = _with_value_mapping(
+            plan, _merged_value_mappings(plan.data_to_sampler_value_mapping, discovered)
+        )
     validate_data_to_sampler_value_mapping(resolved_plan, catalog, sampler_name=sampler_name)
     if unmatched := unmatched_dependency_values(df, resolved_plan, catalog):
         columns = ", ".join(f"{column!r} ({count})" for column, count in sorted(unmatched.items()))
         raise ParameterError(
-            "data_to_sampler_value_mapping has no entry for dataset values that match no value of the "
-            f"{sampler_name} sampler, counted by depends_on column: {columns}. Add an entry listing the sampler "
-            "values each one may match, or list every sampler value to allow any match"
+            "Some values of columns that replaced columns depend on match no value of the "
+            f"{sampler_name} sampler and have no sampler_values entry, counted by column: {columns}. Set "
+            "sampler_values on each such column in data.columns, listing the sampler values each dataset value "
+            "may match, or list every sampler value to allow any match"
         )
-    resolved = config.with_plan(resolved_plan)
-    if resolved.seed is None:
+    mappings = {
+        column: values
+        for column, values in _merged_value_mappings(built_in, discovered).items()
+        if column in auto_mapping
+    }
+    settings = with_sampler_values(settings, mappings)
+    if replace_pii.seed is None:
         # A fixed default seed would let anyone holding replaced data test guesses for the originals.
         # The drawn seed is saved with the resolved configuration, so the run can be reproduced.
-        resolved = resolved.model_copy(update={"seed": secrets.randbits(63)})
-    return resolved
+        replace_pii = replace_pii.model_copy(update={"seed": secrets.randbits(63)})
+    return ResolvedColumns(
+        settings=settings, profile=decided, plan=resolved_plan, replace_pii=replace_pii, used_llm=used_llm
+    )
 
 
-def _with_available_sampler(config: ReplacePiiConfig, plan: PiiReplacementPlan) -> tuple[ReplacePiiConfig, str]:
+def _discovery_input(
+    df: pd.DataFrame,
+    profile: DatasetProfile,
+    data_config: DataParameters,
+    protected: frozenset[str],
+    auto_columns: frozenset[str],
+) -> PlanDiscoveryInput:
+    """Return LLM classification's input: every column's evidence and the settings the user fixed."""
+    user = data_config.columns
+    fixed: list[ColumnClassification] = []
+    for name, settings in user.items():
+        if settings.entity_type == AUTO_STR:
+            continue
+        entity_type = EntityType(settings.entity_type)
+        pattern = settings.pattern if isinstance(settings.pattern, str) and settings.pattern != AUTO_STR else None
+        column = profile.get(name)
+        if pattern is not None and (
+            ENTITY_BY_TYPE[entity_type].pattern_syntax is None
+            or (column and column.value_type not in _PATTERN_VALUE_TYPES)
+        ):
+            pattern = None
+        fixed.append(ColumnClassification(column_name=name, entity_type=entity_type, pattern=pattern))
+    return PlanDiscoveryInput(
+        dataframe=df,
+        group_column=data_config.group_training_examples_by,
+        protected_columns=protected,
+        column_profiles=_profile_columns(df),
+        classify=auto_columns,
+        fixed_classifications=tuple(fixed),
+        fixed_patterns=frozenset(name for name, settings in user.items() if settings.pattern != AUTO_STR),
+        kept_columns=frozenset(name for name, settings in user.items() if settings.replace is False),
+        fixed_dependencies={
+            name: tuple(settings.depends_on) for name, settings in user.items() if isinstance(settings.depends_on, list)
+        },
+    )
+
+
+_PATTERN_VALUE_TYPES = frozenset({ValueType.TEXT, ValueType.DATETIME})
+
+
+def _classification(
+    df: pd.DataFrame, classified: ClassifiedPlan, auto_columns: frozenset[str], group_column: str | None
+) -> Classification:
+    """Return what LLM classification decided for the ``auto`` columns, leaving row counters to the rules."""
+    counters = row_counter_columns(df, group_column=group_column)
+    entity_types = {
+        item.column_name: item.entity_type
+        for item in classified.classifications
+        if item.column_name in auto_columns and item.entity_type is not None
+    }
+    if skipped := sorted(
+        name for name in counters if name in entity_types and is_columns_to_replace_type(entity_types[name])
+    ):
+        logger.user.info("Skipping row-counter columns in LLM classification", extra={"columns": skipped})
+        for name in skipped:
+            del entity_types[name]
+    patterns: dict[str, str | None] = {item.column_name: item.pattern for item in classified.classifications}
+    depends_on: dict[str, list[str]] = {}
+    for spec in classified.plan.columns_to_replace:
+        patterns[spec.column_name] = spec.pattern
+        depends_on[spec.column_name] = [dependency.column_name for dependency in spec.depends_on]
+    return Classification(entity_types=entity_types, patterns=patterns, depends_on=depends_on)
+
+
+def _with_plan_dependencies(
+    settings: Mapping[str, ColumnSettings], plan: PiiReplacementPlan
+) -> dict[str, ColumnSettings]:
+    """Return ``settings`` whose replaced columns' ``depends_on`` match ``plan``, which may have dropped some."""
+    kept = {
+        spec.column_name: [dependency.column_name for dependency in spec.depends_on] for spec in plan.columns_to_replace
+    }
+    return {
+        name: column.model_copy(update={"depends_on": kept[name]})
+        if name in kept and kept[name] != column.depends_on
+        else column
+        for name, column in settings.items()
+    }
+
+
+def _with_available_sampler(
+    config: ReplacePiiConfig, locale: str, plan: PiiReplacementPlan
+) -> tuple[ReplacePiiConfig, str]:
     """Return ``config`` using Faker when its unset sampler has no Nemotron-Personas data, and the sampler's name.
 
     When ``replace_pii.sampler`` is not set, a missing dataset switches it to
@@ -414,7 +492,6 @@ def _with_available_sampler(config: ReplacePiiConfig, plan: PiiReplacementPlan) 
     """
     from ..sampler_catalog import nemotron_personas_dataset_path
 
-    locale = config.locale
     sampler = config.sampler
     name = f"{sampler.backend.value} (locale {locale})"
     if "sampler" in config.model_fields_set or sampler.backend is not PiiSamplerBackend.NEMOTRON_PERSONAS:
@@ -424,7 +501,7 @@ def _with_available_sampler(config: ReplacePiiConfig, plan: PiiReplacementPlan) 
         return config, name
     if ethnicity_columns := _ethnicity_mapping_columns(plan):
         raise ParameterError(
-            f"data_to_sampler_value_mapping maps ethnicity values for {', '.join(map(repr, ethnicity_columns))}, "
+            f"sampler_values maps ethnicity values for {', '.join(map(repr, ethnicity_columns))}, "
             f"which need Nemotron-Personas, but no Nemotron-Personas data for locale {locale!r} was found at "
             f"{path}. Download the Nemotron-Personas dataset and point replace_pii.sampler.nemotron_personas_path "
             "or NSS_NEMOTRON_PERSONAS_PATH at it, or remove those entries"
@@ -465,21 +542,6 @@ def _merged_value_mappings(*mappings: DataToSamplerValueMapping) -> DataToSample
     return merged
 
 
-def _discover_mappings_with_default_llm(
-    llm_config: LLMConfig,
-    df: pd.DataFrame,
-    plan: PiiReplacementPlan,
-    catalog: Mapping[EntityType, tuple[str, ...]],
-    inference: InferenceEnvironment | None,
-) -> DataToSamplerValueMapping:
-    """Run value-mapping discovery with the default LLM inside its own inference session."""
-    from ..local_inference import planning_inference_settings
-    from .llm import LLMPlanEnhancer
-
-    with planning_inference_settings(llm_config, inference=inference) as settings:
-        return LLMPlanEnhancer(llm_config, settings=settings).discover_data_to_sampler_value_mapping(df, plan, catalog)
-
-
 def row_counter_columns(df: pd.DataFrame, *, group_column: str | None = None) -> frozenset[str]:
     """Return columns whose values number the rows, so automatic discovery does not treat them as PII.
 
@@ -507,17 +569,3 @@ def _is_row_counter(values: pd.Series) -> bool:
         return False
     start = numbers.min()
     return start in (0.0, 1.0) and numbers.max() - start + 1 == len(numbers) and len(np.unique(numbers)) == len(numbers)
-
-
-def _without_row_counters(df: pd.DataFrame, plan: PiiReplacementPlan, group_column: str | None) -> PiiReplacementPlan:
-    """Drop automatically discovered replacements for row-counter columns; explicit plans are never changed."""
-    counters = row_counter_columns(df, group_column=group_column)
-    kept = [spec for spec in plan.columns_to_replace if spec.column_name not in counters]
-    if len(kept) == len(plan.columns_to_replace):
-        return plan
-    skipped = sorted(spec.column_name for spec in plan.columns_to_replace if spec.column_name in counters)
-    logger.user.info(
-        "Skipping row-counter columns in automatic PII discovery",
-        extra={"columns": skipped},
-    )
-    return plan.model_copy(update={"columns_to_replace": kept})

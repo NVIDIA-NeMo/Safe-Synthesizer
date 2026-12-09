@@ -1,94 +1,90 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Save PII replacement plans and configurations with comments for review."""
+"""Save resolved column settings and configurations with comments for review."""
 
 from __future__ import annotations
 
 import json
-import re
 import textwrap
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
 
+from ...config.columns import ALLOWED_VALUE_FIELDS, SETTING_FIELDS
+from ...config.types import AUTO_STR
+
 if TYPE_CHECKING:
+    from ...config.columns import ColumnSettings
     from ...config.parameters import SafeSynthesizerParameters
-    from ...config.replace_pii import PiiReplacementPlan, PiiSamplerConfig
 
-__all__ = ["save_config", "save_plan"]
+__all__ = ["save_column_settings", "save_config"]
 
-# Comments written above plan sections, for a person reviewing or editing the plan.
-_PLAN_SECTION_COMMENTS = {
-    "columns_to_replace": (
-        "Columns whose values are replaced. pattern sets the format of the new values, such as pmc-###### "
-        "for an ID or %m/%d/%Y for a date. depends_on makes a new value fit other columns in the same row, "
-        "such as a first name that matches the row's sex, or an email built from the row's new name."
-    ),
-    "data_to_sampler_value_mapping": (
-        "THE NEXT SECTION IS SAFE TO IGNORE unless a run reports an error about it. It translates values in "
-        "depends_on columns, such as Latino in a race column, to values the sampler understands. "
-        "Safe Synthesizer fills it in, and it can get long."
-    ),
-}
-# The published PII replacement guide, linked from the plan file header.
-_PLAN_DOCS_URL = "https://nvidia-nemo.github.io/Safe-Synthesizer/latest/user-guide/customize-pii-replacement/"
+# The published configuration guide, linked from the column settings file header.
+_SETTINGS_DOCS_URL = (
+    "https://nvidia-nemo.github.io/Safe-Synthesizer/latest/user-guide/configuration/#per-column-settings"
+)
 _COMMENT_WIDTH = 100
-_YAML_KEY_LINE = re.compile(r"^(?P<indent> *)(?P<key>[A-Za-z_][A-Za-z0-9_]*):(?: |$)")
+_HEADER = f"""\
+# Column settings for this dataset, as Safe Synthesizer resolved them. Every field holds a value, so a run
+# that reads this file infers nothing and starts no LLM. Edit a field to change how a column is treated:
+# for example, set replace: false to keep a column's real values. A column with a PII entity type and
+# replace: false gets a preflight warning.
+#
+# The allowed values (enum_values, min_value, max_value, and the string lengths) and sampler_values hold
+# values from the data. Keep this file as private as the data itself.
+#
+# Settings: {_SETTINGS_DOCS_URL}
+"""
+_AUTO_ALLOWED_VALUES_COMMENT = (
+    "Allowed values stay auto on a replaced column: only the fake values replacement writes may set "
+    "them, and they are measured when the data is replaced."
+)
 
 
-def save_plan(plan: PiiReplacementPlan, path: str | Path, *, sampler: PiiSamplerConfig, locale: str) -> Path:
-    """Save ``replace_pii.replacement_plan`` as a standalone YAML file for review and reuse.
+def save_column_settings(settings: Mapping[str, ColumnSettings], path: str | Path) -> Path:
+    """Write resolved column settings as YAML, one entry per column with every field in a fixed order.
 
-    The file starts with a header naming the sampler and locale the plan was
-    written for, and each section is preceded by a short comment. The header
-    only informs the reader: each run checks the plan against its own
-    ``replace_pii.sampler`` and ``replace_pii.locale``.
+    The file starts with a header for a person reviewing it. A column whose allowed values are still
+    ``auto``, such as a replaced column after ``--plan-only``, gets a comment saying why.
 
     Args:
-        plan: Replacement plan to save.
+        settings: Settings by column name, as ``data.columns`` holds them.
         path: Destination YAML file; parent directories are created.
-        sampler: Sampler the plan was written for.
-        locale: Locale the plan was written for.
 
     Returns:
         The path written.
     """
-    plan_path = Path(path)
-    plan_path.parent.mkdir(parents=True, exist_ok=True)
-    header = (
-        f"# PII replacement plan for this dataset, written for the {sampler.backend.value} sampler in locale "
-        f"{locale}.\n# Review and edit it, then name this file in replace_pii.replacement_plan to reuse it.\n"
-        f"# Plan format: {_PLAN_DOCS_URL}\n"
-        f"# Patterns: {_PLAN_DOCS_URL}#patterns\n\n"
-    )
-    text = yaml.safe_dump(_plan_document(plan), sort_keys=False)
-    plan_path.write_text(header + _with_key_comments(text, _plan_section_comments(())))
-    return plan_path
+    settings_path = Path(path)
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    chunks: list[str] = []
+    for name, column in settings.items():
+        if any(getattr(column, field) == AUTO_STR for field in ALLOWED_VALUE_FIELDS):
+            chunks.extend(f"# {line}" for line in textwrap.wrap(_AUTO_ALLOWED_VALUES_COMMENT, _COMMENT_WIDTH - 2))
+        chunks.append(yaml.safe_dump({name: _settings_document(column)}, sort_keys=False, allow_unicode=True).rstrip())
+    settings_path.write_text(_HEADER + "\n" + ("\n".join(chunks) if chunks else "{}") + "\n")
+    return settings_path
 
 
 def save_config(
     config: SafeSynthesizerParameters,
     path: str | Path,
     *,
-    plan_path: str | Path | None = None,
+    column_settings_path: str | Path | None = None,
 ) -> Path:
-    """Save a complete NSS configuration.
+    """Save a complete NSS configuration, with ``schema_version`` first.
 
-    With ``plan_path`` and an inline plan, ``replace_pii.replacement_plan`` is
-    written to that file by ``save_plan``, and the configuration names it by a
-    path relative to the configuration's directory when the file is inside it,
-    or by its absolute path otherwise, so loading the configuration reads the
-    file back. Otherwise the plan is written inline, and the output matches
-    ``config.to_yaml(path, exclude_unset=False)`` apart from the same plan
-    comments.
+    With ``column_settings_path``, ``data.columns`` is written to that file by
+    ``save_column_settings``, and the configuration names it by a path relative to the
+    configuration's directory when the file is inside it, or by its absolute path otherwise,
+    so loading the configuration reads the file back. Otherwise ``data.columns`` is written inline.
 
     Args:
         config: Configuration to save.
         path: Destination YAML file; parent directories are created.
-        plan_path: Separate file for ``replace_pii.replacement_plan``.
+        column_settings_path: Separate file for ``data.columns``.
 
     Returns:
         The path written.
@@ -96,16 +92,19 @@ def save_config(
     config_path = Path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     document = json.loads(config.model_dump_json(exclude_unset=False))
-    comments: dict[tuple[str, ...], list[str]] = {}
-    replace_pii = config.replace_pii
-    plan = replace_pii.inline_plan if replace_pii is not None else None
-    if replace_pii is not None and plan is not None and plan_path is not None:
-        written = save_plan(plan, plan_path, sampler=replace_pii.sampler, locale=replace_pii.locale)
-        document["replace_pii"]["replacement_plan"] = _path_from(config_path.parent, written)
+    if column_settings_path is not None:
+        written = save_column_settings(config.data.columns, column_settings_path)
+        document["data"]["columns"] = _path_from(config_path.parent, written)
     else:
-        comments = _plan_section_comments(("replace_pii", "replacement_plan"))
-    config_path.write_text(_with_key_comments(yaml.safe_dump(document), comments))
+        document["data"]["columns"] = {name: _settings_document(column) for name, column in config.data.columns.items()}
+    config_path.write_text(yaml.safe_dump(document, sort_keys=False, allow_unicode=True))
     return config_path
+
+
+def _settings_document(column: ColumnSettings) -> dict[str, object]:
+    """Return one column's settings as YAML data, every field in ``SETTING_FIELDS`` order."""
+    values = column.model_dump(mode="json")
+    return {name: values[name] for name in SETTING_FIELDS}
 
 
 def _path_from(directory: Path, path: Path) -> str:
@@ -115,54 +114,3 @@ def _path_from(directory: Path, path: Path) -> str:
         return resolved.relative_to(directory.resolve()).as_posix()
     except ValueError:
         return resolved.as_posix()
-
-
-def _plan_document(plan: PiiReplacementPlan) -> dict[str, object]:
-    """Return the plan as YAML data in field order, with sparse column specs that omit inferred types."""
-    columns: list[dict[str, object]] = []
-    for spec in plan.columns_to_replace:
-        serialized_spec: dict[str, object] = {
-            "column_name": spec.column_name,
-            "entity_type": spec.entity_type.value,
-        }
-        if spec.pattern is not None:
-            serialized_spec["pattern"] = spec.pattern
-        if spec.depends_on:
-            dependencies: list[dict[str, object]] = []
-            for dependency in spec.depends_on:
-                serialized_dependency: dict[str, object] = {"column_name": dependency.column_name}
-                if dependency.entity_type is not None:
-                    serialized_dependency["entity_type"] = dependency.entity_type.value
-                dependencies.append(serialized_dependency)
-            serialized_spec["depends_on"] = dependencies
-        columns.append(serialized_spec)
-    return {
-        "columns_to_replace": columns,
-        "data_to_sampler_value_mapping": plan.data_to_sampler_value_mapping,
-    }
-
-
-def _plan_section_comments(prefix: tuple[str, ...]) -> dict[tuple[str, ...], list[str]]:
-    """Return the comment for each plan section, keyed by its YAML key path under ``prefix``."""
-    return {(*prefix, name): [comment] for name, comment in _PLAN_SECTION_COMMENTS.items()}
-
-
-def _with_key_comments(text: str, comments: Mapping[tuple[str, ...], Sequence[str]]) -> str:
-    """Insert wrapped ``#`` comments above block-style YAML mapping keys whose path appears in ``comments``.
-
-    Each paragraph is wrapped separately. Paths follow nested mapping keys by indentation; keys inside sequence
-    items never match a path that does not pass through them, so only the intended sections receive comments.
-    """
-    lines: list[str] = []
-    path: list[tuple[int, str]] = []
-    for line in text.splitlines():
-        if match := _YAML_KEY_LINE.match(line):
-            indent = len(match["indent"])
-            while path and path[-1][0] >= indent:
-                path.pop()
-            path.append((indent, match["key"]))
-            width = max(_COMMENT_WIDTH - indent - 2, 40)
-            for paragraph in comments.get(tuple(key for _, key in path), ()):
-                lines.extend(f"{match['indent']}# {part}" for part in textwrap.wrap(paragraph, width))
-        lines.append(line)
-    return "\n".join(lines) + "\n"

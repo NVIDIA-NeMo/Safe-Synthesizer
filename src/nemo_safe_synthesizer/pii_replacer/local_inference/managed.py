@@ -11,8 +11,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from ...config.column_classification import ColumnClassificationParameters
 from ...config.inference_environment import ENDPOINT_ENV, KEY_ENV, LOCAL_PROFILE_ENV, InferenceEnvironment, nonblank
-from ...config.replace_pii import LLMConfig
 from ...defaults import DEFAULT_NSS_INFERENCE_LOCAL_MODEL
 from ...errors import ParameterError
 from ...observability import get_logger
@@ -95,12 +95,14 @@ def _managed_address(endpoint: str | None) -> tuple[str, int | None]:
     return ("127.0.0.1" if host.casefold() == "localhost" else host), port
 
 
-def _check_model_names(config: LLMConfig, environment: InferenceEnvironment, profile: LocalVllmProfile) -> None:
+def _check_model_names(
+    config: ColumnClassificationParameters, environment: InferenceEnvironment, profile: LocalVllmProfile
+) -> None:
     served = profile.served_name
     conflicts: list[str] = []
     configured = nonblank(config.model_id)
     if configured is not None and configured != served:
-        conflicts.append(f"replace_pii.llm.model_id is {configured!r}")
+        conflicts.append(f"column_classification.model_id is {configured!r}")
     env_model = environment.model_id
     if env_model is not None and env_model != served:
         conflicts.append(f"NSS_INFERENCE_MODEL is {env_model!r}")
@@ -118,7 +120,7 @@ def _explicit_profile(reference: str) -> LocalVllmProfile:
         raise InvalidLocalServerSettingsError(str(exc)) from exc
 
 
-def _bundled_profile(config: LLMConfig, environment: InferenceEnvironment) -> LocalVllmProfile:
+def _bundled_profile(config: ColumnClassificationParameters, environment: InferenceEnvironment) -> LocalVllmProfile:
     """Return the bundled profile for the configured model, or for the default local model."""
     model_id = configured_model_id(config, environment) or DEFAULT_NSS_INFERENCE_LOCAL_MODEL
     profile = bundled_profile_for_model(model_id)
@@ -133,10 +135,10 @@ def _bundled_profile(config: LLMConfig, environment: InferenceEnvironment) -> Lo
 
 
 def _settings_to_resolve(
-    config: LLMConfig,
+    config: ColumnClassificationParameters,
     environ: Mapping[str, str] | None,
     inference: InferenceEnvironment | None,
-) -> tuple[LLMConfig, InferenceEnvironment]:
+) -> tuple[ColumnClassificationParameters, InferenceEnvironment]:
     """Return the settings to resolve: ``inference`` when passed in code, else the ``NSS_INFERENCE_*`` variables.
 
     A model passed in code wins over ``config.model_id``, because it has to be one the endpoint passed with it
@@ -150,7 +152,7 @@ def _settings_to_resolve(
 
 
 def resolve_planning_inference(
-    config: LLMConfig,
+    config: ColumnClassificationParameters,
     *,
     environ: Mapping[str, str] | None = None,
     inference: InferenceEnvironment | None = None,
@@ -162,14 +164,14 @@ def resolve_planning_inference(
     ``NSS_INFERENCE_LOCAL_PROFILE`` always selects a managed server, and any
     configured model must match it. Without a profile, an explicit
     ``NSS_INFERENCE_ENDPOINT`` selects that endpoint and no managed server.
-    With neither, the configured model (``replace_pii.llm.model_id``, then
+    With neither, the configured model (``column_classification.model_id``, then
     ``NSS_INFERENCE_MODEL``, then ``DEFAULT_NSS_INFERENCE_LOCAL_MODEL``)
     selects the bundled profile to run. Settings passed as ``inference``
     follow the same rules in place of the variables, except that a model
-    named there wins over ``replace_pii.llm.model_id``.
+    named there wins over ``column_classification.model_id``.
 
     Args:
-        config: Persisted LLM behavior from ``replace_pii.llm``.
+        config: Persisted LLM behavior from ``column_classification``.
         environ: Environment mapping to read; defaults to ``os.environ``.
         inference: Settings passed in code. With them, no ``NSS_INFERENCE_*``
             variable is read.
@@ -191,7 +193,9 @@ def resolve_planning_inference(
     return _planning_inference(*_settings_to_resolve(config, environ, inference))
 
 
-def _planning_inference(config: LLMConfig, environment: InferenceEnvironment) -> LocalServerRequest | InferenceSettings:
+def _planning_inference(
+    config: ColumnClassificationParameters, environment: InferenceEnvironment
+) -> LocalServerRequest | InferenceSettings:
     """Resolve where planning runs from already-read settings; see ``resolve_planning_inference``."""
     reference = environment.local_profile
     if reference is None and environment.endpoint is not None:
@@ -227,7 +231,7 @@ def _log_external_destination(endpoint_url: str) -> None:
 
 @contextmanager
 def planning_inference_settings(
-    config: LLMConfig,
+    config: ColumnClassificationParameters,
     *,
     environ: Mapping[str, str] | None = None,
     inference: InferenceEnvironment | None = None,
@@ -241,7 +245,7 @@ def planning_inference_settings(
     free before replacement or training.
 
     Args:
-        config: Persisted LLM behavior from ``replace_pii.llm``.
+        config: Persisted LLM behavior from ``column_classification``.
         environ: Environment mapping to read, and the environment a managed
             server starts in; defaults to ``os.environ``.
         inference: Settings passed in code. With them, no ``NSS_INFERENCE_*``
