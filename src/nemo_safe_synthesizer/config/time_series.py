@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Annotated, Self
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Annotated, ClassVar, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from ..configurator.parameters import (
     Parameters,
@@ -18,12 +19,27 @@ __all__ = [
 
 
 class TimeSeriesParameters(Parameters):
-    """Configuration for time-series mode in the Safe Synthesizer pipeline.
+    """The ``data.time_series`` section: whether and how a dataset is treated as time series.
 
-    Controls whether a dataset is treated as time-series data, including
-    timestamp column selection, interval inference, and format validation.
-    The time-series pipeline is currently experimental.
+    The timestamp column's format is its ``pattern`` in ``data.columns``, which value type
+    detection finds when it is left ``auto``. The time range generation covers is the timestamp
+    column's ``min_value`` and ``max_value``: its earliest and latest training values unless set
+    in ``data.columns``. The time-series pipeline is currently experimental.
     """
+
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            "timestamp_format": (
+                "time_series.timestamp_format moved to the timestamp column's pattern in data.columns, such as "
+                "data.columns.<timestamp_column>.pattern: '%Y-%m-%d'; numeric timestamps are elapsed seconds "
+                "without a pattern"
+            ),
+            "start_timestamp": (
+                "time_series.start_timestamp moved to the timestamp column's min_value in data.columns"
+            ),
+            "stop_timestamp": "time_series.stop_timestamp moved to the timestamp column's max_value in data.columns",
+        }
+    )
 
     is_timeseries: Annotated[
         bool,
@@ -56,46 +72,39 @@ class TimeSeriesParameters(Parameters):
         ),
     ] = None
 
-    timestamp_format: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Format of the timestamp column. Accepts either: "
-                "(1) Python strftime format codes for string timestamps "
-                "(e.g., '%Y-%m-%d %H:%M:%S', '%m/%d/%Y'), or "
-                "(2) 'elapsed_seconds' for numeric (int/float) timestamps representing seconds "
-                "as an increasing counter (e.g., 0, 60, 120 for 1-minute intervals). "
-                "If not provided, the format value type detection found at load is used; a timestamp column it "
-                "didn't read as dates needs one."
-            ),
-        ),
-    ] = None
+    # Resolved by time-series preprocessing during training, never configured or saved: the timestamp
+    # column's strftime format (or "elapsed_seconds" for numeric timestamps) and the range generation
+    # covers. Training saves them with the model's time-series metadata, which generation reads on resume.
+    _timestamp_format: str | None = PrivateAttr(default=None)
+    _start_timestamp: str | int | None = PrivateAttr(default=None)
+    _stop_timestamp: str | int | None = PrivateAttr(default=None)
 
-    @field_validator("timestamp_format")
-    @classmethod
-    def validate_timestamp_format(cls, v: str | None) -> str | None:
-        """Validate that timestamp_format is a valid strftime format string."""
-        if v is None or v == "elapsed_seconds":
-            return v
-        try:
-            datetime.now().strftime(v)
-        except ValueError as e:
-            raise ValueError(f"Invalid strftime format '{v}': {e}") from e
-        return v
+    @property
+    def timestamp_format(self) -> str | None:
+        """The timestamp column's resolved strftime format, ``"elapsed_seconds"``, or None before preprocessing."""
+        return self._timestamp_format
 
-    start_timestamp: Annotated[
-        str | int | None,
-        Field(
-            description="Start timestamp. If not provided, the first timestamp in the timestamp column will be used.",
-        ),
-    ] = None
+    @timestamp_format.setter
+    def timestamp_format(self, value: str | None) -> None:
+        self._timestamp_format = value
 
-    stop_timestamp: Annotated[
-        str | int | None,
-        Field(
-            description="Stop timestamp. If not provided, the last timestamp in the timestamp column will be used.",
-        ),
-    ] = None
+    @property
+    def start_timestamp(self) -> str | int | None:
+        """Where generation starts, resolved from the timestamp column's ``min_value``; None before preprocessing."""
+        return self._start_timestamp
+
+    @start_timestamp.setter
+    def start_timestamp(self, value: str | int | None) -> None:
+        self._start_timestamp = value
+
+    @property
+    def stop_timestamp(self) -> str | int | None:
+        """Where generation stops, resolved from the timestamp column's ``max_value``; None before preprocessing."""
+        return self._stop_timestamp
+
+    @stop_timestamp.setter
+    def stop_timestamp(self, value: str | int | None) -> None:
+        self._stop_timestamp = value
 
     @model_validator(mode="after")
     def check_timestamp_column_or_interval_when_timeseries(self) -> Self:

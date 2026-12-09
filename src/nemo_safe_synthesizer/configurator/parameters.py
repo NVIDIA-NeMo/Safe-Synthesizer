@@ -66,6 +66,11 @@ class Parameters(BaseModel, metaclass=ABCMeta):
     in saved run configs reloaded by ``load_from_save_path``.
     """
     removed_legacy_fields_message: ClassVar[str] = "Removed configuration field(s) are no longer valid."
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = {}
+    """Retired field names mapped to a sentence saying where each one's setting lives now.
+
+    Like ``removed_legacy_fields``, listed names are rejected even under ``unknown_fields="ignore"``.
+    """
 
     @model_validator(mode="before")
     @classmethod

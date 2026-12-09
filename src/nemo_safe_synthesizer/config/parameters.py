@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Mapping
-from typing import Self, TypeAlias, cast
+from types import MappingProxyType
+from typing import ClassVar, Literal, Self, TypeAlias, cast
 
-from pydantic import Field, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 from typing_extensions import override
 
 from ..configurator.parameter_paths import (
@@ -18,6 +19,7 @@ from ..configurator.parameters import Parameters
 from ..errors import ParameterError
 from ..observability import get_logger
 from ..telemetry import _telemetry_enabled
+from .column_classification import ColumnClassificationParameters
 from .data import DataParameters
 from .differential_privacy import DifferentialPrivacyHyperparams
 from .evaluate import EvaluationParameters
@@ -25,7 +27,6 @@ from .generate import GenerateParameters
 from .patch import CompiledConfigPatch, PatchAssignment
 from .preflight import PreflightParameters
 from .replace_pii import ReplacePiiConfig
-from .time_series import TimeSeriesParameters
 from .training import TrainingHyperparams
 from .types import AUTO_STR
 from .unknown_fields import (
@@ -37,7 +38,10 @@ from .unknown_fields import (
 
 ConfigPatch: TypeAlias = Mapping[str, object]
 
-__all__ = ["ConfigPatch", "SafeSynthesizerParameters"]
+CONFIG_SCHEMA_VERSION = 4
+"""Version of the configuration schema this release reads and writes."""
+
+__all__ = ["CONFIG_SCHEMA_VERSION", "ConfigPatch", "SafeSynthesizerParameters"]
 
 
 logger = get_logger(__name__)
@@ -49,7 +53,24 @@ class SafeSynthesizerParameters(Parameters):
     This is the top-level configuration class that orchestrates all aspects of
     synthetic data generation including training, generation, privacy, evaluation,
     and data handling. It provides validation to ensure parameter compatibility.
+
+    ``schema_version`` is 4 for this release and is written into every saved configuration. It
+    continues the numbering of the earlier ``replace_pii.schema_version``, which was 3.
+    Configurations that use settings moved in version 4, such as ``replace_pii.replacement_plan``
+    or the top-level ``time_series``, are rejected with an error naming each setting's new place.
     """
+
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {"time_series": "the top-level time_series section moved to data.time_series"}
+    )
+
+    schema_version: Literal[4] = Field(
+        default=CONFIG_SCHEMA_VERSION,
+        description=(
+            "Version of the configuration schema. Optional; defaults to the current version, 4, and NSS writes "
+            "it into every saved configuration. Configurations from earlier versions are rejected, not translated."
+        ),
+    )
 
     data: DataParameters = Field(
         description="Configuration controlling how input data is grouped and split for training and evaluation.",
@@ -76,13 +97,20 @@ class SafeSynthesizerParameters(Parameters):
         default_factory=DifferentialPrivacyHyperparams,
     )
 
-    time_series: TimeSeriesParameters = Field(
-        description="Configuration for time-series mode. Time-series pipeline is currently experimental.",
-        default_factory=TimeSeriesParameters,
+    column_classification: ColumnClassificationParameters = Field(
+        description=(
+            "How NSS decides what each column means: rule-based classification, then LLM classification "
+            "unless use_llm is false. Runs whether PII replacement is on or off."
+        ),
+        default_factory=ColumnClassificationParameters,
     )
 
     replace_pii: ReplacePiiConfig | None = Field(
-        description="PII replacement configuration. When ``None``, PII replacement is skipped.",
+        description=(
+            "How PII replacement generates new values. Which columns are replaced is each column's replace "
+            "setting in data.columns. When ``None``, replacement is skipped and every replace setting is left "
+            "as written."
+        ),
         default_factory=ReplacePiiConfig,
     )
 
@@ -120,6 +148,33 @@ class SafeSynthesizerParameters(Parameters):
 
     @model_validator(mode="before")
     @classmethod
+    def _validate_schema_version(cls, value: object) -> object:
+        """Reject a schema version other than 4 before validating the rest, with a clear message."""
+        if not isinstance(value, Mapping) or "schema_version" not in value:
+            return value
+        version = cast(Mapping[str, object], value)["schema_version"]
+        if type(version) is not int or version != CONFIG_SCHEMA_VERSION:
+            raise ParameterError(
+                f"schema_version {version!r} is unsupported; this NSS release reads configuration schema_version "
+                f"{CONFIG_SCHEMA_VERSION}, and earlier configurations are not translated. See "
+                "docs/user-guide/configuration.md#per-column-settings."
+            )
+        return value
+
+    @model_serializer(mode="wrap")
+    def _serialize_schema_version(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        """Write ``schema_version`` first, so a saved configuration says its version at the top.
+
+        A full dump, as every saved configuration is, always holds it; a sparse dump of explicitly set
+        fields holds it only when it was set, so config patches and overrides stay sparse.
+        """
+        serialized = cast(dict[str, object], handler(self))
+        if "schema_version" not in serialized:
+            return serialized
+        return {"schema_version": serialized.pop("schema_version"), **serialized}
+
+    @model_validator(mode="before")
+    @classmethod
     def _normalize_unknown_field_policy(cls, value: object) -> object:
         """Apply the declared policy before the model tree is validated."""
         if not isinstance(value, Mapping):
@@ -150,18 +205,18 @@ class SafeSynthesizerParameters(Parameters):
                 not ``1``.
         """
         dp_enabled = self.privacy is not None and self.privacy.dp_enabled
-        is_timeseries = self.time_series.is_timeseries
+        is_timeseries = self.data.time_series.is_timeseries
 
         if self.evaluation.enabled and self.evaluation.time_series.enabled is True and not is_timeseries:
             raise ParameterError(
-                "Time-series evaluation requires time_series.is_timeseries=True. "
+                "Time-series evaluation requires data.time_series.is_timeseries=True. "
                 "Set evaluation.time_series.enabled=False or enable time-series mode."
             )
 
         if dp_enabled and is_timeseries:
             raise ParameterError(
                 "Differential privacy is not supported in time-series mode. "
-                "Set time_series.is_timeseries=False or privacy.dp_enabled=False."
+                "Set data.time_series.is_timeseries=False or privacy.dp_enabled=False."
             )
 
         max_seq = self.data.max_sequences_per_example
@@ -199,16 +254,16 @@ class SafeSynthesizerParameters(Parameters):
 
         Raises:
             ParameterError: If time-series mode sets both
-                ``time_series.timestamp_column`` and
+                ``data.time_series.timestamp_column`` and
                 ``data.order_training_examples_by`` to different columns.
         """
-        if not self.time_series.is_timeseries:
+        if not self.data.time_series.is_timeseries:
             return self
-        timestamp_column = self.time_series.timestamp_column
+        timestamp_column = self.data.time_series.timestamp_column
         order_column = self.data.order_training_examples_by
         if timestamp_column is not None and order_column is not None and timestamp_column != order_column:
             raise ParameterError(
-                f"time_series.timestamp_column ({timestamp_column!r}) and data.order_training_examples_by "
+                f"data.time_series.timestamp_column ({timestamp_column!r}) and data.order_training_examples_by "
                 f"({order_column!r}) must name the same column in time-series mode. Set only one of them, "
                 "or set both to the same column."
             )
@@ -216,7 +271,7 @@ class SafeSynthesizerParameters(Parameters):
 
     @model_validator(mode="after")
     def check_timeseries_group_column(self) -> Self:
-        if self.time_series is not None and self.time_series.is_timeseries:
+        if self.data.time_series.is_timeseries:
             if self.data.group_training_examples_by is None:
                 warnings.warn(
                     "is_timeseries=True without group_training_examples_by: "
@@ -227,11 +282,11 @@ class SafeSynthesizerParameters(Parameters):
 
     @property
     def time_series_evaluation_enabled(self) -> bool:
-        """Whether time-series metrics run, resolving an unset gate from ``time_series.is_timeseries``."""
+        """Whether time-series metrics run, resolving an unset gate from ``data.time_series.is_timeseries``."""
         if not self.evaluation.enabled:
             return False
         enabled = self.evaluation.time_series.enabled
-        return self.time_series.is_timeseries if enabled is None else enabled
+        return self.data.time_series.is_timeseries if enabled is None else enabled
 
     @classmethod
     @override
