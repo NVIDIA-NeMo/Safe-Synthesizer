@@ -22,12 +22,11 @@ from pydantic import ValidationError
 
 from nemo_safe_synthesizer.cli.artifact_structure import Workdir
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.columns import ValueType
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
+from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.replace_pii import (
-    ConditioningColumn,
     EntityType,
-    PiiColumnPlan,
-    PiiReplacementPlan,
     PiiSamplerBackend,
     PiiSamplerConfig,
     ReplacePiiConfig,
@@ -88,8 +87,11 @@ def _create_process_data_setup(
     test_split = original_df.tail(100).copy()
 
     # Disable PII in the config the builder is built from: process_data rebuilds _nss_config from
-    # the builder's settings, so clearing _nss_config.replace_pii afterwards would not stick.
-    config = SafeSynthesizerParameters(replace_pii=None)
+    # the builder's settings, so clearing _nss_config.replace_pii afterwards would not stick. Rules-only
+    # classification keeps the column resolution, which runs with replacement off too, from starting an LLM.
+    config = SafeSynthesizerParameters(
+        replace_pii=None, column_classification=ColumnClassificationParameters(use_llm=False)
+    )
 
     builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
     builder._data_source = original_df
@@ -99,6 +101,15 @@ def _create_process_data_setup(
     # Retained in the fixture tuple for tests that inspect transformed state.
     mock_replacer_instance = MagicMock()
     return builder, train_split, test_split, None, mock_replacer_instance
+
+
+def _rules_only_config(columns: dict[str, dict[str, object]]) -> SafeSynthesizerParameters:
+    """Replacement with the Faker sampler, ``columns`` as ``data.columns``, and no LLM classification."""
+    return SafeSynthesizerParameters(
+        data=DataParameters(columns={name: ColumnSettings.model_validate(values) for name, values in columns.items()}),
+        column_classification=ColumnClassificationParameters(use_llm=False),
+        replace_pii=ReplacePiiConfig(sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER)),
+    )
 
 
 def _wire_process_data_mocks(
@@ -116,7 +127,8 @@ def _wire_process_data_mocks(
     that fixtures cannot access.
     """
     mock_holdout_cls.return_value.train_test_split.return_value = (train_split, test_split)
-    mock_resolver_cls.return_value.return_value = builder._nss_config
+    # Auto-config returns the configuration it is given, as resolved so far, column settings included.
+    mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
     mock_metadata_cls.from_config.return_value = MagicMock()
 
 
@@ -143,12 +155,13 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
         group_training_examples_by="group",
         rope_scaling_factor=1,
         replace_pii=None,
+        use_llm=False,
     )
-    config_before = config.model_dump()
+    time_series_before = config.data.time_series.model_dump()
+    order_before = (config.data.group_training_examples_by, config.data.order_training_examples_by)
     builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
     builder._data_source = source
     preflight_issue_codes: list[list[str]] = []
@@ -175,7 +188,12 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
             registry=timeseries_registry,
         )
         preflight_issue_codes.append([issue.code for issue in report.issues])
-        assert current_config.model_dump() == config_before
+        # Column resolution fills data.columns between the two passes; the time-series settings stay as configured.
+        assert current_config.data.time_series.model_dump() == time_series_before
+        assert current_config.data.time_series.timestamp_format is None
+        assert (current_config.data.group_training_examples_by, current_config.data.order_training_examples_by) == (
+            order_before
+        )
         return report
 
     with (
@@ -185,11 +203,39 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
         patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata") as metadata_cls,
     ):
         holdout_cls.return_value.train_test_split.return_value = (training, source.iloc[0:0].copy())
-        resolver_cls.return_value.return_value = config
+        resolver_cls.side_effect = lambda _training_df, config: lambda: config
         metadata_cls.from_config.return_value = MagicMock()
         builder.process_data()
 
     assert preflight_issue_codes == [[], []]
+    assert builder._nss_config is not None
+    # The numeric timestamp column is read as INTEGER, which training treats as elapsed seconds.
+    assert builder._nss_config.data.columns["timestamp"].value_type == "integer"
+
+
+def test_process_data_stops_on_a_text_timestamp_column_before_any_llm(fixture_workdir):
+    # Months written with and without a leading zero: one format can't print every value back, so it is TEXT.
+    source = pd.DataFrame(
+        {
+            "group": ["A", "A", "A", "B", "B", "B"],
+            "visit": ["2024-01-05", "2024-2-05", "2024-03-05", "2024-01-05", "2024-2-05", "2024-03-05"],
+            "value": [1, 2, 3, 4, 5, 6],
+        }
+    )
+    config = SafeSynthesizerParameters.from_params(
+        is_timeseries=True, timestamp_column="visit", group_training_examples_by="group", replace_pii=None
+    )
+    builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
+    builder._data_source = source
+
+    with (
+        patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT),
+        patch("nemo_safe_synthesizer.pii_replacer.planning.resolve_columns") as resolve_columns,
+        pytest.raises(ParameterError, match="timestamp column 'visit' holds text"),
+    ):
+        builder.process_data()
+
+    resolve_columns.assert_not_called()
 
 
 class TestProcessDataRunStage:
@@ -345,21 +391,13 @@ class TestProcessDataPiiSeparation:
         # "F" appears only in the test split, so its built-in gender mapping
         # reaches the plan only when planning reads the full input.
         original_df["sex"] = ["female"] * (len(original_df) - 1) + ["F"]
-        resolved_pii = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(
-                        column_name="patient_name",
-                        entity_type=EntityType.FULL_NAME,
-                        depends_on=[ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)],
-                        pattern="{First} {Last}",
-                    )
-                ],
-            ),
-        )
         builder = SafeSynthesizer(
-            config=SafeSynthesizerParameters(replace_pii=resolved_pii),
+            config=_rules_only_config(
+                {
+                    "patient_name": {"entity_type": "full_name", "depends_on": ["sex"], "pattern": "{First} {Last}"},
+                    "sex": {"entity_type": "gender"},
+                }
+            ),
             workdir=fixture_workdir,
         ).with_data_source(original_df)
         splits: list[pd.DataFrame] = []
@@ -391,17 +429,22 @@ class TestProcessDataPiiSeparation:
             pd.read_parquet(fixture_workdir.dataset.transformed_training), builder._training_df
         )
         pd.testing.assert_frame_equal(pd.read_parquet(fixture_workdir.dataset.test), test_split.reset_index(drop=True))
-        persisted = SafeSynthesizerParameters.from_yaml(
-            fixture_workdir.run_dir / "safe-synthesizer-config.yaml"
-        ).replace_pii
-        assert persisted is not None
-        assert persisted.inline_plan is not None
-        assert resolved_pii.inline_plan is not None
-        assert persisted.inline_plan.columns_to_replace == resolved_pii.inline_plan.columns_to_replace
-        assert persisted.inline_plan.data_to_sampler_value_mapping == {"sex": {"F": ["female"]}}
-        # A full pipeline run also leaves the reviewable plan file, naming the sampler it was written for.
-        plan_file = (fixture_workdir.run_dir / "pii_replacement_plan.yaml").read_text()
-        assert plan_file.startswith("# PII replacement plan for this dataset, written for the faker sampler")
+        persisted = SafeSynthesizerParameters.from_yaml(fixture_workdir.run_dir / "safe-synthesizer-config.yaml")
+        assert persisted.replace_pii is not None and persisted.replace_pii.seed is not None
+        name = persisted.data.columns["patient_name"]
+        assert (name.entity_type, name.replace, name.depends_on, name.pattern) == (
+            EntityType.FULL_NAME,
+            True,
+            ["sex"],
+            "{First} {Last}",
+        )
+        # The built-in mapping for "F" comes from the full input, and is saved on the conditioning column.
+        assert persisted.data.columns["sex"].sampler_values == {"F": ["female"]}
+        # A full pipeline run leaves the reviewable column settings file next to the configuration.
+        settings_file = (fixture_workdir.run_dir / "column_settings.yaml").read_text()
+        assert settings_file.startswith("# Column settings for this dataset")
+        # Every field is measured after replacement, so none is left auto.
+        assert all(column.is_resolved() for column in persisted.data.columns.values())
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
@@ -415,7 +458,7 @@ class TestProcessDataPiiSeparation:
         mock_preflight,
         fixture_workdir: Workdir,
     ) -> None:
-        """An INTEGER ID replaced with ``PT-######`` and dates replaced in another format don't crash or go blank."""
+        """A replaced INTEGER ID is read as text afterward, and replaced dates keep the column's format."""
         rows = 12
         original_df = pd.DataFrame(
             {
@@ -424,19 +467,10 @@ class TestProcessDataPiiSeparation:
                 "visits": [str(i % 3) for i in range(rows)],
             }
         )
-        resolved_pii = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(
-                        column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="PT-######"
-                    ),
-                    PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%Y-%m-%d"),
-                ],
-            ),
-        )
         builder = SafeSynthesizer(
-            config=SafeSynthesizerParameters(replace_pii=resolved_pii),
+            config=_rules_only_config(
+                {"patient_id": {"entity_type": "unique_identifier"}, "dob": {"entity_type": "date_of_birth"}}
+            ),
             workdir=fixture_workdir,
         ).with_data_source(original_df)
         mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
@@ -451,8 +485,9 @@ class TestProcessDataPiiSeparation:
         # The original split holds the input's IDs as text too, so evaluation compares text with text.
         assert builder._original_training_df is not None
         assert builder._original_training_df["patient_id"].tolist()[0] == "10000"
-        assert builder._training_df["patient_id"].str.startswith("PT-").all()
-        assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
+        assert not set(builder._training_df["patient_id"]) & set(original_df["patient_id"])
+        # A DATETIME column's pattern is its own format, so replacement writes dates the same way.
+        assert builder._dataset_profile["dob"].pattern == "%m/%d/%Y"
         assert builder._training_df["dob"].notna().all()
         # Counts still describe the input, and the saved profile has the new value types.
         stats = builder._dataset_profile["patient_id"].stats
@@ -477,16 +512,8 @@ class TestProcessDataPiiSeparation:
         phones = [f"555-{row:04d}" for row in range(990)] + [f"(555) {row:03d}-0000" for row in range(10)]
         original_df = pd.DataFrame({"phone": phones})
         train_split = original_df.iloc[50:].copy()
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(column_name="phone", entity_type=EntityType.PHONE_NUMBER, pattern="###-####")
-                ],
-            ),
-        )
         builder = SafeSynthesizer(
-            config=SafeSynthesizerParameters(replace_pii=config),
+            config=_rules_only_config({"phone": {"entity_type": "phone_number", "pattern": "###-####"}}),
             workdir=fixture_workdir,
         ).with_data_source(original_df)
         mock_holdout_cls.return_value.train_test_split.return_value = (train_split, original_df.head(50).copy())
@@ -522,7 +549,7 @@ class TestProcessDataMetadataLifecycle:
         """A check-only stub does not block rebuilding metadata for later full runs."""
         builder, train_split, test_split, _, _ = fixture_process_data_setup_without_pii
         mock_holdout_cls.return_value.train_test_split.return_value = (train_split, test_split)
-        mock_resolver_cls.return_value.return_value = builder._nss_config
+        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
 
         stub_metadata = MagicMock(name="stub_metadata")
         rebuilt_metadata = MagicMock(name="rebuilt_metadata")
@@ -631,6 +658,14 @@ class TestEvaluateDetectsPiiForReplay:
 
     @staticmethod
     def _ready_for_evaluation(builder: SafeSynthesizer, train_split: pd.DataFrame, test_split: pd.DataFrame) -> None:
+        # As process_data leaves them: every column's entity type and replace setting resolved.
+        builder._set_column_settings(
+            {
+                "patient_name": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
+                "timestamp": ColumnSettings(entity_type=EntityType.OTHER, replace=False),
+                "patient_age": ColumnSettings(entity_type=EntityType.OTHER, replace=False),
+            }
+        )
         builder._training_df = train_split
         builder._original_training_df = train_split
         builder._test_df = test_split
@@ -656,6 +691,9 @@ class TestEvaluateDetectsPiiForReplay:
 
         detected_df = mock_replacer_cls.return_value.detect.call_args.args[0]
         pd.testing.assert_frame_equal(detected_df, train_split)
+        # Detection reuses the resolved entity types, so it starts no LLM.
+        plan = mock_replacer_cls.call_args.kwargs["plan"]
+        assert [spec.column_name for spec in plan.columns_to_replace] == ["patient_name"]
         call_kwargs = mock_evaluator_cls.call_args.kwargs
         assert call_kwargs["column_statistics"] is statistics
         assert call_kwargs["pii_replay_skipped_reason"] is None
@@ -681,6 +719,25 @@ class TestEvaluateDetectsPiiForReplay:
         assert call_kwargs["column_statistics"] is None
         assert "no planning LLM is reachable" in call_kwargs["pii_replay_skipped_reason"]
         assert "Skipping PII replay" in caplog.text
+
+    @patch("nemo_safe_synthesizer.pii_replacer.TabularPiiReplacer")
+    @patch("nemo_safe_synthesizer.results.make_nss_results")
+    @patch("nemo_safe_synthesizer.evaluation.evaluator.Evaluator")
+    def test_unresolved_column_settings_skip_replay_with_a_reason(
+        self,
+        mock_evaluator_cls,
+        mock_make_results,
+        mock_replacer_cls,
+        fixture_process_data_setup_without_pii,
+    ):
+        builder, train_split, test_split, _, _ = fixture_process_data_setup_without_pii
+        self._ready_for_evaluation(builder, train_split, test_split)
+        builder._set_column_settings({"patient_name": ColumnSettings()})
+
+        builder.evaluate()
+
+        mock_replacer_cls.assert_not_called()
+        assert "were not resolved" in mock_evaluator_cls.call_args.kwargs["pii_replay_skipped_reason"]
 
     @patch("nemo_safe_synthesizer.pii_replacer.TabularPiiReplacer")
     @patch("nemo_safe_synthesizer.results.make_nss_results")
@@ -1166,13 +1223,15 @@ class TestLoadFromSavePathHoldoutZero:
         """
         train_split = fixture_sample_patient_dataframe.copy()
         builder = SafeSynthesizer(
-            config=SafeSynthesizerParameters(replace_pii=None),
+            config=SafeSynthesizerParameters(
+                replace_pii=None, column_classification=ColumnClassificationParameters(use_llm=False)
+            ),
             workdir=fixture_workdir,
         )
         builder._data_source = fixture_sample_patient_dataframe
 
         mock_holdout_cls.return_value.train_test_split.return_value = (train_split, None)
-        mock_resolver_cls.return_value.return_value = builder._nss_config
+        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
         mock_metadata_cls.from_config.return_value = MagicMock()
 
         builder.process_data()

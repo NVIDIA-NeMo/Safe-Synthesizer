@@ -32,6 +32,7 @@ def test_nss_train_one_batch_bnb_4bit_quantization_scheme(fixture_local_tinyllam
     """Train one batch with explicit ``quantization_scheme=bnb-4bit`` (v5 API guard)."""
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model=str(fixture_local_tinyllama_dir),
         num_input_records_to_sample=10,
         num_records=5,
@@ -55,6 +56,7 @@ def test_nss_train_dp_one_batch(fixture_local_tinyllama_dir, fixture_gpu_smoke_d
     """
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model=str(fixture_local_tinyllama_dir),
         num_input_records_to_sample=100,
         num_records=5,

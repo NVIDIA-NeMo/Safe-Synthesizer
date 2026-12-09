@@ -355,14 +355,12 @@ def _apply_inference_cli_overrides(
     persisted model configuration takes precedence. The endpoint and API key
     are never persisted in configuration and are propagated through ``NSS_INFERENCE_*``.
     """
-    replace_pii = config.replace_pii
     model_id = settings.inference_model_id
-    if replace_pii is None or model_id is None or "inference_model_id" not in settings.explicit_cli_fields:
+    if model_id is None or "inference_model_id" not in settings.explicit_cli_fields:
         return config
 
-    llm = replace_pii.llm.model_copy(update={"model_id": model_id})
-    updated_replace_pii = replace_pii.model_copy(update={"llm": llm})
-    return config.model_copy(update={"replace_pii": updated_replace_pii})
+    classification = config.column_classification.model_copy(update={"model_id": model_id})
+    return config.model_copy(update={"column_classification": classification})
 
 
 def _set_wandb_env_vars(

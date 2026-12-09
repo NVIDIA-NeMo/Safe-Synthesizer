@@ -75,13 +75,13 @@ DEFAULT_EXCLUDE_COLUMNS: tuple[str, ...] = (PSEUDO_GROUP_COLUMN,)
 # Per-request PII inference timeout unless NSS_INFERENCE_TIMEOUT or a local
 # serving profile sets one.
 DEFAULT_NSS_INFERENCE_TIMEOUT_SECONDS = 60.0
-# PII replacement v3 runs this model in a local vLLM server, from its bundled
+# LLM classification runs this model in a local vLLM server, from its bundled
 # profile, when no inference endpoint or model is configured.
 DEFAULT_NSS_INFERENCE_LOCAL_MODEL = "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
-# A planning run writes the complete configuration, which names the reviewed
-# reviewed ``replace_pii.replacement_plan`` written beside it.
+# A run writes the complete configuration, whose ``data.columns`` names the resolved
+# column settings written beside it, for review and reuse.
 RESOLVED_CONFIG_FILENAME = "safe-synthesizer-config.yaml"
-PII_REPLACEMENT_PLAN_FILENAME = "pii_replacement_plan.yaml"
+COLUMN_SETTINGS_FILENAME = "column_settings.yaml"
 
 # Nemotron-Personas parquet assets for the PII sampler (``datasets/{locale}.parquet``).
 NSS_NEMOTRON_PERSONAS_PATH_ENV = "NSS_NEMOTRON_PERSONAS_PATH"

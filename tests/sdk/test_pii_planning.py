@@ -1,18 +1,25 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the standalone PII planning and replacement SDK interfaces."""
+"""Tests for the standalone column planning and PII replacement SDK interfaces."""
 
+import dataclasses
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+import yaml
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.columns import ALLOWED_VALUE_FIELDS, SETTING_FIELDS
+from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
@@ -22,9 +29,10 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.config.types import AUTO_STR
 from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
 from nemo_safe_synthesizer.errors import ParameterError
-from nemo_safe_synthesizer.pii_replacer import TabularPiiReplacer, TransformResult
+from nemo_safe_synthesizer.pii_replacer import TabularPiiReplacer, TransformResult, planning
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer, _build_telemetry_event
 from nemo_safe_synthesizer.telemetry import NSSTrainingAndGenerationEvent, RunStageEnum, TaskStatusEnum
 
@@ -65,107 +73,178 @@ def test_importing_safe_synthesizer_does_not_load_model_stack() -> None:
     )
 
 
-def test_plan_pii_replacement_delegates_full_input_without_pipeline_stages(tmp_path: Path) -> None:
+_RESOLVE_COLUMNS = "nemo_safe_synthesizer.pii_replacer.planning.resolve_columns"
+_PLANNING_INFERENCE = "nemo_safe_synthesizer.pii_replacer.local_inference.planning_inference_settings"
+_REPLACE_PII_NULL_LINE = (
+    "replace_pii: null skips replacement and leaves the replace field in the data.columns section as written."
+)
+
+
+def _config(
+    columns: Mapping[str, Mapping[str, object]] | None = None,
+    *,
+    replace_pii: ReplacePiiConfig | None = ReplacePiiConfig(sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER)),
+    use_llm: bool = False,
+    **kwargs: Any,
+) -> SafeSynthesizerParameters:
+    """A configuration with rule-based classification only, so no test starts an LLM, and the Faker sampler."""
+    return SafeSynthesizerParameters(
+        data=DataParameters.model_validate({"columns": dict(columns or {})}),
+        column_classification=ColumnClassificationParameters(use_llm=use_llm),
+        replace_pii=replace_pii,
+        **kwargs,
+    )
+
+
+def _email_replacement_config(**kwargs: Any) -> SafeSynthesizerParameters:
+    return _config({"email": {"entity_type": "email"}}, **kwargs)
+
+
+def _email_plan() -> PiiReplacementPlan:
+    return PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
+
+
+def _rules_only(real_resolve_columns: Any, *, used_llm: bool | None = None):
+    """Return a stand-in for ``resolve_columns`` that runs it with rules only, optionally reporting LLM use."""
+
+    def resolve(*args: Any, **kwargs: Any) -> planning.ResolvedColumns:
+        resolved = real_resolve_columns(*args, **{**kwargs, "use_llm": False})
+        return resolved if used_llm is None else dataclasses.replace(resolved, used_llm=used_llm)
+
+    return resolve
+
+
+def test_plan_columns_resolves_the_full_input_without_pipeline_stages(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"row_id": range(100), "email": [f"person-{i}@example.com" for i in range(100)]})
-    config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig())
-    expected = ReplacePiiConfig(replacement_plan=PiiReplacementPlan())
-    nss = SafeSynthesizer(config=config, save_path=tmp_path).with_data_source(dataframe)
+    nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path).with_data_source(dataframe)
 
     with (
-        patch(
-            "nemo_safe_synthesizer.pii_replacer.planning.resolve_replacement_config",
-            return_value=expected,
-        ) as resolve_config,
+        patch(_RESOLVE_COLUMNS, wraps=planning.resolve_columns) as resolve_columns,
         patch.object(nss, "process_data") as process_data,
         patch.object(nss, "train") as train,
         patch.object(nss, "generate") as generate,
         patch.object(nss, "evaluate") as evaluate,
     ):
-        result = nss.plan_pii_replacement()
+        settings = nss.plan_columns()
 
-    assert result is expected
-    args = resolve_config.call_args.args
     # Planning sees the input after it is typed at load, which leaves its values and types as they were.
-    pd.testing.assert_frame_equal(args[0], dataframe)
-    assert args[1] == config.replace_pii
-    assert args[2] == config.data
-    assert args[3] == config.time_series
-    assert resolve_config.call_args.kwargs == {"inference": None}
+    pd.testing.assert_frame_equal(resolve_columns.call_args.args[0], dataframe)
+    assert resolve_columns.call_args.kwargs == {"use_llm": None, "inference": None}
+    assert list(settings) == ["row_id", "email"]
+    assert (settings["email"].entity_type, settings["email"].replace) == (EntityType.EMAIL, True)
     process_data.assert_not_called()
     train.assert_not_called()
     generate.assert_not_called()
     evaluate.assert_not_called()
 
 
-def test_plan_pii_replacement_persists_when_output_path_is_supplied(tmp_path: Path) -> None:
-    dataframe = pd.DataFrame({"email": ["ada@example.com", "grace@example.com"], "visit_id": ["V1", "V2"]})
-    inline_plan = PiiReplacementPlan(
-        columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-    )
-    config = SafeSynthesizerParameters(
-        replace_pii=ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER), replacement_plan=inline_plan
-        )
+def test_plan_columns_writes_concrete_column_settings_and_a_config_naming_them(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame(
+        {"email": [f"person-{i}@example.com" for i in range(20)], "sex": ["F", "M"] * 10, "age": range(20, 40)}
     )
     output_path = tmp_path / "review" / "safe-synthesizer-config.yaml"
 
-    result = (
-        SafeSynthesizer(config=config, save_path=tmp_path / "artifacts")
+    settings = (
+        SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path / "artifacts")
         .with_data_source(dataframe)
-        .plan_pii_replacement(output_path=output_path)
+        .plan_columns(output_path=output_path)
     )
 
-    assert result.inline_plan == inline_plan
-    assert result.inline_plan is not None
-    assert result.inline_plan.data_to_sampler_value_mapping == {}
-    assert SafeSynthesizerParameters.from_yaml(output_path).replace_pii == result
-    plan_text = (output_path.parent / "pii_replacement_plan.yaml").read_text()
-    assert plan_text.startswith(
-        "# PII replacement plan for this dataset, written for the faker sampler in locale en_US."
+    settings_path = output_path.parent / "column_settings.yaml"
+    assert settings_path.read_text().startswith("# Column settings for this dataset")
+    written = yaml.safe_load(settings_path.read_text())
+    assert list(written) == ["email", "sex", "age"]
+    for name, fields in written.items():
+        assert list(fields) == list(SETTING_FIELDS)
+        # Only a replaced column's allowed values stay auto: real values must not set them.
+        auto = {field for field, value in fields.items() if value == AUTO_STR}
+        assert auto == (set(ALLOWED_VALUE_FIELDS) if fields["replace"] else set()), name
+    assert written["sex"]["enum_values"] == ["F", "M"]
+    assert (written["age"]["min_value"], written["age"]["max_value"]) == (20, 39)
+
+    config_text = output_path.read_text()
+    assert config_text.startswith("schema_version: 4\n")
+    assert yaml.safe_load(config_text)["data"]["columns"] == "column_settings.yaml"
+    reloaded = SafeSynthesizerParameters.from_yaml(output_path)
+    assert reloaded.data.columns == settings
+
+
+def test_rerunning_a_planned_config_starts_no_llm(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(20)], "sex": ["F", "M"] * 10})
+    output_path = tmp_path / "plan" / "safe-synthesizer-config.yaml"
+    first = (
+        SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path / "first")
+        .with_data_source(dataframe)
+        .plan_columns(output_path=output_path)
     )
-    assert "Draft review" not in plan_text
+    saved = SafeSynthesizerParameters.from_yaml(output_path)
+    # The rerun leaves LLM classification on, but every column's settings are already in the file.
+    saved = saved.model_copy(update={"column_classification": ColumnClassificationParameters(use_llm=True)})
+    nss = SafeSynthesizer(config=saved, save_path=tmp_path / "rerun").with_data_source(dataframe)
+
+    with (
+        patch(_PLANNING_INFERENCE, side_effect=AssertionError("the rerun started the LLM")) as planning_inference,
+        patch.object(planning.LLMPlanEnhancer, "classify_and_plan") as classify,
+    ):
+        rerun = nss.plan_columns()
+
+    planning_inference.assert_not_called()
+    classify.assert_not_called()
+    assert rerun == first
+    assert nss._pii_plan_source == "provided"
 
 
-def test_plan_pii_replacement_rejects_an_output_path_named_like_the_plan_file(tmp_path: Path) -> None:
-    nss = SafeSynthesizer(save_path=tmp_path).with_data_source(pd.DataFrame({"email": ["a@example.com"]}))
-    nss.with_replace_pii(replacement_plan={"columns_to_replace": []})
-
-    with pytest.raises(ParameterError, match="output_path cannot be named pii_replacement_plan.yaml"):
-        nss.plan_pii_replacement(output_path=tmp_path / "pii_replacement_plan.yaml")
-
-
-def test_plan_pii_replacement_rejects_disabled_pii(tmp_path: Path) -> None:
-    config = SafeSynthesizerParameters(replace_pii=None)
-    nss = SafeSynthesizer(config=config, save_path=tmp_path).with_data_source(
+def test_plan_columns_rejects_an_output_path_named_like_the_column_settings_file(tmp_path: Path) -> None:
+    nss = SafeSynthesizer(config=_config(), save_path=tmp_path).with_data_source(
         pd.DataFrame({"email": ["a@example.com"]})
     )
 
-    with pytest.raises(ParameterError, match="PII replacement is disabled"):
-        nss.plan_pii_replacement()
+    with pytest.raises(ParameterError, match="output_path cannot be named column_settings.yaml"):
+        nss.plan_columns(output_path=tmp_path / "column_settings.yaml")
+
+
+def test_plan_columns_with_replacement_off_keeps_replace_as_written(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame(
+        {"email": [f"person-{i}@example.com" for i in range(20)], "doctor": ["Dr. Lee", "Dr. Chan"] * 10}
+    )
+    columns = {"email": {"entity_type": "email"}, "doctor": {"entity_type": "full_name", "replace": False}}
+
+    with patch("nemo_safe_synthesizer.sdk.library_builder.logger") as logger:
+        off = (
+            SafeSynthesizer(config=_config(columns, replace_pii=None), save_path=tmp_path / "off")
+            .with_data_source(dataframe)
+            .plan_columns()
+        )
+    on = SafeSynthesizer(config=_config(columns), save_path=tmp_path / "on").with_data_source(dataframe).plan_columns()
+
+    logged = [call.args[0] for call in logger.user.info.call_args_list]
+    assert logged.count(_REPLACE_PII_NULL_LINE) == 1
+    # replace keeps its value, so the flags that read it come out as with replacement on.
+    assert (off["email"].replace, off["doctor"].replace) == (True, False)
+    for name in columns:
+        assert (off[name].categorical, off[name].evaluate_quality) == (on[name].categorical, on[name].evaluate_quality)
+    # No sampler is needed with replacement off, so no mapping is asked for.
+    assert off["email"].sampler_values == {}
 
 
 def test_replace_pii_resolves_and_writes_the_complete_input(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]})
-    resolved = ReplacePiiConfig(
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-        ),
-    )
     data_output = tmp_path / "output" / "pii_replaced.csv"
     config_output = tmp_path / "output" / "safe-synthesizer-config.yaml"
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=resolved),
-        save_path=tmp_path / "artifacts",
-    ).with_data_source(dataframe)
+    nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path / "artifacts").with_data_source(
+        dataframe
+    )
 
     result = nss.replace_pii(data_output, config_output_path=config_output)
 
-    assert result.replacement_plan == resolved.inline_plan
+    assert result.replacement_plan == _email_plan()
     assert result.transformed_df["email"].tolist() != dataframe["email"].tolist()
     assert result.transformed_df["email"].str.contains("@").all()
     pd.testing.assert_frame_equal(pd.read_csv(data_output), result.transformed_df)
-    assert SafeSynthesizerParameters.from_yaml(config_output).replace_pii == result.resolved_config
+    saved = SafeSynthesizerParameters.from_yaml(config_output)
+    assert saved.replace_pii == result.resolved_config
+    assert saved.replace_pii is not None and saved.replace_pii.seed is not None
+    assert saved.data.columns["email"].replace is True
     assert nss._column_statistics == result.column_statistics
     assert nss._pii_replacer_time == result.replacement_time_seconds
 
@@ -173,15 +252,9 @@ def test_replace_pii_resolves_and_writes_the_complete_input(tmp_path: Path) -> N
 def test_replace_pii_writes_unchanged_columns_as_in_the_source_csv(tmp_path: Path) -> None:
     source = tmp_path / "input.csv"
     source.write_text("email,zip,count,note\nada@example.com,02054,7,N/A\n,10001,,None\n")
-    resolved = ReplacePiiConfig(
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-        ),
-    )
     data_output = tmp_path / "pii_replaced.csv"
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=resolved),
+        config=_email_replacement_config(),
         save_path=tmp_path / "artifacts",
     ).with_data_source(str(source))
 
@@ -195,17 +268,6 @@ def test_replace_pii_writes_unchanged_columns_as_in_the_source_csv(tmp_path: Pat
         "count": ["7", ""],
         "note": ["N/A", "None"],
     }
-
-
-def _email_replacement_config() -> SafeSynthesizerParameters:
-    return SafeSynthesizerParameters(
-        replace_pii=ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-            ),
-        )
-    )
 
 
 def test_replace_pii_takes_unchanged_cells_from_the_bytes_it_replaced(tmp_path: Path) -> None:
@@ -245,14 +307,7 @@ def test_replace_pii_accepts_a_csv_source(tmp_path: Path) -> None:
 def test_replace_pii_keeps_unchanged_columns_of_a_headerless_csv(tmp_path: Path) -> None:
     source = tmp_path / "input.csv"
     source.write_text("ada@example.com,02054,N/A\n")
-    config = SafeSynthesizerParameters(
-        replace_pii=ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[PiiColumnPlan(column_name="0", entity_type=EntityType.EMAIL)],
-            ),
-        )
-    )
+    config = _config({"0": {"entity_type": "email"}})
     nss = SafeSynthesizer(config=config, save_path=tmp_path / "artifacts").with_data_source(
         CsvSource.load(str(source), {"header": None})
     )
@@ -291,15 +346,9 @@ def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path)
             "visits": pd.array([3, None], dtype="Int64"),
         }
     ).to_parquet(source)
-    resolved = ReplacePiiConfig(
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-        ),
-    )
     output = tmp_path / "pii_replaced.parquet"
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=resolved),
+        config=_email_replacement_config(),
         save_path=tmp_path / "artifacts",
     ).with_data_source(str(source))
 
@@ -337,15 +386,9 @@ def test_replace_pii_returns_untouched_dataframe_columns_as_given(tmp_path: Path
             "seen": pd.to_datetime(["2024-01-01 09:00", "2024-01-02 10:00"]).tz_localize("America/New_York"),
         }
     )
-    resolved = ReplacePiiConfig(
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-        ),
-    )
     output = tmp_path / "pii_replaced.parquet"
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=resolved),
+        config=_email_replacement_config(),
         save_path=tmp_path / "artifacts",
     ).with_data_source(dataframe)
 
@@ -359,23 +402,20 @@ def test_replace_pii_returns_untouched_dataframe_columns_as_given(tmp_path: Path
 
 def test_inference_passed_to_the_sdk_reaches_planning_and_stays_out_of_saved_config(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(10)]})
-    expected = ReplacePiiConfig(replacement_plan=PiiReplacementPlan())
     inference = InferenceEnvironment(
         endpoint="https://gateway.example/v1",
         model_id="gateway-model",
         api_key="code-key",  # pragma: allowlist secret
     )
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()), save_path=tmp_path, inference=inference
+        config=_email_replacement_config(use_llm=True), save_path=tmp_path, inference=inference
     ).with_data_source(dataframe)
     config_path = tmp_path / "config.yaml"
 
-    with patch(
-        "nemo_safe_synthesizer.pii_replacer.planning.resolve_replacement_config", return_value=expected
-    ) as resolve_config:
-        nss.plan_pii_replacement(output_path=config_path)
+    with patch(_RESOLVE_COLUMNS, side_effect=_rules_only(planning.resolve_columns)) as resolve_columns:
+        nss.plan_columns(output_path=config_path)
 
-    assert resolve_config.call_args.kwargs["inference"] is inference
+    assert resolve_columns.call_args.kwargs["inference"] is inference
     assert config_path.is_file()
     saved = "".join(path.read_text() for path in tmp_path.iterdir() if path.is_file())
     assert nss._nss_config is not None
@@ -389,7 +429,7 @@ def test_process_data_preflight_receives_the_inference_passed_to_the_sdk(tmp_pat
     dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(200)]})
     inference = InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model")
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()), save_path=tmp_path, inference=inference
+        config=_email_replacement_config(use_llm=True), save_path=tmp_path, inference=inference
     ).with_data_source(dataframe)
 
     with (
@@ -405,14 +445,8 @@ def test_replace_pii_emits_completed_telemetry_with_sampler_backend(
     tmp_path: Path, fixture_no_telemetry_network: list[NSSTrainingAndGenerationEvent]
 ) -> None:
     dataframe = pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]})
-    replace_pii = ReplacePiiConfig(
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-        ),
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-    )
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=replace_pii, emit_telemetry=True),
+        config=_email_replacement_config(emit_telemetry=True),
         save_path=tmp_path / "artifacts",
     ).with_data_source(dataframe)
 
@@ -435,12 +469,15 @@ def test_replace_pii_emits_error_telemetry_when_pii_is_disabled(
     tmp_path: Path, fixture_no_telemetry_network: list[NSSTrainingAndGenerationEvent]
 ) -> None:
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=None, emit_telemetry=True),
+        config=_config(replace_pii=None, use_llm=True, emit_telemetry=True),
         save_path=tmp_path,
     ).with_data_source(pd.DataFrame({"email": ["a@example.com"]}))
 
-    with pytest.raises(ParameterError, match="PII replacement is disabled"):
+    # Replacement is off, so the run stops before planning would start the classification LLM.
+    with patch(_RESOLVE_COLUMNS) as resolve_columns, pytest.raises(ParameterError, match="PII replacement is disabled"):
         nss.replace_pii()
+
+    resolve_columns.assert_not_called()
 
     assert [(e.task, e.task_status, e.pii_sampler_backend, e.failed_stage) for e in fixture_no_telemetry_network] == [
         ("replace_pii", TaskStatusEnum.ERROR, "undefined", "pii_planning")
@@ -452,14 +489,8 @@ def test_replace_pii_reports_the_replacement_stage_when_replacement_fails(
     monkeypatch: pytest.MonkeyPatch,
     fixture_no_telemetry_network: list[NSSTrainingAndGenerationEvent],
 ) -> None:
-    replace_pii = ReplacePiiConfig(
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-        ),
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-    )
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=replace_pii, emit_telemetry=True),
+        config=_email_replacement_config(emit_telemetry=True),
         save_path=tmp_path,
     ).with_data_source(pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]}))
 
@@ -476,46 +507,27 @@ def test_replace_pii_reports_the_replacement_stage_when_replacement_fails(
     ]
 
 
-def test_plan_pii_replacement_does_not_emit_telemetry(
+def test_plan_columns_does_not_emit_telemetry(
     tmp_path: Path, fixture_no_telemetry_network: list[NSSTrainingAndGenerationEvent]
 ) -> None:
-    inline_plan = PiiReplacementPlan(
-        columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
+    nss = SafeSynthesizer(config=_email_replacement_config(emit_telemetry=True), save_path=tmp_path).with_data_source(
+        pd.DataFrame({"email": ["a@example.com", "b@example.com"]})
     )
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(
-            replace_pii=ReplacePiiConfig(replacement_plan=inline_plan),
-            emit_telemetry=True,
-        ),
-        save_path=tmp_path,
-    ).with_data_source(pd.DataFrame({"email": ["a@example.com", "b@example.com"]}))
 
-    nss.plan_pii_replacement()
+    nss.plan_columns()
 
     assert fixture_no_telemetry_network == []
 
 
-def test_plan_pii_replacement_keeps_auto_discovery_plan_source_after_resolution(tmp_path: Path) -> None:
+def test_plan_columns_records_that_llm_classification_ran(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]})
-    discovered = ReplacePiiConfig(
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-        ),
-    )
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(), emit_telemetry=True),
-        save_path=tmp_path,
+        config=_email_replacement_config(use_llm=True, emit_telemetry=True), save_path=tmp_path
     ).with_data_source(dataframe)
 
-    with patch(
-        "nemo_safe_synthesizer.pii_replacer.planning.resolve_replacement_config",
-        return_value=discovered,
-    ):
-        nss.plan_pii_replacement()
+    with patch(_RESOLVE_COLUMNS, side_effect=_rules_only(planning.resolve_columns, used_llm=True)):
+        nss.plan_columns()
 
-    assert nss._nss_config is not None
-    assert nss._nss_config.replace_pii is not None
-    assert not nss._nss_config.replace_pii.is_auto_discovery
     event = _build_telemetry_event(nss, TaskStatusEnum.COMPLETED)
     assert event.pii_plan_source == "auto_discovery"
     assert event.pii_replaced_columns_bucket == "1-5"
@@ -523,10 +535,9 @@ def test_plan_pii_replacement_keeps_auto_discovery_plan_source_after_resolution(
 
 def test_process_data_keeps_the_plan_source_when_data_is_already_processed(tmp_path: Path) -> None:
     # run() calls process_data() again after a caller already did; the planning that ran the first time still counts.
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(), emit_telemetry=True),
-        save_path=tmp_path,
-    ).with_data_source(pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]}))
+    nss = SafeSynthesizer(config=_email_replacement_config(emit_telemetry=True), save_path=tmp_path).with_data_source(
+        pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]})
+    )
     nss._pii_plan_source = "auto_discovery"
     nss._data_processed = True
 
@@ -538,14 +549,8 @@ def test_process_data_keeps_the_plan_source_when_data_is_already_processed(tmp_p
 def test_replace_pii_does_not_report_results_from_an_earlier_run(
     tmp_path: Path, fixture_no_telemetry_network: list[NSSTrainingAndGenerationEvent]
 ) -> None:
-    replace_pii = ReplacePiiConfig(
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-        ),
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-    )
     nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=replace_pii, emit_telemetry=True),
+        config=_email_replacement_config(emit_telemetry=True),
         save_path=tmp_path,
     ).with_data_source(pd.DataFrame({"email": ["ada@example.com", "grace@example.com"]}))
     nss.results = MagicMock()
@@ -560,14 +565,13 @@ def test_replace_pii_does_not_report_results_from_an_earlier_run(
     ] == [(-1, -1.0, -1.0)]
 
 
-def test_plan_pii_replacement_reports_planning_when_the_frame_is_already_loaded(
+def test_plan_columns_reports_planning_when_the_frame_is_already_loaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # process_data() calls plan_pii_replacement() after loading the frame, so a failure there is a planning failure.
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()),
-        save_path=tmp_path,
-    ).with_data_source(pd.DataFrame({"email": ["ada@example.com"]}))
+    # replace_pii() calls plan_columns() after the frame may be loaded, so a failure there is a planning failure.
+    nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path).with_data_source(
+        pd.DataFrame({"email": ["ada@example.com"]})
+    )
 
     def failing_resolve(self):
         raise ParameterError("bad planning settings")
@@ -575,19 +579,16 @@ def test_plan_pii_replacement_reports_planning_when_the_frame_is_already_loaded(
     monkeypatch.setattr(SafeSynthesizer, "resolve", failing_resolve)
 
     with pytest.raises(ParameterError, match="bad planning settings"):
-        nss.plan_pii_replacement()
+        nss.plan_columns()
 
     assert nss._stage == RunStageEnum.PII_PLANNING
 
 
-def test_plan_pii_replacement_reports_data_loading_when_the_source_is_not_loaded(tmp_path: Path) -> None:
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=ReplacePiiConfig()),
-        save_path=tmp_path,
-    ).with_data_source(str(tmp_path / "missing.csv"))
+def test_plan_columns_reports_data_loading_when_the_source_is_not_loaded(tmp_path: Path) -> None:
+    nss = SafeSynthesizer(config=_config(), save_path=tmp_path).with_data_source(str(tmp_path / "missing.csv"))
 
     with pytest.raises(FileNotFoundError):
-        nss.plan_pii_replacement()
+        nss.plan_columns()
 
     assert nss._stage == RunStageEnum.DATA_LOADING
 
@@ -595,16 +596,7 @@ def test_plan_pii_replacement_reports_data_loading_when_the_source_is_not_loaded
 def test_replace_pii_writes_csv_for_a_replaced_integer_column_with_blanks(tmp_path: Path) -> None:
     source = tmp_path / "input.csv"
     source.write_text("account,email\n100000001,ada@example.com\n,grace@example.com\n100000003,lin@example.com\n")
-    config = SafeSynthesizerParameters(
-        replace_pii=ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(column_name="account", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="#########")
-                ],
-            ),
-        )
-    )
+    config = _config({"account": {"entity_type": "unique_identifier"}})
     nss = SafeSynthesizer(config=config, save_path=tmp_path / "artifacts").with_data_source(str(source))
 
     nss.replace_pii(tmp_path / "pii_replaced.csv")

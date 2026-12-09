@@ -19,7 +19,7 @@ from ..configurator.pydantic_click_options import (
     parse_overrides,
     pydantic_options,
 )
-from ..defaults import DEFAULT_NSS_INFERENCE_LOCAL_MODEL, RESOLVED_CONFIG_FILENAME
+from ..defaults import COLUMN_SETTINGS_FILENAME, DEFAULT_NSS_INFERENCE_LOCAL_MODEL, RESOLVED_CONFIG_FILENAME
 from ..errors import UserError
 from ..observability import traced_user
 from ..telemetry import DeploymentTypeEnum, TaskStatusEnum
@@ -465,8 +465,8 @@ def run(
 
     Without a subcommand, runs the full end-to-end pipeline.
     Use 'run train', 'run generate', or 'run replace-pii' for individual
-    stages. Pass '--plan-only' to resolve a PII replacement configuration
-    without replacing data.
+    stages. Pass 'run replace-pii --plan-only' to resolve every column's settings
+    into column_settings.yaml without replacing data.
     """
     # If a subcommand is invoked, skip the default behavior
     if ctx.invoked_subcommand is not None:
@@ -528,13 +528,17 @@ def run(
     "--plan-only",
     is_flag=True,
     default=False,
-    help="Resolve and write the PII replacement plan without running replacement, training, generation, or evaluation.",
+    help=(
+        "Resolve every column's settings and write them to column_settings.yaml, with a configuration that names "
+        "it, without running replacement, training, generation, or evaluation. Rerunning that configuration "
+        "starts no LLM."
+    ),
 )
 def run_replace_pii(
     plan_only: bool = False,
     **kwargs: Any,
 ) -> None:
-    """Plan or apply PII replacement to the full input dataset."""
+    """Plan the column settings for, or apply PII replacement to, the full input dataset."""
     _set_cli_deployment_type_default()
     settings = _settings_from_run_kwargs(kwargs)
     run_logger, config, _, workdir = common_setup(
@@ -559,8 +563,11 @@ def run_replace_pii(
                 emit_telemetry=config.emit_telemetry,
             ).with_data_source(data_source)
             if plan_only:
-                nss.plan_pii_replacement(output_path=config_output_path)
-                run_logger.info(f"Resolved PII replacement configuration saved to: {config_output_path}")
+                nss.plan_columns(output_path=config_output_path)
+                run_logger.info(
+                    f"Resolved column settings saved to {config_output_path.parent / COLUMN_SETTINGS_FILENAME}; "
+                    f"the configuration that names them is {config_output_path}"
+                )
             else:
                 # Parquet input is written back as Parquet so its column types survive; otherwise CSV.
                 output_suffix = ".parquet" if data_source_extension(settings) == "parquet" else ".csv"

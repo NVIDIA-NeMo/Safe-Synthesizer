@@ -35,6 +35,7 @@ def test_full_pipeline_smollm2(fixture_gpu_smoke_df, fixture_smoke_save_path):
     """
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model="HuggingFaceTB/SmolLM2-135M",
         num_input_records_to_sample=50,
         num_records=10,

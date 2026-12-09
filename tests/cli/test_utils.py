@@ -19,7 +19,7 @@ from nemo_safe_synthesizer.cli.utils import (
     merge_overrides,
 )
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.replace_pii import LLMConfig, ReplacePiiConfig
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
 from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
 
 
@@ -459,25 +459,33 @@ class TestPropagateRuntimeSettingsToEnv:
         assert os.environ["TRANSFORMERS_OFFLINE"] == "1"
 
     def test_explicit_cli_model_overrides_persisted_llm_config(self):
-        config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(llm=LLMConfig(model_id="config-model")))
+        config = SafeSynthesizerParameters(
+            column_classification=ColumnClassificationParameters(model_id="config-model")
+        )
         settings = CLISettings.from_cli_kwargs(inference_model_id="cli-model")
 
         result = _apply_inference_cli_overrides(config, settings)
 
-        assert result.replace_pii is not None
-        assert result.replace_pii.llm is not None
-        assert result.replace_pii.llm.model_id == "cli-model"
+        assert result.column_classification.model_id == "cli-model"
+
+    def test_explicit_cli_model_applies_with_replacement_off(self):
+        config = SafeSynthesizerParameters(replace_pii=None)
+        settings = CLISettings.from_cli_kwargs(inference_model_id="cli-model")
+
+        result = _apply_inference_cli_overrides(config, settings)
+
+        assert result.column_classification.model_id == "cli-model"
 
     def test_environment_model_does_not_override_persisted_llm_config(self, monkeypatch):
         monkeypatch.setenv("NSS_INFERENCE_MODEL", "env-model")
-        config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(llm=LLMConfig(model_id="config-model")))
+        config = SafeSynthesizerParameters(
+            column_classification=ColumnClassificationParameters(model_id="config-model")
+        )
         settings = CLISettings()
 
         result = _apply_inference_cli_overrides(config, settings)
 
-        assert result.replace_pii is not None
-        assert result.replace_pii.llm is not None
-        assert result.replace_pii.llm.model_id == "config-model"
+        assert result.column_classification.model_id == "config-model"
 
     def test_enabling_huggingface_remote_disables_offline_env(self, monkeypatch):
         """--enable-huggingface-remote sets the HF offline vars to 0, overriding inherited offline env."""
