@@ -4,10 +4,9 @@
 title: "NeMo Safe Synthesizer Tutorial: Time-Series Financial Transactions"
 ---
 
-{/* Generated from the adjacent notebook; regenerate with mise run docs:fern:notebooks. */}
+{/* Generated from the notebook by mise run docs:fern:notebooks. */}
 
 [Open the runnable notebook on GitHub](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/docs/tutorials/time-series-financial-transactions.ipynb). Download the tutorial datasets from the same directory.
-
 
 #### What you'll learn
 
@@ -33,6 +32,7 @@ Run the cell below to install NeMo Safe Synthesizer with the engine and CUDA 12.
 
 If NeMo Safe Synthesizer is already installed in your notebook environment, you can skip this cell. The cell requires [uv](https://docs.astral.sh/uv/).
 
+
 ```python
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
@@ -45,6 +45,7 @@ import tempfile
 installer = f"{tempfile.mkdtemp()}/install_nss.sh"
 !curl -fsSL -o "{installer}" https://github.com/NVIDIA-NeMo/Safe-Synthesizer/releases/latest/download/install_nss.sh && UV_PROJECT_ENVIRONMENT="{sys.prefix}" NSS_PYTHON="{sys.executable}" CUDA=129 bash "{installer}"
 ```
+
 
 ```python
 from __future__ import annotations
@@ -84,6 +85,7 @@ pd.set_option("display.width", 160)
 
 Load `financial_transactions_DD_0526.csv` and confirm the expected row and column counts. The dataset is already in the long format that NeMo Safe Synthesizer expects for time-series synthesis: rows sharing the same `acct_id` form one transaction sequence, and `timestamp` provides the chronological ordering within each account. Note that different transaction sequences have different numbers of rows, and the intervals between transactions are highly variable. NeMo Safe Synthesizer directly supports these and outputs synthetic data in the same format.
 
+
 ```python
 ORIGINAL_CSV = "https://raw.githubusercontent.com/NVIDIA-NeMo/Safe-Synthesizer/main/docs/tutorials/datasets/financial_transactions_DD_0526.csv"
 ARTIFACT_ROOT = "safe-synthesizer-artifacts/time-series-financial-transactions"
@@ -103,6 +105,7 @@ pd.DataFrame(
 ### Preview the Original Dataset
 
 The source data is a transaction ledger with repeated account-level fields, merchant category/name, timestamp, and amount. Transaction timestamps provide chronological order, while each account retains its naturally varying sequence length. Direct identifiers such as `acct_id` and `cardholder` are useful for demonstrating privacy checks, but should be treated carefully in production synthetic-data workflows.
+
 
 ```python
 display(source_df.head(5))
@@ -130,6 +133,7 @@ Because account histories have different lengths and time ranges, Safe Synthesiz
 In time-series mode, generation follows the learned group and sequence structure rather than treating `num_records` as a row-count target.
 
 Refer to the [configuration docs](/user-guide/configuration) for the full list of options.
+
 
 ```python
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
@@ -174,6 +178,7 @@ pd.DataFrame(
 
 Safe Synthesizer generates a built-in evaluation report as part of `builder.run()`. Review this first for the standard quality and privacy assessment before moving into the transaction-specific analysis below.
 
+
 ```python
 report_html = results.evaluation_report_html
 if report_html:
@@ -193,6 +198,7 @@ else:
 
 After the run completes, Safe Synthesizer exposes the generated dataset on `builder.results`. The rest of the notebook uses this in-memory result directly.
 
+
 ```python
 synthetic_output = results.synthetic_data.copy()
 
@@ -204,6 +210,7 @@ print(f"Artifacts saved to: {RUN_PATH}")
 ### Prepare Data for Analysis
 
 Safe Synthesizer returns synthetic data in the original source schema: its internal flexible-routing sequence index and final-row marker are not exposed, and generation ends each account history without padded continuation rows. We keep raw DataFrames for schema and missingness checks, then create complete-transaction views so the behavioral analysis remains robust to any malformed model output.
+
 
 ```python
 def prepare_transactions(df: pd.DataFrame, source: str) -> pd.DataFrame:
@@ -242,6 +249,7 @@ summary = pd.DataFrame([
 summary
 ```
 
+
 ```python
 CATEGORY_ORDER = [
     "grocery", "dining", "retail", "e-commerce", "subscription", "entertainment",
@@ -276,6 +284,7 @@ def plot_grouped_bars(frame: pd.DataFrame, title: str, ylabel: str, *, ax=None):
 
 A useful synthetic transaction dataset should preserve the category base rates: grocery and dining should be common, wire transfers should remain rare, and the middle-frequency categories should stay in the same neighborhood.
 
+
 ```python
 category_mix = pd.DataFrame({
     "Original": pct_by_category(original) * 100,
@@ -294,6 +303,7 @@ plt.show()
 ### Visual Comparison: Amount Distributions
 
 Financial utility often depends on tails and conditional distributions, not just averages. The plots below use a log-scaled amount axis so daily spend, healthcare/procedure amounts, travel, and wire transfers can be inspected together.
+
 
 ```python
 fig, axes = plt.subplots(1, 2, figsize=(14, 5))
@@ -334,6 +344,7 @@ display(
 ### Visual Comparison: Time-of-Day Patterns
 
 The source data contains strong temporal priors: dining peaks later than healthcare, entertainment is mostly evening, and subscriptions can occur overnight. The heatmaps below compare whether those category-specific temporal signatures survived synthesis.
+
 
 ```python
 def hour_category_matrix(df: pd.DataFrame) -> pd.DataFrame:

@@ -35,4 +35,4 @@ run = "fern docs dev"
 
 ["docs:fern:notebooks"]
 description = "Regenerate Fern tutorial reading pages from notebooks without executing cells."
-run = "uv run --no-project tools/docs/export_fern_notebooks.py"
+run = "uv run --frozen --group docs --inexact python tools/docs/export_fern_notebooks.py"

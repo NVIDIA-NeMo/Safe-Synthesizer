@@ -23,13 +23,29 @@ def fixture_exporter(tmp_path: Path) -> Path:
     script = tmp_path / "tools/docs/export_fern_notebooks.py"
     script.parent.mkdir(parents=True)
     shutil.copyfile(SCRIPT, script)
+    shutil.copyfile(SCRIPT.with_name("fern_notebook.py"), script.with_name("fern_notebook.py"))
     tutorials = tmp_path / "docs/tutorials"
     tutorials.mkdir(parents=True)
     notebook = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {},
         "cells": [
-            {"cell_type": "markdown", "source": ["# Tutorial\n", "Unicode: café 🚀"]},
-            {"cell_type": "code", "source": ["print('café')"]},
-        ]
+            {
+                "cell_type": "markdown",
+                "id": "title",
+                "metadata": {},
+                "source": ["# Tutorial\n", "Unicode: café 🚀"],
+            },
+            {
+                "cell_type": "code",
+                "id": "code",
+                "metadata": {},
+                "execution_count": 1,
+                "outputs": [{"output_type": "stream", "name": "stdout", "text": "private saved output"}],
+                "source": ["print('café ```')"],
+            },
+        ],
     }
     (tutorials / "example.ipynb").write_text(json.dumps(notebook, ensure_ascii=False), encoding="utf-8")
     return script
@@ -49,7 +65,8 @@ def test_export_uses_utf8_and_check_accepts_current_companion(fixture_exporter: 
     companion = fixture_exporter.parents[2] / "docs/tutorials/example.mdx"
     content = companion.read_bytes()
     assert "Unicode: café 🚀".encode() in content
-    assert "```python\nprint('café')\n```".encode() in content
+    assert "````python\nprint('café ```')\n````".encode() in content
+    assert b"private saved output" not in content
     modified = companion.stat().st_mtime_ns
 
     result = _run_exporter(fixture_exporter, "--check")
