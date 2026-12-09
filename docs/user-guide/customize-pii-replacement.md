@@ -3,28 +3,31 @@
 
 # Customizing PII Replacement
 
-This guide shows how to review and edit the PII replacement plan, choose where
-synthetic values come from, tune free-text detection, and choose the model that
-builds the plan. For what PII replacement does and why, see
+This guide shows how to review and edit which columns are replaced and how,
+choose where synthetic values come from, tune free-text detection, and choose
+the model that classifies columns. For what PII replacement does and why, see
 [PII Replacement](../product-overview/pii_replacement.md). For a list of every
-setting, see [Configuration Reference -- Replacing PII](configuration.md#replacing-pii).
+setting, see [Configuration Reference -- Replacing PII](configuration.md#replacing-pii)
+and [Per-Column Settings](configuration.md#per-column-settings).
 
 ## Turn Replacement Off
 
 Set `replace_pii: null` in YAML, pass `--no-replace-pii` on the command line, or
 call `.with_replace_pii(enable=False)` in the SDK.
 
-The PII replay check in the evaluation still needs to know which values are
-PII, so evaluation runs PII planning on the training data. Planning uses the
-local planning model, or sends samples to `NSS_INFERENCE_ENDPOINT` when it is
-set; see [Where planning requests go](environment.md#where-planning-requests-go).
-Set `evaluation.pii_replay_enabled: false` to skip it.
+Columns are still classified, because entity types also decide which columns
+are categorical and which the quality metrics score, and each column's
+`replace` setting keeps its value. So turning replacement off changes nothing
+else about the run, and you turn it back on with one line. The PII replay check
+in the evaluation reuses those entity types to find the PII in the training
+data. Set `evaluation.pii_replay_enabled: false` to skip it.
 
-## Review and Reuse the Plan
+## Review and Reuse the Column Settings
 
-The replacement plan lists the columns to replace, the kind of PII in each, an
-optional format pattern, and which columns each replacement must agree with.
-Create it without running anything else:
+Every column's settings -- its entity type, format pattern, whether it is
+replaced, and which columns its replacement must agree with -- are resolved
+before training and written to `column_settings.yaml`. Create the file without
+running anything else:
 
 ```bash
 safe-synthesizer run replace-pii --plan-only \
@@ -35,111 +38,116 @@ safe-synthesizer run replace-pii --plan-only \
 The command writes two files to a new timestamped run directory under
 `--artifact-path`:
 
-- `pii_replacement_plan.yaml`: the plan. This is the file to review and edit.
-- `safe-synthesizer-config.yaml`: a complete configuration that names the plan
-  file and records the sampler used. Pass it to a later run with `--config`.
+- `column_settings.yaml`: every column with every field written out. This is
+  the file to review and edit.
+- `safe-synthesizer-config.yaml`: a complete configuration whose `data.columns`
+  names that file, and which records the sampler and seed used. Pass it to a
+  later run with `--config`.
 
-A full pipeline run writes the same two files to its run directory.
+Because every field holds a value, a run of that configuration infers nothing
+and starts no LLM. A full pipeline run writes the same two files to its run
+directory. A replaced column's allowed values (`enum_values`, `min_value`,
+`max_value` and the string lengths) stay `auto` after `--plan-only`, because
+only the fake values replacement writes may set them; a full run measures them
+after replacement.
 
-In the SDK, `plan_pii_replacement()` returns the resolved `ReplacePiiConfig`.
-When you pass an output path, it writes the configuration there and
-`pii_replacement_plan.yaml` beside it:
+In the SDK, `plan_columns()` returns every column's settings. When you pass an
+output path, it writes the configuration there and `column_settings.yaml`
+beside it:
 
 ```python
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
 config = SafeSynthesizerParameters.from_yaml("config.yaml")
-resolved_pii = (
+settings = (
     SafeSynthesizer(config)
     .with_data_source("data.csv")
-    .plan_pii_replacement("safe-synthesizer-config.yaml")
+    .plan_columns("safe-synthesizer-config.yaml")
 )
+settings["email"].replace  # True
 ```
 
-To reuse the reviewed plan, run the saved `safe-synthesizer-config.yaml`
-again, since it already names the plan file. To point a different
-configuration at the plan, set `replace_pii.replacement_plan` in its YAML, or
-in the SDK call `.with_replace_pii(replacement_plan="pii_replacement_plan.yaml")`;
-its other `replace_pii` settings, such as `locale`, are kept.
+To reuse the reviewed settings, run the saved `safe-synthesizer-config.yaml`
+again. To point a different configuration at them, set `data.columns` to the
+file's path in its YAML, or in the SDK call
+`.with_data(columns="column_settings.yaml")`. A relative path in a
+configuration file is resolved against that file's directory; one given on the
+command line or through the SDK is resolved against the working directory.
 
 The [Review the PII Replacement Plan](../tutorials/pii-replacement-review.ipynb)
 tutorial walks through this end to end.
 
-## Plan Sources
+## Choose the Columns to Replace
 
-`replace_pii.replacement_plan` takes one of three forms.
+PII replacement replaces exactly the columns whose `replace` setting is true.
+You decide that in `data.columns`, one field at a time; every field you leave
+out is inferred.
 
-### Automatic discovery
+- **Let Safe Synthesizer decide** (the default). Rule-based classification and
+  then LLM classification (see [Classification LLM](#classification-llm)) give
+  each column an entity type, and `replace` follows it: names, contact details,
+  IDs and free text are replaced; context such as gender, city or state is
+  kept. Row counters, such as a saved `Unnamed: 0` index column, are never
+  replaced as IDs, and neither are the columns named in
+  `data.order_training_examples_by` and `data.time_series.timestamp_column`.
+  The grouping column can be replaced, so identifiers such as patient IDs are
+  anonymized.
+- **Correct one column.** List it with only the field to change. Its other
+  fields are still inferred:
 
-`auto_discovery`, the default, builds the plan with an LLM (see
-[Planning LLM](#planning-llm)). Row counters, such as a saved `Unnamed: 0`
-index column, are skipped, and so are the columns named in
-`data.order_training_examples_by` and `time_series.timestamp_column`. The
-grouping column can be replaced, so identifiers such as patient IDs are
-anonymized.
+  ```yaml
+  data:
+    columns:
+      doctor:
+        replace: false                 # keep real doctor names
+      notes:
+        entity_type: free_text         # free text the rules missed
+      patient_id:
+        pattern: "PT-######"           # fake IDs follow this mask
+  ```
 
-```yaml
-replace_pii:
-  replacement_plan: auto_discovery
-```
+- **Run without an LLM.** Set `column_classification.use_llm: false`. Only
+  rule-based classification runs, and it finds few kinds of PII so far, so set
+  the `entity_type` of every PII column yourself:
 
-Discovery matches values in your data to the sampler's values (see
-[Value mappings](#value-mappings)), so set `replace_pii.sampler` before
-discovering the plan.
-
-### Inline plan
-
-Write the plan directly in the configuration. An inline plan makes no LLM
-request, so this is how to replace PII without an LLM:
-
-```yaml
-replace_pii:
-  replacement_plan:
-    columns_to_replace:
-      - column_name: full_name
+  ```yaml
+  column_classification:
+    use_llm: false
+  data:
+    columns:
+      full_name:
         entity_type: full_name
         pattern: "{First} {Last}"
-      - column_name: email
+      email:
         entity_type: email
         pattern: "{f}.{last}@{domain}"
-        depends_on:
-          - column_name: full_name
-    data_to_sampler_value_mapping: {}
-```
+        depends_on: [full_name]
+  ```
 
-### Plan file
+A column whose entity type you set is never sent to the LLM. Discovery matches
+values in your data to the sampler's values (see
+[Value Mappings](#value-mappings)), so set `replace_pii.sampler` before
+resolving the settings.
 
-Give the path of a YAML file holding the same fields, such as the
-`pii_replacement_plan.yaml` from a plan-only run:
-
-```yaml
-replace_pii:
-  replacement_plan: pii_replacement_plan.yaml
-```
-
-A relative path in a configuration file is resolved against that file's
-directory. A path given on the command line
-(`--replace_pii__replacement_plan`) or through the SDK is resolved against the
-working directory.
-
-!!! note "Plans you write are checked less strictly"
-    Safe Synthesizer validates every plan against the data, but a plan you
-    write is allowed to run where a discovered plan would not. For example, a
-    pattern that fits fewer than 99% of a column's values is dropped from a
-    discovered plan but kept, with a warning, in a plan you write. Value
-    mapping problems stop every plan with an error: a mapping entry the sampler
-    cannot use, or a dependency value with no mapping entry and no sampler match.
+Settings you write are checked against the data and against the
+[combinations Safe Synthesizer rejects](configuration.md#combinations-safe-synthesizer-rejects).
+A pattern you write that fits fewer than 99% of a column's values is kept, with
+a warning, where a pattern the LLM proposed would be dropped. Value mapping
+problems stop every run: an entry the sampler cannot use, or a dependency value
+with no entry and no sampler match. Each column with a PII entity type and
+`replace: false` gets a preflight warning, such as
+`doctor (full_name) is kept, not replaced`.
 
 ## Entity Types
 
-Each column in the plan has an `entity_type`. Types marked "kept" are never
-replaced, so they cannot appear in `columns_to_replace`. Of those, `gender`,
-`ethnic_background`, and `organization` can appear in `depends_on`; the rest
-are only recognized by discovery so it does not mistake them for PII.
+Each column has an `entity_type`, which says what the column means. Types
+marked "kept" are never replaced, so `replace: true` on them is an error. Of
+those, `gender`, `ethnic_background`, and `organization` can be listed in
+another column's `depends_on`.
 
-| Entity type | Replaced | Pattern syntax |
-|-------------|----------|----------------|
+| Entity type | Replaced by default | Pattern syntax |
+|-------------|---------------------|----------------|
 | `first_name`, `middle_name`, `last_name`, `full_name` | Yes | Name template |
 | `email` | Yes | Name template |
 | `phone_number` | Yes | Character mask |
@@ -151,15 +159,20 @@ are only recognized by discovery so it does not mistake them for PII.
 | `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
-`other` means a column has no known meaning. It is the default in the dataset
-profile; discovery does not assign it yet.
+`other` means a column has no known meaning. A column the LLM classifies as an
+entity type its value type can't have, such as `first_name` for a column of
+numbers, keeps its value type and becomes `other`, with a warning.
 
 ## Patterns
 
-A column's optional `pattern` sets the format of its replacement values. It
-should match at least 99% of the column's non-null values. Values the pattern
-does not fit still get replacements written in the pattern. If `pattern` is
-left out, the entity's default format is used; an empty pattern is rejected.
+A column's `pattern` sets how its values are written. It is one field for
+every format, read according to the column's value type: a `strftime` format
+for a `datetime` column, a Unicode (LDML) number pattern for an `integer` or
+`decimal` column, and for a `text` column the name template or character mask
+of its replacement values. This section covers the replacement patterns. A
+replacement pattern should match at least 99% of the column's non-null values.
+Values the pattern does not fit still get replacements written in the pattern.
+If `pattern` is `null`, the entity's default format is used.
 
 Name templates, for names and `email`, combine literal text with placeholders,
 such as `{First} {Last}` or `{f}.{last}@{domain}`:
@@ -195,25 +208,27 @@ A phone number keeps its country code and its area code, or a mobile number's
 network prefix, and gets random digits for the rest, so `(415) 555-2671`
 becomes a value like `(415) 830-4417`. Where the area code ends depends on the
 country, and at most half of the national number is kept. A number written
-without a country code is read as a number of the `locale`'s country. Without a
+without a country code is read as a number of the `data.locale`'s country. Without a
 pattern, the replacement is written like the original, including any extension.
 With a character mask, the mask's fixed characters are written and the area
 code fills the placeholders under it. A phone value without digits, such as
 `unknown` or `-`, is left unchanged.
 
 Date formats, for `date_of_birth`, use Python `strftime` codes such as
-`%m/%d/%Y` or `%B %d, %Y`. Prose and ordinal forms such as `December 10th` are
-not supported.
+`%m/%d/%Y` or `%B %d, %Y`. A `date_of_birth` column that value type detection
+reads as `datetime` already has its format as its pattern. Prose and ordinal
+forms such as `December 10th` are not supported.
 
 ## Dependencies
 
-A column's `depends_on` lists other columns of the same record that its
-replacement must agree with. A dependency works in one of two ways:
+A replaced column's `depends_on` lists other columns of the same record that
+its replacement must agree with, by name. A dependency works in one of two ways:
 
 - A column that is not replaced, such as `sex` or `race`, steers what the
   sampler draws and keeps its original value. A first name that depends on
-  `sex` comes from a persona of that sex. Give such a column's `entity_type`,
-  `gender` or `ethnic_background`, in `depends_on`.
+  `sex` comes from a persona of that sex. The column's entity type must be
+  `gender` or `ethnic_background`; set it in `data.columns` if classification
+  doesn't find it.
 - A column that is replaced passes on its new value. An email that depends on
   `first_name` and `last_name` is built from their replacements, and a first
   name that depends on a full-name column takes the first name of the replaced
@@ -228,38 +243,36 @@ Only these dependencies are allowed:
 
 A name that depends on a full name cannot also depend on gender or ethnic
 background, and an email depends on either name parts or a full name, not both.
+A column can depend on a name column only if that name column is replaced too.
+
+```yaml
+data:
+  columns:
+    first_name:
+      depends_on: [sex, race]
+    email:
+      depends_on: [first_name, last_name]
+```
 
 ## Value Mappings
 
 A dependency column's values must be ones the sampler understands. Matching
 ignores case, and common gender spellings (`F`, `Woman`, `Girl`, `M`, `Man`,
-`Boy`) are mapped automatically. Any other value needs an entry in
-`data_to_sampler_value_mapping`. Automatic discovery fills it in for you; in a
-plan you write, add entries keyed by the dependency column's name:
+`Boy`) are mapped automatically. Any other value needs an entry in that
+column's `sampler_values`. When you leave `sampler_values` as `auto`, LLM
+classification fills it in; to write it yourself, list each dataset value with
+the sampler values it may match:
 
 ```yaml
-replace_pii:
-  replacement_plan:
-    columns_to_replace:
-      - column_name: first_name
-        entity_type: first_name
-        depends_on:
-          - column_name: sex
-            entity_type: gender
-          - column_name: race
-            entity_type: ethnic_background
-    data_to_sampler_value_mapping:
-      sex:
-        Non-binary:
-          - female
-          - male
-      race:
-        Asian:
-          - east asian
-          - south asian
-          - southeast asian
-        Black or African American:
-          - black
+data:
+  columns:
+    sex:
+      sampler_values:
+        Non-binary: [female, male]
+    race:
+      sampler_values:
+        Asian: [east asian, south asian, southeast asian]
+        Black or African American: [black]
 ```
 
 Each list allows any of the sampler values it names. Gender values are `female`
@@ -267,15 +280,17 @@ and `male` for every sampler; Nemotron-Personas also accepts its locale's own
 words, such as `femme` in `fr_FR`. Ethnicity values exist only in
 Nemotron-Personas, for locales whose dataset has them, such as `en_US`.
 
-The mapping is checked against each run's sampler and locale. If you switch
-either, rerun automatic discovery or edit the entries.
+The entries are checked against each run's sampler and locale. If you switch
+either, set `sampler_values` back to `auto` to map them again, or edit the
+entries. With `replace_pii: null`, `sampler_values` left `auto` resolves to `{}`,
+since nothing is sampled.
 
 ## Samplers
 
 The sampler generates replacement values. Set it with
 `replace_pii.sampler.backend`. When you leave it unset, Safe Synthesizer uses
 Nemotron-Personas if the dataset for your locale is downloaded, and Faker
-otherwise, with a warning. The exception is a discovered plan that matches on
+otherwise, with a warning. The exception is a run whose `sampler_values` match on
 ethnic background, which only Nemotron-Personas supports: it fails instead.
 
 ### Nemotron-Personas
@@ -306,8 +321,8 @@ cp nemotron-personas-dataset-*/*.parquet \
   "${HOME}/.data-designer/managed-assets/datasets/"
 ```
 
-The sampler loads `datasets/<locale>.parquet`, so `replace_pii.locale` must
-match the file name, such as `en_US` for `en_US.parquet`. To store the files
+The sampler loads `datasets/<locale>.parquet`, so `data.locale` (`en_US` when
+unset) must match the file name, such as `en_US` for `en_US.parquet`. To store the files
 elsewhere, set `NSS_NEMOTRON_PERSONAS_PATH` or
 `replace_pii.sampler.nemotron_personas_path` to the directory containing
 `datasets/`.
@@ -325,7 +340,7 @@ ethnic background.
 
 ## Free-Text Detection
 
-Columns planned as `free_text` are scanned with the GLiNER2 model
+Replaced `free_text` columns are scanned with the GLiNER2 model
 `fastino/gliner2-privacy-filter-PII-multi` plus regex checks for email
 addresses, payment cards, and IP addresses. Only the detected PII is replaced.
 GLiNER2 needs a CUDA GPU; see
@@ -366,8 +381,8 @@ for every field and default.
 
 ## Locales Other Than en_US
 
-`replace_pii.locale` sets the locale of generated values, but parts of
-replacement were built and tuned for English text and US conventions:
+`data.locale` sets the locale of generated values (`en_US` when unset), but
+parts of replacement were built and tuned for English text and US conventions:
 
 - Free-text detection was tuned on English text. The default GLiNER2
   checkpoint covers English, French, Spanish, German, Italian, Portuguese, and
@@ -382,10 +397,14 @@ replacement were built and tuned for English text and US conventions:
   comes first; other address orders are replaced whole.
 - `find_and_replace` runs only for `en_US`.
 
-## Planning LLM
+## Classification LLM
 
-Automatic discovery uses an LLM to classify columns, propose patterns, choose
-dependencies, and map values. By default, Safe Synthesizer starts
+LLM classification decides the entity type of every column you leave `auto`,
+proposes patterns, chooses dependencies, and maps values. It runs whether PII
+replacement is on or off, and its settings are in the top-level
+`column_classification` section. It doesn't run when
+`column_classification.use_llm` is false, when every column's entity type is
+set in `data.columns`, or in a `--validate` run. By default, Safe Synthesizer starts
 `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` in a temporary vLLM server on
 this machine's GPU and stops it before replacement and training begin. No API
 key is needed and the data stays on this machine. The first run downloads
@@ -398,12 +417,12 @@ instead; see [Set inference in code](environment.md#set-inference-in-code).
 
 ### Local inference server
 
-Safe Synthesizer can run two planning models locally. Each needs one GPU with
+Safe Synthesizer can run two classification models locally. Each needs one GPU with
 at least 75 GiB of memory, such as an 80 GB A100 or H100. Without vLLM or a
-large enough GPU, planning fails with an error before downloading anything,
+large enough GPU, classification fails with an error before downloading anything,
 rather than sending data elsewhere.
 
-Choose a planning model with `replace_pii.llm.model_id`, `--inference-model-id`,
+Choose a classification model with `column_classification.model_id`, `--inference-model-id`,
 or `NSS_INFERENCE_MODEL`:
 
 | Model ID | Request timeout | Notes |
@@ -418,7 +437,7 @@ for example `{"thinking_token_budget": 500}`.
 
 To run another model locally, point `NSS_INFERENCE_LOCAL_PROFILE` or
 `--inference-local-profile` at your own profile YAML. If you also set
-`replace_pii.llm.model_id` or `NSS_INFERENCE_MODEL`, it must match the
+`column_classification.model_id` or `NSS_INFERENCE_MODEL`, it must match the
 profile's served model name, which defaults to its `model_id`. A profile has
 `model_id` and `revision`, plus optional vLLM settings such as
 `gpu_memory_utilization`, `max_model_len`, `tensor_parallel_size`,
@@ -429,20 +448,20 @@ starting points; if you set `thinking_token_budget`, copy their `environment`
 settings too. Avoid `extra_args` that make vLLM compile kernels at startup, such as
 `--mamba-backend=flashinfer`: a Safe Synthesizer install has no CUDA compiler.
 
-`replace_pii.llm.max_workers` (default 8) sets how many planning requests run
-at once.
+`column_classification.max_workers` (default 8) sets how many classification
+requests run at once.
 
 ### Reuse one server across runs
 
-Each run starts the planning model again, which takes about a minute and a half
-even after the first download. When you plan or replace PII many times, for
-example while refining a plan, start the server once yourself and point Safe
+Each run starts the classification model again, which takes about a minute and a half
+even after the first download. When you resolve settings or replace PII many times, for
+example while refining column settings, start the server once yourself and point Safe
 Synthesizer at it. This command starts the same server as the default profile,
 `nemotron-3.5-lightning-30b-a3b.yaml` in
 `src/nemo_safe_synthesizer/pii_replacer/local_inference/profiles/`; if the
 two ever differ, follow the profile.
 
-```bash title="Start the planning server"
+```bash title="Start the classification server"
 # The V1 model runner keeps the thinking budget working.
 VLLM_USE_V2_MODEL_RUNNER=0 vllm serve nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 \
   --revision a9904d24bcc1d289a1950fa9d2b978c47cf903b9 \
@@ -460,7 +479,7 @@ includes vLLM. The server is ready when
 `curl -s http://127.0.0.1:8000/v1/models` lists the model. Then set these
 variables where you run Safe Synthesizer:
 
-```bash title="Use the planning server"
+```bash title="Use the classification server"
 export NSS_INFERENCE_ENDPOINT=http://127.0.0.1:8000/v1
 export NSS_INFERENCE_MODEL=nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
 export NSS_INFERENCE_TIMEOUT=300
@@ -470,10 +489,10 @@ export NSS_INFERENCE_REQUEST_OPTIONS='{"temperature": 1.0, "top_p": 0.95, "think
 Keep the last two lines. With an endpoint, Safe Synthesizer applies none of the
 profile's settings, so without them each request times out after 60 seconds
 and the model reasons without a token budget. In a notebook, set the same
-values in `os.environ` before planning starts.
+values in `os.environ` before classification starts.
 
 - The server holds 95% of the GPU's memory until you stop it with Ctrl-C, so
-  use it for `plan_pii_replacement()`, `replace_pii()`, and
+  use it for `plan_columns()`, `replace_pii()`, and
   `safe-synthesizer run replace-pii`. Stop it, and unset
   `NSS_INFERENCE_ENDPOINT`, before training or generating on the same GPU.
 - Binding to `127.0.0.1` keeps the data on this machine, but any user of the
@@ -485,7 +504,7 @@ values in `os.environ` before planning starts.
 Replace PII in a complete dataset without holdout, training, generation, or
 evaluation:
 
-!!! note "Use standalone replacement to check the plan"
+!!! note "Use standalone replacement to check the column settings"
     Standalone replacement is for reviewing and refining PII replacement
     before a full run, not a privacy step on its own. It replaces only the
     kinds of PII it knows and can miss PII in free text, so its output can
@@ -501,9 +520,9 @@ safe-synthesizer run replace-pii \
 The output is Parquet when its path ends in `.parquet`, and CSV otherwise.
 Without `--output-file`, the command writes `<input name>_pii_replaced.csv` to
 the run directory, or `.parquet` for Parquet input, such as
-`data_pii_replaced.csv` for `data.csv`. The plan and configuration files are
-always written, as in [Review and Reuse the Plan](#review-and-reuse-the-plan).
-Columns the plan doesn't replace come back as they were: a DataFrame's or
+`data_pii_replaced.csv` for `data.csv`. The column settings and configuration files are
+always written, as in [Review and Reuse the Column Settings](#review-and-reuse-the-column-settings).
+Columns that aren't replaced come back as they were: a DataFrame's or
 Parquet file's columns exactly as given, and a CSV's cells exactly as the file
 wrote them, including missing-value markers such as `N/A`.
 

@@ -45,12 +45,12 @@ Grouped by the `Category` column -- `nss`-native settings first, then
 | `NSS_LOG_COLOR` | nss | `--log-color` / `--no-log-color` | CLI / observability | auto (TTY) | Colorize console output | [Running -- Log Format](running.md#log-format) |
 | `NSS_LOG_LEVEL` | nss | `--verbose` (0–2) | observability | `INFO` | Log level (`DEBUG`, `DEBUG_DEPENDENCIES`, etc.) | Set via verbosity, not a direct CLI flag |
 | `NSS_DATASET_REGISTRY` | nss | `--dataset-registry` | CLI | -- | Dataset registry YAML path or URL | [Running -- Dataset Registry](running.md#dataset-registry) |
-| `NSS_INFERENCE_ENDPOINT` | nss | `--inference-endpoint-url` | PII planning | -- (local vLLM server) | OpenAI-compatible PII inference endpoint. A non-loopback URL sends planning data to that service; see [where planning requests go](#where-planning-requests-go) | [PII appendix](#pii-replacement) |
-| `NSS_INFERENCE_KEY` | nss | `--inference-api-key` | PII planning | -- | Inference credential for an explicit endpoint, such as the hosted NVIDIA endpoint; ignored by the local vLLM server | [PII appendix](#pii-replacement) |
-| `NSS_INFERENCE_MODEL` | nss | `--inference-model-id` | PII planning | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` locally; required with an endpoint | Model ID for PII inference; without an endpoint, selects the bundled local profile | [PII appendix](#pii-replacement) |
-| `NSS_INFERENCE_TIMEOUT` | nss | `--inference-timeout-seconds` | PII planning | local profile's timeout, else `60` | Per-request inference timeout in seconds, including model reasoning | [PII appendix](#pii-replacement) |
-| `NSS_INFERENCE_REQUEST_OPTIONS` | nss | `--inference-request-options` | PII planning | local profile's options, else none (server defaults) | JSON object of chat-completions fields sent with every request; overrides a profile's options field by field, and `null` drops a field | [PII appendix](#pii-replacement) |
-| `NSS_INFERENCE_LOCAL_PROFILE` | nss | `--inference-local-profile` | PII planning | -- | Profile YAML path, or bundled profile name, for the local vLLM server Safe Synthesizer runs during plan discovery | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_ENDPOINT` | nss | `--inference-endpoint-url` | Column classification | -- (local vLLM server) | OpenAI-compatible PII inference endpoint. A non-loopback URL sends planning data to that service; see [where planning requests go](#where-planning-requests-go) | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_KEY` | nss | `--inference-api-key` | Column classification | -- | Inference credential for an explicit endpoint, such as the hosted NVIDIA endpoint; ignored by the local vLLM server | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_MODEL` | nss | `--inference-model-id` | Column classification | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` locally; required with an endpoint | Model ID for PII inference; without an endpoint, selects the bundled local profile | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_TIMEOUT` | nss | `--inference-timeout-seconds` | Column classification | local profile's timeout, else `60` | Per-request inference timeout in seconds, including model reasoning | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_REQUEST_OPTIONS` | nss | `--inference-request-options` | Column classification | local profile's options, else none (server defaults) | JSON object of chat-completions fields sent with every request; overrides a profile's options field by field, and `null` drops a field | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_LOCAL_PROFILE` | nss | `--inference-local-profile` | Column classification | -- | Profile YAML path, or bundled profile name, for the local vLLM server Safe Synthesizer runs during LLM classification | [PII appendix](#pii-replacement) |
 | `NSS_NEMOTRON_PERSONAS_PATH` | nss | -- | PII replacement | `~/.data-designer/managed-assets` | Directory containing downloaded Nemotron-Personas `datasets/<locale>.parquet` files; `replace_pii.sampler.nemotron_personas_path` takes precedence | [Nemotron-Personas](customize-pii-replacement.md#nemotron-personas) |
 | `NSS_WANDB_MODE` | nss | `--wandb-mode` | WandB | `disabled` | WandB run mode | Alias for `WANDB_MODE` |
 | `NSS_WANDB_PROJECT` | nss | `--wandb-project` | WandB | -- | WandB project name | Alias for `WANDB_PROJECT` |
@@ -173,15 +173,16 @@ for the full pre-cache checklist.
 
 ## PII Replacement
 
-Automatic PII plan discovery uses an LLM. By default, Safe Synthesizer runs
+LLM classification, which decides what each column holds and which columns PII
+replacement replaces, uses an LLM. By default, Safe Synthesizer runs
 `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` in a temporary local vLLM
 server on the GPU, so no endpoint or key is needed. To choose a different
-planning model or your own serving profile, see
-[Customizing PII Replacement -- Planning LLM](customize-pii-replacement.md#planning-llm).
+classification model or your own serving profile, see
+[Customizing PII Replacement -- Classification LLM](customize-pii-replacement.md#classification-llm).
 
 ### Where planning requests go
 
-Plan discovery sends the LLM column statistics, up to eight cell samples per
+LLM classification sends the LLM column statistics, up to eight cell samples per
 column, up to three sample rows of the columns a dependency could link, and
 distinct values of dependency columns, such as sex or race, that need mapping
 to the sampler's values. Where they go depends only on
@@ -200,9 +201,9 @@ application [sets in code](#set-inference-in-code):
   a service that is approved to receive the input data, including rows that may
   later be held out for evaluation.
 
-The run log states which case applies when planning starts. Planning also runs
-during evaluation when PII replacement is off and `evaluation.pii_replay_enabled`
-is true, to find the PII the replay check looks for.
+The run log states which case applies when classification starts. It runs
+whether PII replacement is on or off; set `column_classification.use_llm: false`
+to send nothing, or set every column's `entity_type` in `data.columns`.
 
 ```bash title="PII inference environment" hl_lines="1 2 3"
 export NSS_INFERENCE_ENDPOINT=https://integrate.api.nvidia.com/v1
@@ -213,15 +214,15 @@ export NSS_INFERENCE_KEY=<your key>
 - The endpoint is the base URL that `/chat/completions` is added to, so it
   must not contain credentials, a query string, or a fragment.
 - With an endpoint, a model ID is required. It resolves from
-  `--inference-model-id`, then `replace_pii.llm.model_id`, then
+  `--inference-model-id`, then `column_classification.model_id`, then
   `NSS_INFERENCE_MODEL`.
 - `NSS_INFERENCE_KEY` (or `--inference-api-key`) is required by the hosted
   NVIDIA service; local OpenAI-compatible servers may be keyless. It is ignored,
   with a warning, while Safe Synthesizer runs its own local server.
-- The endpoint and key are never stored in configuration or plan files, and
+- The endpoint and key are never stored in configuration or column settings files, and
   are rejected in YAML.
 
-If vLLM or a suitable GPU is unavailable and no endpoint is set, planning fails
+If vLLM or a suitable GPU is unavailable and no endpoint is set, classification fails
 with an error instead of falling back to a remote service.
 
 ### Set inference in code
@@ -248,9 +249,9 @@ synthesizer = SafeSynthesizer(
 - It replaces the variables instead of merging with them. A field you leave
   out is unset, even when its variable is set, so a stray `NSS_INFERENCE_KEY`
   or `NSS_INFERENCE_LOCAL_PROFILE` is never read.
-- Its `model_id` wins over `replace_pii.llm.model_id`, because the model has to
+- Its `model_id` wins over `column_classification.model_id`, because the model has to
   be one the endpoint serves.
-- The settings are never stored in configuration or plan files.
+- The settings are never stored in configuration or column settings files.
 - Plan discovery sends this endpoint the same data, so only use a service that
   is approved to receive the input data.
 
