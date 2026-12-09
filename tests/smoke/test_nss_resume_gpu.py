@@ -31,6 +31,7 @@ def test_nss_resume_generate_after_train(fixture_local_tinyllama_dir, fixture_gp
     """
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model=str(fixture_local_tinyllama_dir),
         num_input_records_to_sample=10,
         num_records=5,
