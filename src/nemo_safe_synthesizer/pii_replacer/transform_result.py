@@ -184,9 +184,9 @@ class TransformResult(BaseModel):
     """Result of PII replacement: transformed data and per-column statistics.
 
     Shared result shape consumed by evaluation after a replacement run. The
-    result keeps its own deep copy of ``resolved_config``, and
-    ``replacement_plan`` is read from that copy, so later changes to the
-    caller's configuration cannot make the result inconsistent.
+    result keeps its own deep copies of ``resolved_config`` and
+    ``replacement_plan``, so later changes to the caller's configuration
+    cannot make the result inconsistent.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
@@ -198,9 +198,12 @@ class TransformResult(BaseModel):
         description="Column name to ``ColumnStatistics`` for that column.",
     )
     resolved_config: ReplacePiiConfig = Field(
+        description="PII replacement configuration used, with its seed set. Stored as a deep copy.",
+    )
+    replacement_plan: PiiReplacementPlan = Field(
         description=(
-            "Resolved PII configuration containing the executed plan and its dependency mappings. "
-            "Stored as a deep copy of the value passed in."
+            "The plan executed: the replaced columns, built from data.columns, and their value mapping. "
+            "Stored as a deep copy."
         ),
     )
     generation_statistics: ReplacementGenerationStatistics = Field(
@@ -219,20 +222,10 @@ class TransformResult(BaseModel):
         description="Sensitive replacement provenance, present only when explicitly requested.",
     )
 
-    @field_validator("resolved_config")
+    @field_validator("resolved_config", "replacement_plan")
     @classmethod
-    def _own_a_resolved_config_snapshot(cls, value: ReplacePiiConfig) -> ReplacePiiConfig:
-        if value.inline_plan is None:
-            raise InternalError("resolved_config must contain the executed replacement plan")
+    def _own_a_snapshot(cls, value: ReplacePiiConfig | PiiReplacementPlan) -> ReplacePiiConfig | PiiReplacementPlan:
         return value.model_copy(deep=True)
-
-    @property
-    def replacement_plan(self) -> PiiReplacementPlan:
-        """Resolved replacement plan executed for this result, read from ``resolved_config``."""
-        plan = self.resolved_config.inline_plan
-        if plan is None:
-            raise InternalError("resolved_config must contain the executed replacement plan")
-        return plan
 
 
 class DetectionResult(BaseModel):
@@ -240,7 +233,7 @@ class DetectionResult(BaseModel):
 
     The statistics are those ``TransformResult`` would report for the same data and plan, so PII replay
     can use them when replacement is off. Like ``TransformResult``, the result keeps its own deep copy of
-    ``resolved_config``.
+    ``replacement_plan``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -248,17 +241,15 @@ class DetectionResult(BaseModel):
     column_statistics: dict[str, ColumnStatistics] = Field(
         description="Column name to ``ColumnStatistics`` for that column; no column is marked transformed.",
     )
-    resolved_config: ReplacePiiConfig = Field(
-        description="Resolved PII configuration containing the plan used for detection. Stored as a deep copy.",
+    replacement_plan: PiiReplacementPlan = Field(
+        description="The plan whose columns were scanned for PII. Stored as a deep copy.",
     )
     detection_time_seconds: float = Field(
         ge=0,
         description="Wall-clock time for this detection call, in seconds, including plan resolution.",
     )
 
-    @field_validator("resolved_config")
+    @field_validator("replacement_plan")
     @classmethod
-    def _own_a_resolved_config_snapshot(cls, value: ReplacePiiConfig) -> ReplacePiiConfig:
-        if value.inline_plan is None:
-            raise InternalError("resolved_config must contain the detection plan")
+    def _own_a_plan_snapshot(cls, value: PiiReplacementPlan) -> PiiReplacementPlan:
         return value.model_copy(deep=True)

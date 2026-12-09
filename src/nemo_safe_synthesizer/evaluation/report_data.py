@@ -71,6 +71,8 @@ from ..config.evaluation_report_data import (
     WindowMembershipInferenceMetric,
 )
 from ..config.parameters import SafeSynthesizerParameters
+from ..config.replace_pii import PiiReplacementPlan
+from ..config.types import AUTO_STR
 from ..package_info import __version__
 from ..pii_replacer.planning.patterns import describe_pattern
 from ..pii_replacer.replacement.descriptions import SAMPLER_LABELS, describe_replacement
@@ -470,6 +472,21 @@ _DETECTION_LABELS = {
 }
 
 
+def _executed_plan(config: SafeSynthesizerParameters | None) -> PiiReplacementPlan | None:
+    """Return the replacement plan a run executed, built from its resolved ``data.columns``, or None.
+
+    Settings with an ``entity_type`` or ``replace`` still ``auto`` were never resolved, so no plan ran.
+    """
+    if config is None or not config.data.columns:
+        return None
+    columns = config.data.columns
+    if any(column.entity_type == AUTO_STR or column.replace == AUTO_STR for column in columns.values()):
+        return None
+    from ..data_processing.column_settings import replacement_plan
+
+    return replacement_plan(columns)
+
+
 def _pii_replacement(
     config: SafeSynthesizerParameters | None, datasets: EvaluationDatasets, replay: PIIReplay | None
 ) -> PIIReplacement | None:
@@ -478,15 +495,15 @@ def _pii_replacement(
     Counts come from the replacement run's column statistics, which describe the training split only.
     """
     settings = config.replace_pii if config is not None else None
-    # A plan is applied only once it is resolved inline; a path or auto-discovery means none was.
-    if settings is None or settings.inline_plan is None:
+    plan = _executed_plan(config)
+    # A plan is applied only once data.columns is resolved, which a run does before replacing.
+    if config is None or settings is None or plan is None:
         detected = replay is not None and (replay.pii_replay_data or replay.skipped_reason)
         if not detected and datasets.column_statistics is None:
             return None
         return PIIReplacement(
             replaced=False, columns=[], kept_columns=[], sampler=None, locale=None, seed=None, value_mappings={}
         )
-    plan = settings.inline_plan
     statistics = datasets.column_statistics or {}
     planned = {column.column_name: column for column in plan.columns_to_replace}
     training_columns = list(datasets.training.columns)
@@ -501,7 +518,7 @@ def _pii_replacement(
             PIIReplacementColumn(
                 column_name=name,
                 entity_type=str(column.entity_type.value),
-                replaced_with=describe_replacement(column, settings),
+                replaced_with=describe_replacement(column, settings, locale=config.data.replacement_locale),
                 pattern=column.pattern,
                 pattern_symbols=[PatternSymbol(symbol=symbol, meaning=meaning) for symbol, meaning in symbols],
                 depends_on=[
@@ -521,7 +538,7 @@ def _pii_replacement(
         columns=columns,
         kept_columns=[name for name in training_columns if name not in planned],
         sampler=SAMPLER_LABELS.get(settings.sampler.backend, settings.sampler.backend.value),
-        locale=settings.locale,
+        locale=config.data.replacement_locale,
         seed=settings.seed,
         value_mappings=to_json_safe({column: dict(values) for column, values in mapping.items()}),
     )

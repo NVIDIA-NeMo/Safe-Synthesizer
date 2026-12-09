@@ -30,6 +30,7 @@ from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
 )
+from ..config.types import AUTO_STR
 from ..data_processing.dataset import relax_numeric_bounds
 from ..data_processing.dataset_profile import DatasetProfile, read_saved_profile
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
@@ -219,8 +220,13 @@ class VllmBackend(GeneratorBackend):
         # at the cost of token counts being zero until the tokenizer is attached.
         self._dataset_profile = read_saved_profile(self.workdir.source_dataset.training)
         self._datetime_patterns = _datetime_patterns(self._dataset_profile)
+        self._datetime_bounds = _datetime_bounds(self.config)
         self.processor: Processor = create_processor(
-            self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
+            self.schema,
+            self.model_metadata,
+            self.config,
+            datetime_patterns=self._datetime_patterns,
+            datetime_bounds=self._datetime_bounds,
         )
         adapter_path = self.workdir.adapter_path if self.workdir.adapter_path else self.model_metadata.adapter_path
         self.lora_req = LoRARequest("lora", 1, str(adapter_path)) if adapter_path else None
@@ -309,6 +315,7 @@ class VllmBackend(GeneratorBackend):
             self.config,
             tokenizer=tokenizer,
             datetime_patterns=self._datetime_patterns,
+            datetime_bounds=self._datetime_bounds,
         )
 
     def _get_prompt_token_count(self) -> int:
@@ -804,6 +811,22 @@ class VllmBackend(GeneratorBackend):
                     extra={"ctx": {"error": f"{exc!r}"}},
                     exc_info=True,
                 )
+
+
+def _datetime_bounds(config: SafeSynthesizerParameters) -> dict[str, tuple[object, object]]:
+    """Return each DATETIME column's ``min_value`` and ``max_value`` from ``data.columns``, where either is set.
+
+    ``auto`` counts as no bound: a run measures the training range into ``data.columns`` before training.
+    """
+    bounds: dict[str, tuple[object, object]] = {}
+    for name, column in config.data.columns.items():
+        if column.value_type != ValueType.DATETIME:
+            continue
+        low = None if column.min_value == AUTO_STR else column.min_value
+        high = None if column.max_value == AUTO_STR else column.max_value
+        if low is not None or high is not None:
+            bounds[name] = (low, high)
+    return bounds
 
 
 def _datetime_patterns(profile: DatasetProfile | None) -> dict[str, str]:

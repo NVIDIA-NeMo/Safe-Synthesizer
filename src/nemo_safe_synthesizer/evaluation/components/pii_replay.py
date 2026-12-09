@@ -11,6 +11,7 @@ from numbers import Integral, Real
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from ...config.data import DEFAULT_REPLACEMENT_LOCALE
 from ...config.parameters import SafeSynthesizerParameters
 from ...config.replace_pii import EntityType
 from ...evaluation.components.component import Component
@@ -76,7 +77,8 @@ class PIIReplay(Component):
         """Compute PII replay counts from classified entity metadata."""
         pii_replay_entities = config.get("pii_replay_entities") if config else None
         pii_replay_columns = config.get("pii_replay_columns") if config else None
-        locale = config.get("replace_pii.locale") if config else None
+        # Phone numbers without a country code are read as PII replacement reads them: in data.locale, else en_US.
+        locale = (config.get("data.locale") or DEFAULT_REPLACEMENT_LOCALE) if config else None
         region = phone_region(locale) if isinstance(locale, str) else None
         statistics = evaluation_datasets.column_statistics or {}
         if not statistics and not pii_replay_columns:

@@ -86,8 +86,10 @@ def _time_series_report() -> MultimodalReport:
         )
 
     config = SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by="g"),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by="g",
+            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        ),
         evaluation=EvaluationParameters(
             mia_enabled=False,
             aia_enabled=False,

@@ -11,13 +11,9 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.artifacts.base.fields import FieldType
-from nemo_safe_synthesizer.config.columns import ValueType
-from nemo_safe_synthesizer.config.replace_pii import (
-    ConditioningColumn,
-    EntityType,
-    PiiColumnPlan,
-    PiiReplacementPlan,
-)
+from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
+from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.column_settings import check_column_names, resolve_column_settings
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
@@ -27,6 +23,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     quality_skip_reason,
     read_columns,
 )
+from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
 from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import column_roles
 from nemo_safe_synthesizer.evaluation.components.sqs_score import SQSScore
@@ -37,29 +34,38 @@ from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import Eval
 def _finalize(
     columns: Mapping[str, Sequence[object]],
     *,
-    plan: PiiReplacementPlan | None = None,
+    settings: Mapping[str, Mapping[str, object]] | None = None,
 ) -> DatasetProfile:
-    """Run ``read_columns`` and ``finalize_profile`` on a CSV-like input whose cells are all text, with blanks as empty strings."""
+    """Run ``read_columns`` and resolve the column settings on a CSV-like input whose cells are all text.
+
+    Blanks are empty strings. ``settings`` holds ``data.columns`` entries, by column name.
+    """
     text = pd.DataFrame(
         {name: ["" if value is None else str(value) for value in values] for name, values in columns.items()}
     )
     _, profile = read_columns(text, from_text=True)
-    return finalize_profile(profile, plan=plan)
+    user = _settings(settings)
+    check_column_names(user, profile_names(profile))
+    _, decided = resolve_column_settings(profile, user)
+    return decided
 
 
-def _plan() -> PiiReplacementPlan:
-    """A plan that replaces a name column, conditioned on a sex column, and rewrites a notes column."""
-    return PiiReplacementPlan(
-        columns_to_replace=[
-            PiiColumnPlan(
-                column_name="name",
-                entity_type=EntityType.FULL_NAME,
-                depends_on=[ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)],
-            ),
-            PiiColumnPlan(column_name="phone", entity_type=EntityType.PHONE_NUMBER),
-            PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
-        ]
-    )
+def _settings(settings: Mapping[str, Mapping[str, object]] | None) -> dict[str, ColumnSettings]:
+    return {name: ColumnSettings.model_validate(values) for name, values in (settings or {}).items()}
+
+
+def profile_names(profile: DatasetProfile) -> list[str]:
+    return [column.name for column in profile.columns]
+
+
+def _pii_settings() -> dict[str, dict[str, object]]:
+    """Settings that replace a name column, conditioned on a sex column, a phone column, and a notes column."""
+    return {
+        "name": {"entity_type": "full_name", "depends_on": ["sex"]},
+        "sex": {"entity_type": "gender"},
+        "phone": {"entity_type": "phone_number"},
+        "notes": {"entity_type": "free_text"},
+    }
 
 
 NOTES = [f"patient {i} said the visit went well today" for i in range(100)]
@@ -106,20 +112,29 @@ class TestCategorical:
         assert not profile["notes"].categorical
 
     def test_gender_is_always_categorical(self):
-        # A conditioning column of the plan keeps its values; gender is categorical even with many distinct values.
+        # A conditioning column keeps its values; gender is categorical even with many distinct values.
         sex = [f"s{i}" for i in range(100)]
         profile = _finalize(
-            {"name": ["Ann Lee"] * 100, "sex": sex, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan()
+            {"name": ["Ann Lee"] * 100, "sex": sex, "phone": ["555"] * 100, "notes": NOTES}, settings=_pii_settings()
         )
         assert profile["sex"].entity_type == "gender"
         assert profile["sex"].categorical
 
     def test_replaced_column_is_never_categorical(self):
         profile = _finalize(
-            {"name": ["Ann Lee"] * 100, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan()
+            {"name": ["Ann Lee"] * 100, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES},
+            settings=_pii_settings(),
         )
         assert profile["name"].replace
         assert not profile["name"].categorical
+
+    def test_user_override_wins(self):
+        profile = _finalize(
+            {"color": ["red", "green"] * 50, "code": [f"c{i}" for i in range(100)]},
+            settings={"color": {"categorical": False}, "code": {"categorical": True}},
+        )
+        assert not profile["color"].categorical
+        assert profile["code"].categorical
 
     def test_input_category_column_is_categorical(self):
         df = pd.DataFrame({"code": pd.Series([f"c{i}" for i in range(100)], dtype="category")})
@@ -136,7 +151,33 @@ class TestCategorical:
             }
         )
         _, profile = read_columns(df, from_text=False)
-        assert not finalize_profile(profile, plan=_plan())["name"].categorical
+        assert not finalize_profile(profile, settings=_settings(_pii_settings()))["name"].categorical
+
+    def test_categorical_true_on_replaced_column_is_a_config_error(self):
+        columns = {"name": ["Ann Lee"] * 100, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}
+        # replace is inferred from the entity type, so the combination is caught once it is decided.
+        settings = {**_pii_settings(), "name": {"entity_type": "full_name", "categorical": True}}
+        with pytest.raises(
+            ParameterError, match="categorical: true on a replaced column.*replace was inferred as true"
+        ):
+            _finalize(columns, settings=settings)
+        # Turning categorical off on a replaced column is allowed.
+        settings["name"] = {"entity_type": "full_name", "categorical": False}
+        assert not _finalize(columns, settings=settings)["name"].categorical
+
+    def test_categorical_true_on_a_kept_name_column_is_allowed(self):
+        doctors = ["Dr. Lee", "Dr. Chan"] * 50
+        profile = _finalize({"doctor": doctors}, settings={"doctor": {"entity_type": "full_name", "replace": False}})
+        assert profile["doctor"].categorical
+        assert not profile["doctor"].replace
+
+    def test_override_of_unknown_column_is_a_config_error(self):
+        with pytest.raises(ParameterError, match="not in the data"):
+            _finalize({"color": ["red"] * 10}, settings={"colour": {"categorical": True}})
+
+    def test_enum_values_make_a_column_categorical(self):
+        profile = _finalize({"code": [f"c{i}" for i in range(100)]}, settings={"code": {"enum_values": ["c1"]}})
+        assert profile["code"].categorical
 
 
 @pytest.mark.unit
@@ -156,7 +197,7 @@ class TestEvaluateQuality:
                 "visit": [f"2024-01-{i % 28 + 1:02d} 10:{i % 60:02d}" for i in range(100)],
                 "month": ["2024-01-01", "2024-02-01"] * 50,
             },
-            plan=_plan(),
+            settings=_pii_settings(),
         )
         scored = {column.name: column.evaluate_quality for column in profile.columns}
         assert scored == {
@@ -174,12 +215,18 @@ class TestEvaluateQuality:
         }
 
     def test_identifier_like_number_is_not_scored(self):
-        plan = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="id", entity_type=EntityType.UNIQUE_IDENTIFIER)]
-        )
-        profile = _finalize({"id": list(range(100))}, plan=plan)
+        profile = _finalize({"id": list(range(100))}, settings={"id": {"entity_type": "unique_identifier"}})
         assert profile["id"].entity_type == "unique_identifier"
         assert not profile["id"].evaluate_quality
+
+    def test_the_column_settings_override_the_default(self):
+        profile = _finalize(
+            {"visit": [f"2024-01-{i % 28 + 1:02d} 10:{i % 60:02d}" for i in range(100)], "age": list(range(100))},
+            settings={"visit": {"evaluate_quality": True}, "age": {"evaluate_quality": False}},
+        )
+        assert quality_skip_reason(profile["visit"]) is not None
+        assert profile["visit"].evaluate_quality
+        assert not profile["age"].evaluate_quality
 
     @pytest.mark.parametrize(
         ("value_type", "entity_type", "categorical", "reason"),
@@ -218,14 +265,17 @@ class TestNestedColumns:
 
 @pytest.mark.unit
 class TestEntityTypes:
-    def test_without_a_plan_long_text_is_free_text_and_the_rest_other(self):
+    def test_without_settings_long_text_is_free_text_and_the_rest_other(self):
         profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
         assert [column.entity_type for column in profile.columns] == ["free_text", "other", "other"]
-        assert not any(column.replace for column in profile.columns)
+        # Free text is replaced by default: the PII inside it is rewritten.
+        assert [column.name for column in profile.columns if column.replace] == ["notes"]
 
-    def test_the_plan_wins_over_the_free_text_rule(self):
+    def test_a_set_entity_type_wins_over_the_free_text_rule(self):
         names = [f"Mary Ann de la Cruz {i}" for i in range(100)]  # more than 2 spaces on average
-        profile = _finalize({"name": names, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan())
+        profile = _finalize(
+            {"name": names, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, settings=_pii_settings()
+        )
         assert profile["name"].entity_type == "full_name"
         assert profile["notes"].entity_type == "free_text"
         assert [column.name for column in profile.columns if column.replace] == ["name", "phone", "notes"]
@@ -240,6 +290,11 @@ class TestGenerationSchema:
         schema = make_json_schema(df, finalize_profile(profile))
         assert schema["properties"]["color"] == {"enum": ["green", "red"]}
         assert "enum" not in schema["properties"]["code"]
+
+        overridden = make_json_schema(
+            df, finalize_profile(profile, settings={"color": ColumnSettings(categorical=False)})
+        )
+        assert "enum" not in overridden["properties"]["color"]
 
     def test_columns_the_profile_lacks_are_profiled_from_the_data(self):
         df = pd.DataFrame({"color": ["red", "green"] * 50})

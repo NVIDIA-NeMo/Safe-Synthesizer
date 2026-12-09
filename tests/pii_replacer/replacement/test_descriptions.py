@@ -26,8 +26,8 @@ _EXAMPLE_PATTERNS = {
 _REPLACEABLE = [entity for entity in ENTITIES if entity.action is not EntityAction.IDENTIFY_ONLY]
 
 
-def _settings(backend: PiiSamplerBackend = PiiSamplerBackend.NEMOTRON_PERSONAS, locale: str = "en_US"):
-    return ReplacePiiConfig(locale=locale, sampler=PiiSamplerConfig(backend=backend))
+def _settings(backend: PiiSamplerBackend = PiiSamplerBackend.NEMOTRON_PERSONAS):
+    return ReplacePiiConfig(sampler=PiiSamplerConfig(backend=backend))
 
 
 def _pattern(entity_type: EntityType, syntax: PatternSyntax) -> str:
@@ -83,5 +83,5 @@ def test_phone_number_keeps_the_country_code_and_area_code(pattern: str | None, 
 def test_street_uses_faker_outside_en_us() -> None:
     column = PiiColumnPlan(column_name="address", entity_type=EntityType.STREET_ADDRESS)
 
-    assert describe_replacement(column, _settings(locale="en_US")).startswith("Street sampled from Nemotron Personas")
-    assert describe_replacement(column, _settings(locale="fr_FR")).startswith("Street sampled from Faker")
+    assert describe_replacement(column, _settings(), locale="en_US").startswith("Street sampled from Nemotron Personas")
+    assert describe_replacement(column, _settings(), locale="fr_FR").startswith("Street sampled from Faker")

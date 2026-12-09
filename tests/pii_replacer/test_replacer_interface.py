@@ -64,16 +64,27 @@ def _use_fake_gliner2(monkeypatch: pytest.MonkeyPatch, model: object) -> None:
     monkeypatch.setitem(sys.modules, "gliner2", SimpleNamespace(GLiNER2=FakeGliner2))
 
 
+_FAKER = ReplacePiiConfig(sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER))
+
+
+def _plan(*columns: PiiColumnPlan) -> PiiReplacementPlan:
+    return PiiReplacementPlan(columns_to_replace=list(columns))
+
+
+def _replacer(
+    plan: PiiReplacementPlan, config: ReplacePiiConfig = _FAKER, *, locale: str | None = None
+) -> TabularPiiReplacer:
+    return TabularPiiReplacer(config, plan=plan, data_config=DataParameters(locale=locale))
+
+
 @pytest.mark.unit
 class TestTabularPiiReplacerInterface:
-    def test_constructor_has_only_the_public_configuration_inputs(self) -> None:
+    def test_constructor_takes_the_settings_and_the_plan_to_execute(self) -> None:
         signature = inspect.signature(TabularPiiReplacer)
 
-        assert list(signature.parameters) == ["config", "data_config", "time_series", "inference"]
+        assert list(signature.parameters) == ["config", "plan", "data_config"]
+        assert signature.parameters["plan"].kind is inspect.Parameter.KEYWORD_ONLY
         assert signature.parameters["data_config"].kind is inspect.Parameter.KEYWORD_ONLY
-        assert signature.parameters["time_series"].default is None
-        assert signature.parameters["inference"].kind is inspect.Parameter.KEYWORD_ONLY
-        assert signature.parameters["inference"].default is None
 
     def test_replacement_map_capture_is_keyword_only_and_off_by_default(self) -> None:
         parameter = inspect.signature(TabularPiiReplacer.replace).parameters["capture_replacement_map"]
@@ -84,169 +95,107 @@ class TestTabularPiiReplacerInterface:
     def test_empty_plan_returns_a_copy_without_mutating_the_caller_dataframe(self) -> None:
         dataframe = pd.DataFrame({"email": ["ada@example.com"]}, index=[7])
         original = dataframe.copy(deep=True)
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER), replacement_plan=PiiReplacementPlan()
-        )
-        replacer = TabularPiiReplacer(config, data_config=DataParameters())
 
-        result = replacer.replace(dataframe)
+        result = _replacer(PiiReplacementPlan()).replace(dataframe)
 
         pd.testing.assert_frame_equal(dataframe, original)
         pd.testing.assert_frame_equal(result.transformed_df, original)
         assert result.transformed_df is not dataframe
         assert result.generation_statistics.generated_replacement_count == 0
 
-    def test_locale_and_seed_come_from_replace_pii(self) -> None:
+    def test_seed_comes_from_replace_pii_and_locale_from_data(self) -> None:
         dataframe = pd.DataFrame({"name": [f"Person {row}" for row in range(20)]})
-        plan = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="name", entity_type=EntityType.LAST_NAME)],
-        )
+        plan = _plan(PiiColumnPlan(column_name="name", entity_type=EntityType.LAST_NAME))
 
-        def replaced(**settings: object) -> list[str]:
-            config = ReplacePiiConfig.model_validate(
-                {"sampler": {"backend": "faker"}, "replacement_plan": plan, **settings}
-            )
-            return (
-                TabularPiiReplacer(config, data_config=DataParameters())
-                .replace(dataframe)
-                .transformed_df["name"]
-                .tolist()
-            )
+        def replaced(seed: int, locale: str | None = None) -> list[str]:
+            config = _FAKER.model_copy(update={"seed": seed})
+            return _replacer(plan, config, locale=locale).replace(dataframe).transformed_df["name"].tolist()
 
-        assert replaced(seed=7) == replaced(seed=7)
-        assert replaced(seed=7) != replaced(seed=8)
-        assert replaced(seed=7, locale="ru_RU") != replaced(seed=7)
-        assert any(not name.isascii() for name in replaced(seed=7, locale="ru_RU"))
+        assert replaced(7) == replaced(7)
+        assert replaced(7) != replaced(8)
+        assert replaced(7, "ru_RU") != replaced(7)
+        assert any(not name.isascii() for name in replaced(7, "ru_RU"))
 
-    def test_generators_receive_the_text_form_that_patterns_were_validated_against(self) -> None:
+    def test_generators_receive_the_text_form_of_the_values(self) -> None:
         dataframe = pd.DataFrame({"dob": pd.to_datetime(["2000-01-01", "1990-05-17"]), "id": [1.5, 2.25]})
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%Y-%m-%d"),
-                    PiiColumnPlan(column_name="id", entity_type=EntityType.UNIQUE_IDENTIFIER),
-                ],
-            ),
+        plan = _plan(
+            PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%Y-%m-%d"),
+            PiiColumnPlan(column_name="id", entity_type=EntityType.UNIQUE_IDENTIFIER),
         )
 
-        result = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+        result = _replacer(plan).replace(dataframe)
 
         assert result.transformed_df["dob"].str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
         assert result.transformed_df["id"].tolist()[0].count(".") == 1
         assert result.transformed_df["id"].str.fullmatch(r"\d\.\d|\d\.\d{2}").all()
 
-    def test_supplied_plan_below_pattern_coverage_warns_and_replaces_every_value(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
+    def test_a_pattern_covering_some_values_still_writes_every_value_in_it(self) -> None:
+        # Coverage is checked when the columns are resolved; replacement writes every value in the pattern.
         phones = [f"555-{row:04d}" for row in range(90)] + [f"(555) {row:03d}-0000" for row in range(10)]
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(column_name="phone", entity_type=EntityType.PHONE_NUMBER, pattern="###-####")
-                ],
-            ),
-        )
+        plan = _plan(PiiColumnPlan(column_name="phone", entity_type=EntityType.PHONE_NUMBER, pattern="###-####"))
 
-        with caplog.at_level(logging.WARNING):
-            result = TabularPiiReplacer(config, data_config=DataParameters()).replace(pd.DataFrame({"phone": phones}))
+        result = _replacer(plan).replace(pd.DataFrame({"phone": phones}))
 
-        assert "pattern '###-####' covers only 90.0% of non-null values" in caplog.text
         replaced = result.transformed_df["phone"].tolist()
         assert all(re.fullmatch(r"[0-9]{3}-[0-9]{4}", value) for value in replaced)
         assert all(new != old for new, old in zip(replaced, phones, strict=True))
 
-    def test_replace_executes_an_explicit_structured_plan(self) -> None:
+    def test_replace_executes_a_structured_plan_reproducibly(self) -> None:
         dataframe = pd.DataFrame({"identifier": ["USER-001", "USER-002"]}, index=[3, 3])
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(
-                        column_name="identifier",
-                        entity_type=EntityType.UNIQUE_IDENTIFIER,
-                        pattern="USER-###",
-                    )
-                ],
-            ),
+        plan = _plan(
+            PiiColumnPlan(column_name="identifier", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="USER-###")
         )
 
-        first = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
-        # The seed drawn for the first run is saved in its resolved configuration and reproduces it.
+        first = _replacer(plan).replace(dataframe)
+        # The seed drawn for the first run is saved in its configuration and reproduces it.
         assert first.resolved_config.seed is not None
-        second = TabularPiiReplacer(first.resolved_config, data_config=DataParameters()).replace(dataframe)
+        second = _replacer(plan, first.resolved_config).replace(dataframe)
 
         assert first.transformed_df.equals(second.transformed_df)
         assert first.transformed_df.index.tolist() == [3, 3]
         assert first.transformed_df["identifier"].str.fullmatch(r"USER-\d{3}").all()
         assert first.generation_statistics.generated_replacement_count == 2
-        assert first.resolved_config.inline_plan == config.inline_plan
-        assert first.resolved_config.inline_plan is not None
-        assert first.resolved_config.inline_plan.data_to_sampler_value_mapping == {}
+        assert first.replacement_plan == plan
         assert first.replacement_map is None
 
     def test_replace_can_capture_sensitive_replacement_provenance(self) -> None:
         dataframe = pd.DataFrame({"identifier": ["USER-001"]})
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(
-                        column_name="identifier",
-                        entity_type=EntityType.UNIQUE_IDENTIFIER,
-                        pattern="USER-###",
-                    )
-                ],
-            ),
+        plan = _plan(
+            PiiColumnPlan(column_name="identifier", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="USER-###")
         )
 
-        result = TabularPiiReplacer(config, data_config=DataParameters()).replace(
-            dataframe,
-            capture_replacement_map=True,
-        )
+        result = _replacer(plan).replace(dataframe, capture_replacement_map=True)
 
         assert result.replacement_map is not None
         assert result.replacement_map.structured[0].original_value == "USER-001"
         assert result.replacement_map.structured[0].replacement_value == result.transformed_df.at[0, "identifier"]
 
-    def test_replace_executes_an_explicit_free_text_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_replace_executes_a_free_text_plan(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dataframe = pd.DataFrame({"notes": ["Ada called"]})
         original = dataframe.copy(deep=True)
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT)],
-            ),
-        )
-
         _use_fake_gliner2(monkeypatch, _FakeGlinerModel())
 
-        result = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+        result = _replacer(_plan(PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT))).replace(
+            dataframe
+        )
 
         pd.testing.assert_frame_equal(dataframe, original)
         assert result.transformed_df["notes"].iloc[0] != "Ada called"
         assert result.transformed_df["notes"].iloc[0].endswith(" called")
 
-    @pytest.mark.parametrize(("locale", "searched"), [("en_US", True), ("fr_FR", False)])
+    @pytest.mark.parametrize(("locale", "searched"), [(None, True), ("en_US", True), ("fr_FR", False)])
     def test_find_and_replace_runs_only_for_en_us(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, locale: str, searched: bool
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, locale: str | None, searched: bool
     ) -> None:
         dataframe = pd.DataFrame({"first_name": ["Adeline"], "notes": ["Adeline called"]})
-        config = ReplacePiiConfig(
-            locale=locale,
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(column_name="first_name", entity_type=EntityType.FIRST_NAME),
-                    PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
-                ],
-            ),
+        plan = _plan(
+            PiiColumnPlan(column_name="first_name", entity_type=EntityType.FIRST_NAME),
+            PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
         )
         _use_fake_gliner2(monkeypatch, _NoSpanGlinerModel())
 
         with caplog.at_level(logging.WARNING):
-            result = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+            result = _replacer(plan, locale=locale).replace(dataframe)
 
         assert ("Adeline" not in result.transformed_df["notes"].iloc[0]) is searched
         assert ("Skipping free_text_detection.find_and_replace" in caplog.text) is not searched
@@ -255,23 +204,18 @@ class TestTabularPiiReplacerInterface:
         # The fake detector finds the leading "Ada"; "Adeline" is found only by matching row 0's first name.
         dataframe = pd.DataFrame({"first_name": ["Adeline", "Ada"], "notes": ["Ada met Adeline", "Ada left"]})
         original = dataframe.copy(deep=True)
-        config = ReplacePiiConfig(
-            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[
-                    PiiColumnPlan(column_name="first_name", entity_type=EntityType.FIRST_NAME),
-                    PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
-                ],
-            ),
+        plan = _plan(
+            PiiColumnPlan(column_name="first_name", entity_type=EntityType.FIRST_NAME),
+            PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
         )
         _use_fake_gliner2(monkeypatch, _FakeGlinerModel())
-        replacer = TabularPiiReplacer(config, data_config=DataParameters())
+        replacer = _replacer(plan)
 
         detected = replacer.detect(dataframe)
         replaced = replacer.replace(dataframe)
 
         pd.testing.assert_frame_equal(dataframe, original)
-        assert detected.resolved_config.inline_plan == replaced.resolved_config.inline_plan
+        assert detected.replacement_plan == replaced.replacement_plan == plan
         for column_name, statistics in detected.column_statistics.items():
             assert statistics.detected_entity_counts == replaced.column_statistics[column_name].detected_entity_counts
             assert statistics.detected_entity_values == replaced.column_statistics[column_name].detected_entity_values
@@ -292,7 +236,8 @@ class TestTransformResult:
         result = TransformResult(
             transformed_df=dataframe,
             column_statistics={},
-            resolved_config=ReplacePiiConfig(replacement_plan=plan),
+            resolved_config=ReplacePiiConfig(),
+            replacement_plan=plan,
             generation_statistics=generation_statistics,
             replacement_time_seconds=0.25,
         )
@@ -325,7 +270,8 @@ class TestTransformResult:
         values: dict[str, object] = {
             "transformed_df": pd.DataFrame(),
             "column_statistics": {},
-            "resolved_config": ReplacePiiConfig(replacement_plan=PiiReplacementPlan()),
+            "resolved_config": ReplacePiiConfig(),
+            "replacement_plan": PiiReplacementPlan(),
             "generation_statistics": {
                 "generated_replacement_count": 1,
                 "generator_time_seconds": 0.1,
@@ -339,47 +285,35 @@ class TestTransformResult:
 
         assert exc_info.value.errors()[0]["type"] == "greater_than_equal"
 
-    def test_result_keeps_its_own_copy_of_the_executed_config(self) -> None:
+    def test_result_keeps_its_own_copy_of_the_executed_plan(self) -> None:
         email = PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)
-        config = ReplacePiiConfig(replacement_plan=PiiReplacementPlan(columns_to_replace=[email]))
+        plan = PiiReplacementPlan(columns_to_replace=[email])
 
-        result = _result(config)
-        assert config.inline_plan is not None
-        config.inline_plan.columns_to_replace.clear()
+        result = TransformResult(
+            transformed_df=pd.DataFrame(),
+            column_statistics={},
+            resolved_config=ReplacePiiConfig(),
+            replacement_plan=plan,
+            generation_statistics=ReplacementGenerationStatistics(
+                generated_replacement_count=0, generator_time_seconds=0.0
+            ),
+            replacement_time_seconds=0.0,
+        )
+        plan.columns_to_replace.clear()
 
         assert result.replacement_plan.columns_to_replace == [email]
-        assert result.resolved_config.inline_plan == result.replacement_plan
 
-    def test_result_requires_a_concrete_executed_plan(self) -> None:
-        with pytest.raises(InternalError, match="must contain the executed replacement plan"):
-            _result(ReplacePiiConfig())
-
-    def test_result_rejects_a_separate_replacement_plan(self) -> None:
-        config = ReplacePiiConfig(replacement_plan=PiiReplacementPlan())
-
+    def test_result_requires_the_executed_plan(self) -> None:
         with pytest.raises(ValidationError, match="replacement_plan"):
             TransformResult.model_validate(
                 {
                     "transformed_df": pd.DataFrame(),
                     "column_statistics": {},
-                    "replacement_plan": PiiReplacementPlan(),
-                    "resolved_config": config,
+                    "resolved_config": ReplacePiiConfig(),
                     "generation_statistics": {"generated_replacement_count": 0, "generator_time_seconds": 0.0},
                     "replacement_time_seconds": 0.0,
                 }
             )
-
-
-def _result(config: ReplacePiiConfig) -> TransformResult:
-    return TransformResult(
-        transformed_df=pd.DataFrame(),
-        column_statistics={},
-        resolved_config=config,
-        generation_statistics=ReplacementGenerationStatistics(
-            generated_replacement_count=0, generator_time_seconds=0.0
-        ),
-        replacement_time_seconds=0.0,
-    )
 
 
 @pytest.mark.unit
