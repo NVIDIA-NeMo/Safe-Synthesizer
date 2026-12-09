@@ -25,6 +25,7 @@ def test_nss_timeseries_train_and_generate(fixture_local_tinyllama_dir, fixture_
     """Train and generate through the TimeseriesBackend with inline stub data."""
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model=str(fixture_local_tinyllama_dir),
         num_input_records_to_sample=10,
         num_records=5,
