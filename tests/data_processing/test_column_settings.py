@@ -242,12 +242,16 @@ class TestReplacementPlan:
 
     def test_a_dependency_on_a_kept_name_column_is_a_config_error(self):
         settings = self._settings()
-        settings["phone"] = settings["phone"].model_copy(update={"entity_type": EntityType.EMAIL, "depends_on": ["doctor"]})
+        settings["phone"] = settings["phone"].model_copy(
+            update={"entity_type": EntityType.EMAIL, "depends_on": ["doctor"]}
+        )
         with pytest.raises(ParameterError, match="data.columns:.*doctor"):
             replacement_plan(settings)
 
     def test_auto_sampler_values_resolve_to_the_mapping_or_empty(self):
-        settings = with_sampler_values(_settings({"race": {}, "sex": {"sampler_values": {"F": ["female"]}}}), {"race": {"Asian": ["east asian"]}})
+        settings = with_sampler_values(
+            _settings({"race": {}, "sex": {"sampler_values": {"F": ["female"]}}}), {"race": {"Asian": ["east asian"]}}
+        )
         assert settings["race"].sampler_values == {"Asian": ["east asian"]}
         assert settings["sex"].sampler_values == {"F": ["female"]}
 
@@ -306,7 +310,9 @@ class TestGenerationReadsAllowedValues:
         schema = make_json_schema(df, settings=_settings({"color": {"enum_values": None}}))
         assert "enum" not in schema["properties"]["color"]
 
-    @pytest.mark.parametrize(("value", "accepted"), [("2024-01-15", True), ("2023-12-31", False), ("2024-03-01", False)])
+    @pytest.mark.parametrize(
+        ("value", "accepted"), [("2024-01-15", True), ("2023-12-31", False), ("2024-03-01", False)]
+    )
     def test_generated_dates_outside_the_range_are_rejected(self, value: str, accepted: bool):
         schema = {
             "type": "object",
