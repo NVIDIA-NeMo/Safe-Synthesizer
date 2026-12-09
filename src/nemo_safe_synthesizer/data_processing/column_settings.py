@@ -70,6 +70,7 @@ __all__ = [
 
 logger = get_logger(__name__)
 
+
 @dataclass(frozen=True)
 class Classification:
     """What LLM classification decided for the columns it saw; empty when it didn't run.
@@ -234,7 +235,11 @@ def _check_inferred_combinations(name: str, settings: ColumnSettings, user: Colu
     for broken in banned_combinations(settings):
         involved = [field_name for field_name in broken.rule.fields if field_name in inferred]
         note = (
-            " (" + ", ".join(f"{field_name} was inferred as {_shown(getattr(settings, field_name))}" for field_name in involved) + ")"
+            " ("
+            + ", ".join(
+                f"{field_name} was inferred as {_shown(getattr(settings, field_name))}" for field_name in involved
+            )
+            + ")"
             if involved
             else ""
         )

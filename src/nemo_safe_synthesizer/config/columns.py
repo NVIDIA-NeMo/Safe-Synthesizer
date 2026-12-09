@@ -382,9 +382,7 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
     BannedCombination(
         name="entity_value_type",
         fields=("entity_type", "value_type"),
-        applies=lambda s: (
-            ValueType(cast(str, s.value_type)) not in ENTITY_VALUE_TYPES[cast(EntityType, s.entity_type)]
-        ),
+        applies=lambda s: ValueType(cast(str, s.value_type)) not in ENTITY_VALUE_TYPES[cast(EntityType, s.entity_type)],
         explain=lambda s: (
             f"entity_type {cast(EntityType, s.entity_type).value!r} on a column with value_type {cast(str, s.value_type)}; "
             f"{cast(EntityType, s.entity_type).value} allows value types "
@@ -454,7 +452,9 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
             and s.replace is not True
             and s.value_type != ValueType.TEXT
         ),
-        explain=lambda s: f"min_str_length or max_str_length on a column with value_type {cast(str, s.value_type)}; they bound text",
+        explain=lambda s: (
+            f"min_str_length or max_str_length on a column with value_type {cast(str, s.value_type)}; they bound text"
+        ),
     ),
 )
 """Combinations of column settings that can't hold together.
@@ -482,9 +482,7 @@ def banned_combinations(settings: ColumnSettings) -> list[BrokenCombination]:
             continue
         if bounds and all(getattr(settings, name) == AUTO_STR for name in bounds):
             continue
-        view = settings.model_copy(
-            update={name: None for name in bounds if getattr(settings, name) == AUTO_STR}
-        )
+        view = settings.model_copy(update={name: None for name in bounds if getattr(settings, name) == AUTO_STR})
         if rule.applies(view):
             broken.append(BrokenCombination(rule=rule, message=rule.explain(view)))
     return broken
