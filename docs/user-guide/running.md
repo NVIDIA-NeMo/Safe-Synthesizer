@@ -322,10 +322,11 @@ safe-synthesizer run replace-pii \
   --output-file pii_replaced.csv
 ```
 
-Add `--plan-only` to write the replacement plan for review without replacing
-any rows. Both forms write `pii_replacement_plan.yaml` and
-`safe-synthesizer-config.yaml` to the run directory. See
-[Customizing PII Replacement](customize-pii-replacement.md#review-and-reuse-the-plan)
+Add `--plan-only` to write every column's resolved settings for review without
+replacing any rows. Both forms write `column_settings.yaml` and
+`safe-synthesizer-config.yaml`, whose `data.columns` names it, to the run
+directory. See
+[Customizing PII Replacement](customize-pii-replacement.md#review-and-reuse-the-column-settings)
 for the review workflow and SDK equivalents.
 
 ### `run --validate`
@@ -1082,7 +1083,7 @@ See [Configuration Reference -- Evaluation](configuration.md#evaluation) for the
     Time series synthesis is an experimental feature. APIs and behavior may
     change between releases.
 
-Enable time series mode by setting `time_series.is_timeseries: true` and
+Enable time series mode by setting `data.time_series.is_timeseries: true` and
 providing timestamp configuration. Use `data.group_training_examples_by` to
 group records by entity (e.g., sensor ID) and `data.order_training_examples_by`
 to sort within groups.
@@ -1091,9 +1092,9 @@ to sort within groups.
 
     ```bash
     safe-synthesizer run \
-      --time_series__is_timeseries true \
-      --time_series__timestamp_column timestamp \
-      --time_series__timestamp_interval_seconds 60 \
+      --data__time_series__is_timeseries true \
+      --data__time_series__timestamp_column timestamp \
+      --data__time_series__timestamp_interval_seconds 60 \
       --data__group_training_examples_by sensor_id \
       --data-source sensor_data.csv
     ```
