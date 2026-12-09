@@ -341,9 +341,10 @@ This section records how it is implemented.
 
 Plans and sampler mappings are resolved against the full input. Holdout runs
 next, and only the training split is replaced, so evaluation keeps the original
-training and test data. `ReplacePiiConfig.schema_version` is `3`; an omitted
-version is read as `3`, and the version is written whenever the configuration
-is serialized. v2 `globals` and `steps` are rejected.
+training and test data. The top-level `schema_version` is `4`, continuing the
+earlier `replace_pii.schema_version` (`3`); an omitted version is read as `4`,
+and the version is written whenever the configuration is serialized. v2
+`globals` and `steps` are rejected.
 
 ### Discovery requests
 
