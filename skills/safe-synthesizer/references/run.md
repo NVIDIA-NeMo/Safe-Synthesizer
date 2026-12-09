@@ -18,26 +18,27 @@ Read first:
   for cache, endpoint, WandB, and offline environment variables.
 - `docs/user-guide/customize-pii-replacement.md` or the
   [published PII customization guide](https://nvidia-nemo.github.io/Safe-Synthesizer/user-guide/customize-pii-replacement/)
-  for reviewing the PII replacement plan, samplers, and the planning LLM.
+  for reviewing the column settings (`data.columns`), samplers, and the classification LLM.
 
 Before the first run with PII replacement (on by default), check whether the
-Nemotron-Personas dataset for `replace_pii.locale` exists under
+Nemotron-Personas dataset for `data.locale` (`en_US` when unset) exists under
 `${HOME}/.data-designer/managed-assets/datasets/` (or `$NSS_NEMOTRON_PERSONAS_PATH/datasets/`).
 If it is missing, NSS replaces names with Faker instead; tell the user and offer
 the download steps in the getting started guide's "Optional Nemotron-Personas
 Data" section, which need an NGC API key.
 
-Free-text PII detection, and automatic PII planning without
-`NSS_INFERENCE_ENDPOINT`, need a CUDA GPU. If PyTorch
+Free-text PII detection, and LLM classification of columns without
+`NSS_INFERENCE_ENDPOINT`, need a CUDA GPU. LLM classification runs whether PII
+replacement is on or off; `column_classification.use_llm: false` turns it off. If PyTorch
 reports none from an agent sandbox, run the command where `nvidia-smi` lists the GPU rather than
 assuming the machine has none.
 
-When the user plans or replaces PII repeatedly, such as `run replace-pii`,
-`plan_pii_replacement()`, or `replace_pii()` while refining a plan, each run
-starts the planning model's vLLM server again, which takes about a minute and a
+When the user resolves column settings or replaces PII repeatedly, such as
+`run replace-pii --plan-only`, `plan_columns()`, or `replace_pii()` while refining
+`column_settings.yaml`, each run starts the classification model's vLLM server again, which takes about a minute and a
 half. Suggest starting one server with `vllm serve` and reusing it, following
 "Reuse one server across runs" in `docs/user-guide/customize-pii-replacement.md`.
-Copy the `vllm serve` flags from the bundled profile the user plans with, under
+Copy the `vllm serve` flags from the bundled profile the user classifies with, under
 `src/nemo_safe_synthesizer/pii_replacer/local_inference/profiles/`. With an
 endpoint NSS applies none of the profile's settings, so also set
 `NSS_INFERENCE_TIMEOUT` and `NSS_INFERENCE_REQUEST_OPTIONS` to the profile's
