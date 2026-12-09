@@ -82,8 +82,11 @@ def excluded(path: str, patterns: Sequence[str]) -> bool:
         if "/" not in pattern:
             if any(fnmatchcase(candidate.name, pattern) for candidate in candidates):
                 return True
-        elif any(fnmatchcase(c.as_posix(), form) for c in candidates for form in _globstar(pattern.rstrip("/"))):
-            return True
+            continue
+        forms = _globstar(pattern.rstrip("/"))
+        for candidate in candidates:
+            if any(fnmatchcase(candidate.as_posix(), form) for form in forms):
+                return True
     return False
 
 
@@ -137,7 +140,11 @@ def _globstar(pattern: str) -> set[str]:
     head, separator, tail = pattern.partition("**/")
     if not separator:
         return {pattern}
-    return {head + prefix + rest for rest in _globstar(tail) for prefix in ("**/", "")}
+    forms = set()
+    for rest in _globstar(tail):
+        forms.add(head + "**/" + rest)
+        forms.add(head + rest)
+    return forms
 
 
 @dataclass(frozen=True)
@@ -267,7 +274,9 @@ class Snapshot:
         if self.in_git:
             signed = {PurePosixPath(name).parent for name in self.listing if PurePosixPath(name).name == SIGNATURE}
         else:
-            parents = {parent for name in selected for parent in PurePosixPath(name).parents}
+            parents: set[PurePosixPath] = set()
+            for name in selected:
+                parents.update(PurePosixPath(name).parents)
             signed = {parent for parent in parents if (self.base / parent / SIGNATURE).is_file()}
         nearest = {name: next((p for p in PurePosixPath(name).parents if p in signed), None) for name in selected}
         return {name: (parent / SIGNATURE).as_posix() for name, parent in nearest.items() if parent is not None}

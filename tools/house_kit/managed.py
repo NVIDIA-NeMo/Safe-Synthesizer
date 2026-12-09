@@ -5,6 +5,7 @@
 import json
 import re
 from collections.abc import Mapping, Sequence
+from itertools import chain
 from typing import Any
 
 from . import InputError
@@ -44,7 +45,7 @@ IGNORE_MARKERS = (
     ("# BEGIN managed: house", "# END managed: house"),
 )
 
-_IGNORE_DELIMITERS = frozenset(marker for pair in IGNORE_MARKERS for marker in pair)
+_IGNORE_DELIMITERS = frozenset(chain.from_iterable(IGNORE_MARKERS))
 
 
 def _ignore_block_span(lines: Sequence[str]) -> slice | None:
@@ -57,8 +58,7 @@ def _ignore_block_span(lines: Sequence[str]) -> slice | None:
             return None
         case [(first, begin), (last, end)] if (begin, end) in IGNORE_MARKERS:
             return slice(first, last + 1)
-        case _:
-            raise InputError("ignore-block-malformed", "malformed managed ignore block in .gitignore")
+    raise InputError("ignore-block-malformed", "malformed managed ignore block in .gitignore")
 
 
 def managed_block(content: bytes | None, entries: bytes) -> bytes:

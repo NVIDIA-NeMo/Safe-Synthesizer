@@ -5,7 +5,7 @@
 # it with an internal tool, house, which writes this file; contributors never need to run it.
 # source_commit identifies the baseline version applied. Do not edit.
 schema_version = 2
-source_commit = "a845319bea5fa7a1a3cef954acad69f30f8851ea" # pragma: allowlist secret
+source_commit = "0efd91d2c8f4a53a7f95b1241b7f13f8a4659b52" # pragma: allowlist secret
 profile = "public"
 # exclusions lists the Ruff exclusions house derived, which it removes once they stop applying.
 exclusions = [

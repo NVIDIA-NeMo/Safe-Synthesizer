@@ -19,7 +19,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from . import Finding, InputError
-from .markdown import FRONT_MATTER, MARKDOWN, body_start, fences, physical_lines
+from .markdown import FRONT_MATTER, MARKDOWN, body_start, fenced_indexes, physical_lines
 
 NAME = "spdx"
 BOM = "﻿"
@@ -144,7 +144,7 @@ def attribution_lines(text: str, suffix: str) -> tuple[list[str], list[str]]:
     if suffix in MARKDOWN:
         lines = physical_lines(text)[:CHECKED_LINES]
         matter = body_start(text)
-        code = {index for fence in fences(lines, start=matter) for index in range(fence.start, fence.stop)}
+        code = fenced_indexes(lines, start=matter)
         if suffix != ".mdx":
             code |= _indented_code(lines, code | set(range(matter)))
         prefix, end = STYLES[suffix].prefix.strip(), STYLES[suffix].suffix.strip()

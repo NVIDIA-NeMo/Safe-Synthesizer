@@ -59,6 +59,14 @@ def fences(lines: Sequence[str], *, start: int = 0) -> list[Fence]:
     return found
 
 
+def fenced_indexes(lines: Sequence[str], *, start: int) -> set[int]:
+    """Collect the zero-based line indexes inside fences, including their delimiters."""
+    indexes: set[int] = set()
+    for fence in fences(lines, start=start):
+        indexes.update(range(fence.start, fence.stop))
+    return indexes
+
+
 def _template_line(line: str) -> bool:
     """Whether a line opens with a Jinja statement, or with a Jinja comment that closes on it.
 
@@ -73,5 +81,5 @@ def template_lines(data: bytes) -> list[int]:
     """The 1-based lines outside fences that open with a Jinja statement or comment."""
     text = data.decode()
     lines = physical_lines(text)
-    fenced = {index for fence in fences(lines, start=body_start(text)) for index in range(fence.start, fence.stop)}
+    fenced = fenced_indexes(lines, start=body_start(text))
     return [index + 1 for index, line in enumerate(lines) if index not in fenced and _template_line(line)]
