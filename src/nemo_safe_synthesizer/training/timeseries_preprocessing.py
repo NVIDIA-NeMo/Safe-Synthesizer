@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pandas as pd
 
 from ..config import SafeSynthesizerParameters
+from ..config.types import AUTO_STR
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
 from ..data_processing.timeseries_validation import (
     resolve_timeseries_routing,
@@ -78,7 +81,7 @@ def process_timeseries_data(
     if routing is None:
         return training_df, config, None
 
-    ts_config = config.time_series
+    ts_config = config.data.time_series
     metadata = routing.timeseries_metadata
     if metadata is not None and metadata.flexible is not None:
         training_df, group_column = prepare_flexible_timeseries_data(
@@ -115,8 +118,8 @@ def process_timeseries_data(
     ts_config.timestamp_column = validation.timestamp_column
     ts_config.timestamp_format = validation.timestamp_format
     ts_config.timestamp_interval_seconds = validation.timestamp_interval_seconds
-    ts_config.start_timestamp = validation.start_timestamp
-    ts_config.stop_timestamp = validation.stop_timestamp
+    ts_config.start_timestamp = _bound_or(config, "min_value", validation.start_timestamp, validation.timestamp_format)
+    ts_config.stop_timestamp = _bound_or(config, "max_value", validation.stop_timestamp, validation.timestamp_format)
     is_elapsed_time = validation.is_elapsed_time
     logger.info(f"Resolved time-series timestamp format: {validation.timestamp_format}")
     if validation.timestamp_interval_seconds is not None:
@@ -143,3 +146,34 @@ def process_timeseries_data(
         validation.timestamp_column,
     )
     return training_df, config, metadata
+
+
+def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, timestamp_format: str) -> str:
+    """Return the timestamp column's ``min_value`` or ``max_value`` from ``data.columns`` when it moves the range.
+
+    A bound NSS measured on the training split is the same moment as ``computed``, which every group
+    shares, so ``computed`` is kept as it is written. A bound the user set to another moment, written
+    in the column's pattern or as ISO 8601 (or as a number for elapsed seconds), replaces it.
+    """
+    column = config.data.time_series.timestamp_column
+    settings = config.data.columns.get(column) if column is not None else None
+    value = getattr(settings, field, None) if settings is not None else None
+    if value is None or value == AUTO_STR:
+        return computed
+    if timestamp_format == "elapsed_seconds":
+        try:
+            bound = float(value)
+            return computed if float(computed) == bound else str(int(bound) if bound.is_integer() else bound)
+        except (TypeError, ValueError):
+            return computed
+    try:
+        moment = pd.Timestamp(datetime.strptime(str(value), timestamp_format))
+    except (TypeError, ValueError):
+        try:
+            moment = pd.Timestamp(str(value))
+        except (TypeError, ValueError):
+            logger.user.warning(
+                f"Ignoring data.columns.{column}.{field} {value!r}: it is not a date in the format {timestamp_format!r}"
+            )
+            return computed
+    return computed if pd.Timestamp(computed) == moment else str(moment)
