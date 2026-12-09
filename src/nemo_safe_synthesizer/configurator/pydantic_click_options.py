@@ -308,13 +308,19 @@ def _literal_value_types(args: set) -> set:
 
 
 class JsonObjectParamType(click.ParamType):
-    """Click type for a mapping field, given as a JSON object such as ``'{"gender": null}'``."""
+    """Click type for a mapping field, given as a JSON object such as ``'{"gender": null}'``.
+
+    A value ending in ``.yaml`` or ``.yml`` is passed on as a path, for fields such as ``data.columns``
+    that read their mapping from a file.
+    """
 
     name = "json-object"
 
-    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> dict[str, Any]:
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> dict[str, Any] | str:
         if isinstance(value, Mapping):
             return dict(value)
+        if isinstance(value, str) and value.lower().endswith((".yaml", ".yml")):
+            return value
         try:
             parsed = json.loads(value)
         except (json.JSONDecodeError, ValueError, TypeError):

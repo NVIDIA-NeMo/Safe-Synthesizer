@@ -195,7 +195,9 @@ class TestSafeSynthesizerParameters:
         with pytest.raises(ValidationError, match="not supported in time-series mode"):
             SafeSynthesizerParameters(
                 privacy=DifferentialPrivacyHyperparams(dp_enabled=True),
-                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time"),
+                data=DataParameters(
+                    time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time")
+                ),
             )
 
     @pytest.mark.parametrize(
@@ -214,8 +216,10 @@ class TestSafeSynthesizerParameters:
         so we let each example fill the context window instead.
         """
         params = SafeSynthesizerParameters(
-            data=DataParameters(max_sequences_per_example=max_seq_input),
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time"),
+            data=DataParameters(
+                max_sequences_per_example=max_seq_input,
+                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time"),
+            ),
         )
         assert params.data.max_sequences_per_example == expected
 
@@ -246,7 +250,7 @@ class TestSafeSynthesizerParameters:
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             SafeSynthesizerParameters(
-                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=5),
+                data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=5)),
             )
         assert any("group_training_examples_by" in str(warning.message) for warning in w)
 
