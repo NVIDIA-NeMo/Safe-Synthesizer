@@ -4,10 +4,9 @@
 title: "Review the PII Replacement Plan Before Training"
 ---
 
-{/* Generated from the adjacent notebook; regenerate with mise run docs:fern:notebooks. */}
+{/* Generated from the notebook by mise run docs:fern:notebooks. */}
 
 [Open the runnable notebook on GitHub](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/docs/tutorials/pii-replacement-review.ipynb). Download the tutorial datasets from the same directory.
-
 
 #### What you'll learn
 
@@ -30,6 +29,7 @@ The steps are:
 
 Run the cell below to install NeMo Safe Synthesizer with the engine and CUDA 12.9 extras. If it is already installed in your notebook environment, you can skip this cell. A GPU that supports CUDA 12.9 is required for planning, training, and generation. The cell requires [uv](https://docs.astral.sh/uv/).
 
+
 ```python
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
@@ -42,6 +42,7 @@ import tempfile
 installer = f"{tempfile.mkdtemp()}/install_nss.sh"
 !curl -fsSL -o "{installer}" https://github.com/NVIDIA-NeMo/Safe-Synthesizer/releases/latest/download/install_nss.sh && UV_PROJECT_ENVIRONMENT="{sys.prefix}" NSS_PYTHON="{sys.executable}" CUDA=129 bash "{installer}"
 ```
+
 
 ```python
 import html
@@ -57,6 +58,7 @@ from IPython.display import Markdown, display
 Pandas infers quoted numeric CSV fields as integers, so the explicit string dtype below preserves leading zeros in postal codes.
 
 The dataset has no clinician column, so the cell also adds one for this example: each admission gets one of 100 made-up attending physicians, some with more admissions than others.
+
 
 ```python
 source_df = pd.read_csv(
@@ -90,6 +92,7 @@ By default, the planning LLM runs in a temporary vLLM server on this machine's G
 
 To use a hosted service instead, such as the NVIDIA API at `https://integrate.api.nvidia.com/v1`, set `NSS_INFERENCE_ENDPOINT`, `NSS_INFERENCE_MODEL`, and `NSS_INFERENCE_KEY` in the next cell. You can obtain an API key from [build.nvidia.com](https://build.nvidia.com/settings/api-keys). Column samples are then sent to that service. See [Where planning requests go](/user-guide/environment#where-planning-requests-go) for details.
 
+
 ```python
 import os
 
@@ -111,6 +114,7 @@ else:
 
 `plan_pii_replacement()` asks the planning LLM which columns contain PII and how to replace them. Nothing is replaced or trained yet. With `output_path`, it saves the complete configuration and, beside it, the part to review: `pii_replacement_plan.yaml`. Run this cell once; the next cell shows the file.
 
+
 ```python
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
@@ -128,6 +132,7 @@ builder.plan_pii_replacement(output_path=RUN_DIR / "safe-synthesizer-config.yaml
 PLAN_PATH = RUN_DIR / "pii_replacement_plan.yaml"
 print(f"Draft plan saved to {PLAN_PATH}")
 ```
+
 
 ````python
 # Show the plan file. Rerun this cell after editing the file; it does not draft the plan again.
@@ -194,6 +199,7 @@ Other edits you may need:
 
 When the plan is right, run the next cell. It loads and checks the file, and stops if `attending_physician` is still listed. A sampler value with a typo stops with a message naming it. A value in a guiding column that matches no sampler value and has no entry also stops, with a message giving the column and how many values are missing.
 
+
 ```python
 # Use the reviewed file. Its plan is no longer a draft, so the planning LLM does not run again.
 builder = builder.with_replace_pii(replacement_plan=str(PLAN_PATH), seed=SPLIT_SEED)
@@ -211,6 +217,7 @@ print("attending_physician is kept unchanged.")
 
 The next cell runs the complete pipeline with the reviewed plan. It sets aside 499 records for evaluation, replaces PII in the remaining 9,498 records before fine-tuning the default SmolLM3 model, generates 5,000 synthetic records, and evaluates the result. The outputs are saved under `ARTIFACT_ROOT`.
 
+
 ```python
 builder.run()
 results = builder.results
@@ -220,6 +227,7 @@ print(f"Generated {len(results.synthetic_data):,} synthetic admissions.")
 ## 8. See what replacement changed
 
 The run saved the training records as they were before and after PII replacement. The next cell shows three of them, picked at random with the tutorial's seed, with each replaced column's original and new value. `attending_physician` is included to show a column the plan keeps. In `discharge_summary`, only the PII found in the text is replaced; the rest of the text is unchanged.
+
 
 ```python
 # Both files hold the same training records in the same order. Reading every cell as text shows values
@@ -246,6 +254,7 @@ for number, row in enumerate(before.sample(n=3, random_state=SPLIT_SEED).index, 
 
 Open the **Data Privacy** page of the report below. Its **PII Replacement and Replay** table lists each replaced column, how its values were replaced, how much PII was found in the training data, and how many original values reappear in the synthetic data (PII Replay). Free-text columns list each kind of PII found in them. These results support review; they do not certify compliance or approve the data for sharing.
 
+
 ```python
 report_html = results.evaluation_report_html
 if report_html:
@@ -264,6 +273,7 @@ else:
 ## 10. Compare admissions by physician
 
 Because `attending_physician` was kept, the synthetic data uses the same physician names, so per-physician analytics work on it. The next cell compares each physician's share of admissions and 30-day readmission rate in the source and synthetic data, for the 10 physicians with the most admissions. Rates for a single physician rest on about a hundred admissions, so expect them to differ by several points.
+
 
 ```python
 def by_physician(df: pd.DataFrame) -> pd.DataFrame:

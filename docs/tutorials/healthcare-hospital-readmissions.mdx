@@ -4,10 +4,9 @@
 title: "Privacy-Aware Hospital Readmission Analysis and Prediction with Safe Synthesizer"
 ---
 
-{/* Generated from the adjacent notebook; regenerate with mise run docs:fern:notebooks. */}
+{/* Generated from the notebook by mise run docs:fern:notebooks. */}
 
 [Open the runnable notebook on GitHub](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/docs/tutorials/healthcare-hospital-readmissions.ipynb). Download the tutorial datasets from the same directory.
-
 
 #### What you'll learn
 
@@ -27,6 +26,7 @@ We will answer three questions:
 
 Run the cell below to install NeMo Safe Synthesizer with the engine and CUDA 12.9 extras. If it is already installed in your notebook environment, you can skip this cell. The cell after it installs xgboost, which section 6 uses to train a readmission model. A GPU that supports CUDA 12.9 is required for training and generation. The cell requires [uv](https://docs.astral.sh/uv/).
 
+
 ```python
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
@@ -40,12 +40,14 @@ installer = f"{tempfile.mkdtemp()}/install_nss.sh"
 !curl -fsSL -o "{installer}" https://github.com/NVIDIA-NeMo/Safe-Synthesizer/releases/latest/download/install_nss.sh && UV_PROJECT_ENVIRONMENT="{sys.prefix}" NSS_PYTHON="{sys.executable}" CUDA=129 bash "{installer}"
 ```
 
+
 ```python
 import sys
 
 # Packages this tutorial uses besides NeMo Safe Synthesizer.
 !uv pip install --python "{sys.executable}" xgboost
 ```
+
 
 ```python
 import html
@@ -63,6 +65,7 @@ plt.rcParams.update({"figure.figsize": (10, 5), "axes.spines.top": False, "axes.
 
 The Original dataset is provided with this tutorial. Pandas infers quoted numeric CSV fields as integers, so the explicit string dtype below preserves leading zeros in postal codes.
 
+
 ```python
 source_df = pd.read_csv(
     "datasets/hospital_readmissions_synthetic_2026_08_18.csv",
@@ -71,6 +74,7 @@ source_df = pd.read_csv(
 
 print(f"Loaded {len(source_df):,} Original admissions with {source_df.shape[1]} fields.")
 ```
+
 
 ```python
 PREVIEW_COLUMNS = [
@@ -93,6 +97,7 @@ By default, the planning LLM runs in a temporary vLLM server on this machine's G
 
 > Important: The plan is drafted by an LLM, so it can miss a sensitive column or replace one you need. Before using your own data, review the plan as shown in [Review the PII Replacement Plan](/tutorials/pii-replacement-review).
 
+
 ```python
 import os
 
@@ -114,6 +119,7 @@ else:
 
 The next cell runs the complete Safe Synthesizer pipeline. It sets aside 499 Original records for evaluation, drafts the PII replacement plan and applies it to the remaining 9,498 records before fine-tuning the default SmolLM3 model, generates 5,000 Synthetic records, and evaluates the result. The generated data, trained model adapter (the learned model update), metrics, and HTML report are saved automatically under `ARTIFACT_ROOT`. The adapter can be reused for later generation without repeating fine-tuning.
 
+
 ```python
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
@@ -134,6 +140,7 @@ assert len(synthetic_df) == 5_000, f"Expected 5,000 generated records, found {le
 print(f"Generated {len(synthetic_df):,} synthetic admissions.")
 ```
 
+
 ```python
 display(synthetic_df[PREVIEW_COLUMNS].head())
 ```
@@ -141,6 +148,7 @@ display(synthetic_df[PREVIEW_COLUMNS].head())
 ### Built-in SQS, DPS, and HTML report
 
 The Synthetic Data Quality Score (SQS) summarizes statistical similarity, while the Data Privacy Score (DPS) summarizes the built-in privacy evaluation. Both use a 0–10 scale, where higher is better. Open the HTML report to inspect the component scores and identify distributions, relationships, or privacy risks that need attention. These results support review; they do not certify compliance or automatically approve the data for sharing.
+
 
 ```python
 report_html = results.evaluation_report_html
@@ -166,6 +174,7 @@ These comparisons test whether the Synthetic data preserves patterns from the Or
 **What to look for:** The Synthetic readmission rate should be close to the Original rate. Small differences are normal.
 
 **What it means:** A large difference means the Synthetic cohort has a different baseline readmission risk and may not support the same planning or modeling assumptions.
+
 
 ```python
 READMISSION = "readmitted_within_30_days"
@@ -199,6 +208,7 @@ plt.show()
 
 **What it means:** Similar subgroup patterns indicate that relationships between diagnosis, discharge disposition, insurance, and readmission were preserved. Large or reversed differences identify analyses that may not be reliable on the Synthetic data.
 
+
 ```python
 def readmission_by(column: str) -> pd.DataFrame:
     return combined.groupby([column, "source"])[READMISSION].mean().mul(100).unstack()
@@ -223,6 +233,7 @@ plt.show()
 
 **What it means:** Insurance mix affects payer and access analyses. A shifted mix can bias conclusions even when the overall readmission rate looks similar.
 
+
 ```python
 insurance_mix = combined.groupby("source")["insurance_type"].value_counts(normalize=True).mul(100).unstack(0)
 axis = insurance_mix.plot.bar(color=[NVIDIA_DARK, NVIDIA_GREEN], title="Insurance Mix")
@@ -236,6 +247,7 @@ plt.show()
 **What to look for:** Compare the center, spread, skew, and tails of both distributions. The Synthetic data should reproduce the broad shape without copying individual records.
 
 **What it means:** Compressed or exaggerated tails can distort capacity, utilization, and charge analyses even when averages are close.
+
 
 ```python
 fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
@@ -258,6 +270,7 @@ A useful hospital dataset must preserve more than single-column distributions. T
 **What to look for:** Higher agreement means the Synthetic rows retain the diagnosis-to-ICD and diagnosis-to-primary-lab mappings observed in the Original data.
 
 **What it means:** Plausible individual columns are not sufficient if their combinations are clinically inconsistent. Low agreement would limit code-based or laboratory-specific analyses.
+
 
 ```python
 def relationship_agreement(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -286,6 +299,7 @@ plt.show()
 **What to look for:** Rates near 100% indicate that lab flags agree with reference ranges, discharge follows admission, recorded length of stay matches the timestamps, and age agrees with the dates.
 
 **What it means:** These are basic record-validity checks. Failures can make individual Synthetic admissions unusable even when aggregate distributions appear accurate.
+
 
 ```python
 def clinical_integrity(frame: pd.DataFrame) -> dict:
@@ -324,6 +338,7 @@ Train-on-synthetic, test-on-real (TSTR) measures whether a model learned only fr
 **What to look for:** Compare the metric bars and receiver operating characteristic (ROC) curves for the Original-trained and Synthetic-trained models. The area under each ROC curve (AUC) summarizes how well a model ranks readmitted admissions above non-readmitted admissions across classification thresholds. Similar scores suggest that the Synthetic data preserved relationships useful for prediction, while a large gap indicates lost signal. Average precision should be read relative to the readmission prevalence, and balanced accuracy depends on the selected classification threshold.
 
 **What it means:** This comparison demonstrates transfer to the held-out Original data; it is not clinical validation. A production study should test on a governed real-data holdout that was never used for synthesis. Direct identifiers, contact details, dates, and discharge-summary text are excluded from both classifiers, and neither model is intended for clinical use.
+
 
 ```python
 from sklearn.compose import make_column_transformer
