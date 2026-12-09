@@ -13,12 +13,15 @@ from typing import Any
 
 import pandas as pd
 
+from ..config.columns import ValueType
 from ..config.parameters import SafeSynthesizerParameters
 from ..config.time_series import TimeSeriesParameters
+from ..config.types import AUTO_STR
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..errors import DataError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
 from .actions.utils import guess_datetime_format
+from .dataset_profile import strptime_pattern
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .timeseries_utils import stable_sort_within_groups
 from .validation import (
@@ -571,7 +574,7 @@ def _inspect_time_series_data(
         Normalized data and the group statistics used by later decisions.
     """
     working_df, group_by_col = _resolve_group_column(data, config)
-    ts_config = config.time_series
+    ts_config = _with_column_timestamp_format(config)
     timestamp_col = ts_config.timestamp_column
     if timestamp_col is None:
         working_df, timestamp_col = _add_elapsed_time_column(
@@ -660,7 +663,7 @@ def _resolve_timestamp_order_columns(config: SafeSynthesizerParameters) -> None:
     Args:
         config: Parameters updated in place.
     """
-    ts_config = config.time_series
+    ts_config = config.data.time_series
     if not ts_config.is_timeseries:
         return
     if ts_config.timestamp_column is None:
@@ -669,6 +672,39 @@ def _resolve_timestamp_order_columns(config: SafeSynthesizerParameters) -> None:
         return
     if config.data.order_training_examples_by is None:
         config.data.order_training_examples_by = ts_config.timestamp_column
+
+
+def _column_timestamp_format(config: SafeSynthesizerParameters, column: str | None) -> str | None:
+    """Return the timestamp format the timestamp column's settings in ``data.columns`` give, or None.
+
+    A DATETIME column's ``pattern`` is its strftime format, found by value type detection or set by
+    the user, so the format is never guessed from the first timestamp. An INTEGER or DECIMAL column
+    holds elapsed seconds. A column without settings, as when no profile was made, is left to inference.
+    """
+    if column is None or column not in config.data.columns:
+        return None
+    settings = config.data.columns[column]
+    if settings.value_type == ValueType.DATETIME and isinstance(settings.pattern, str) and settings.pattern != AUTO_STR:
+        return strptime_pattern(settings.pattern)
+    if settings.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+        return "elapsed_seconds"
+    return None
+
+
+def _with_column_timestamp_format(config: SafeSynthesizerParameters) -> TimeSeriesParameters:
+    """Return ``config.data.time_series``, or a copy whose format comes from the timestamp column's settings.
+
+    A format already resolved on the time-series settings wins; the caller's settings are never changed.
+    """
+    ts_config = config.data.time_series
+    if ts_config.timestamp_format is not None:
+        return ts_config
+    column_format = _column_timestamp_format(config, ts_config.timestamp_column)
+    if column_format is None:
+        return ts_config
+    resolved = ts_config.model_copy()
+    resolved.timestamp_format = column_format
+    return resolved
 
 
 def _validate_asserted_interval(inspection: TimeSeriesInspection, expected_interval_seconds: int) -> None:
@@ -715,8 +751,8 @@ def _inspect_timeseries_constraints(
         tolerate_interval_mismatch=True,
     )
     group_stats = inspection.group_stats
-    expected_interval = config_copy.time_series.timestamp_interval_seconds
-    if expected_interval is not None and config_copy.time_series.timestamp_column is not None:
+    expected_interval = config_copy.data.time_series.timestamp_interval_seconds
+    if expected_interval is not None and config_copy.data.time_series.timestamp_column is not None:
         _validate_asserted_interval(inspection, expected_interval)
 
     failed: list[str] = []
@@ -771,7 +807,7 @@ def validate_timeseries_source_data(data: pd.DataFrame, config: SafeSynthesizerP
         TimeSeriesParameterValidationError: If configured columns or formats
             are incompatible with the data.
     """
-    if not config.time_series.is_timeseries:
+    if not config.data.time_series.is_timeseries:
         return
     _check_duplicate_columns(data)
     _inspect_timeseries_constraints(data, config)
@@ -795,12 +831,12 @@ def resolve_timeseries_routing(
     Returns:
         The routing decision, or ``None`` when time-series mode is disabled.
     """
-    if not config.time_series.is_timeseries:
+    if not config.data.time_series.is_timeseries:
         return None
     _check_duplicate_columns(data)
 
     _resolve_timestamp_order_columns(config)
-    ts_config = config.time_series
+    ts_config = config.data.time_series
     decision = _inspect_timeseries_constraints(data, config)
     if ts_config.timestamp_format is None:
         ts_config.timestamp_format = decision.timestamp_format
@@ -846,5 +882,5 @@ def validate_timeseries_data(data: pd.DataFrame, config: SafeSynthesizerParamete
     inspection = _inspect_time_series_data(data, config)
     return validate_deterministic_inspection(
         inspection,
-        config.time_series.timestamp_interval_seconds,
+        config.data.time_series.timestamp_interval_seconds,
     )

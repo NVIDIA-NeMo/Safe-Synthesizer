@@ -87,6 +87,12 @@ class TimeseriesMetadata(BaseModel):
         default=None,
         description="Flexible-routing controls, or ``None`` for deterministic time-range processing.",
     )
+    timestamp_format: str | None = Field(
+        default=None,
+        description="Resolved strftime format of the timestamp column, or ``elapsed_seconds`` for numeric timestamps.",
+    )
+    start_timestamp: str | int | None = Field(default=None, description="Timestamp generation starts at.")
+    stop_timestamp: str | int | None = Field(default=None, description="Timestamp generation stops at.")
 
     @property
     def use_flexible_timeseries(self) -> bool:

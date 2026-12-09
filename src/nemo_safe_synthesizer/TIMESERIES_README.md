@@ -45,16 +45,29 @@ Time series support enables Safe Synthesizer to generate synthetic tabular data 
 
 ### TimeSeriesParameters
 
-Located in `src/nemo_safe_synthesizer/config/time_series.py`, this configuration class controls time series behavior:
+Located in `src/nemo_safe_synthesizer/config/time_series.py`, this configuration class is the `data.time_series` section and controls time series behavior:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `is_timeseries` | `bool` | `False` | Master switch to enable time series mode. When enabled, `timestamp_column` or `timestamp_interval_seconds` must be provided. |
 | `timestamp_column` | `str \| None` | `None` | Name of the column containing timestamps. Required when `is_timeseries=True` unless `timestamp_interval_seconds` is provided. |
 | `timestamp_interval_seconds` | `int \| None` | `None` | Asserted positive whole-number interval in seconds between consecutive timestamps. A mismatch with the data is an error (`timestamp_interval_mismatch`). If not provided, it is inferred from the data when consistent. |
-| `timestamp_format` | `str \| None` | `None` | Format string for parsing timestamps (e.g., `"%Y-%m-%d %H:%M:%S"`) or `"elapsed_seconds"` for numeric timestamps. If not provided, the format found at load (the dataset profile's pattern) is used. |
-| `start_timestamp` | `str \| int \| None` | `None` | Deterministic mode only: start timestamp for generation, resolved from the common first timestamp of all groups. |
-| `stop_timestamp` | `str \| int \| None` | `None` | Deterministic mode only: stop timestamp for generation, resolved from the common last timestamp of all groups. |
+
+The timestamp column's format and the time range are per-column settings in `data.columns`, not
+time-series fields:
+
+- Format: the timestamp column's `pattern`. Value type detection finds it when one strftime format
+  reads every timestamp, or the user sets it, such as `pattern: "%d/%m/%Y"` for day-first dates.
+  A timestamp column whose value type is `integer` or `decimal` holds elapsed seconds
+  (`"elapsed_seconds"` internally). A timestamp column read as text or empty is an error; the format
+  is never guessed from the values.
+- Range (deterministic mode only): the timestamp column's `min_value` and `max_value`. A run
+  measures them on the training split, which gives every group's common first and last timestamp;
+  a user value that moves the range sets where generation starts or stops.
+
+Training preprocessing resolves these into `TimeSeriesParameters.timestamp_format`,
+`start_timestamp` and `stop_timestamp`, runtime properties that are never configured or saved,
+and keeps them in the model's `TimeseriesMetadata`, which generation reads on resume.
 
 Validation Rules:
 - When `is_timeseries=True`, at least one of `timestamp_column` or `timestamp_interval_seconds` must be provided.
@@ -125,7 +138,7 @@ Each metric has its own nested section; Autocorrelation Similarity and Window Me
 ```yaml
 evaluation:
   time_series:
-    enabled: null          # null follows time_series.is_timeseries; false turns time-series metrics off
+    enabled: null          # null follows data.time_series.is_timeseries; false turns time-series metrics off
     autocorrelation:
       value_columns: null  # null evaluates every numeric training column
       max_lag: 20          # largest lag compared; capped for short sequences
@@ -138,7 +151,7 @@ evaluation:
       max_columns: 12      # reproducible sample of automatically selected columns above this count
 ```
 
-Metrics read timestamp ordering from `time_series.timestamp_column` and sequence grouping from `data.group_training_examples_by`; each metric chooses only which value columns it evaluates, with `value_columns`.
+Metrics read timestamp ordering from `data.time_series.timestamp_column` and sequence grouping from `data.group_training_examples_by`; each metric chooses only which value columns it evaluates, with `value_columns`.
 See the [Autocorrelation Similarity guide](../../docs/user-guide/time-series-metrics/autocorrelation-similarity.md) and the [Window Membership Inference Protection guide](../../docs/user-guide/time-series-metrics/window-membership-inference-protection.md) for how to read the scores and choose these values.
 
 ---
@@ -165,8 +178,8 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
    - Data is always sorted by group column first, then by timestamp within each group.
    - Even ungrouped data follows this pattern (using the pseudo-group column).
 
-5. Format Check and Conversion
-   - If `timestamp_format` is not provided, the format found at load is used: the SDK copies the dataset profile's pattern for the timestamp column into the config. A column the profile didn't read as dates raises an error asking for `timestamp_format`.
+5. Format and Conversion
+   - Takes the format from the timestamp column's resolved settings in `data.columns`: a DATETIME column's `pattern`, or `"elapsed_seconds"` for an INTEGER or DECIMAL column.
    - Special format `"elapsed_seconds"` indicates integer elapsed time (not datetime).
    - A timestamp column the profile read as dates reaches validation as datetimes: the SDK keeps it as datetimes while every other date column is text, so validation uses the values without parsing them.
    - A text timestamp column with a user-provided `timestamp_format` is parsed with that format, which must match the data.
@@ -530,14 +543,13 @@ data:
   group_training_examples_by: Cell_ID
   holdout: 0
   max_holdout: 2000
-
-time_series:
-  is_timeseries: true
-  timestamp_column: Timestamp
-  timestamp_interval_seconds: null  # Will be inferred
-  timestamp_format: null            # Taken from the dataset profile
-  start_timestamp: null             # From data
-  stop_timestamp: null              # From data
+  time_series:
+    is_timeseries: true
+    timestamp_column: Timestamp
+    timestamp_interval_seconds: null  # Will be inferred
+  columns:
+    Timestamp:
+      pattern: "%Y-%m-%d %H:%M:%S"     # Optional; detected when one format reads every value
 
 generation:
   enforce_timeseries_fidelity: true
@@ -559,11 +571,10 @@ For single-sequence time series, simply omit the `group_training_examples_by` pa
 ```yaml
 data:
   # No group_training_examples_by - treated as single sequence
-
-time_series:
-  is_timeseries: true
-  timestamp_column: timestamp
-  timestamp_interval_seconds: 60  # Or let it be inferred
+  time_series:
+    is_timeseries: true
+    timestamp_column: timestamp
+    timestamp_interval_seconds: 60  # Or let it be inferred
 ```
 
 ---

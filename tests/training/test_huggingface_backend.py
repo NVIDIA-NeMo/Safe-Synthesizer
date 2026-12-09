@@ -778,7 +778,7 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
@@ -806,7 +806,7 @@ def test_finalize_flexible_timeseries_recomputes_controls_after_preprocessing(ba
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
@@ -833,7 +833,7 @@ def test_process_timeseries_stores_deterministic_metadata(backend):
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
@@ -844,6 +844,35 @@ def test_process_timeseries_stores_deterministic_metadata(backend):
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
     assert metadata.source_columns == ("group", "timestamp", "value")
+
+
+def test_resolved_timestamps_are_saved_with_the_model(backend):
+    """Training keeps the resolved format and range in the time-series metadata, which generation reads on resume."""
+    data = pd.DataFrame(
+        {
+            "group": ["A", "A", "B", "B"],
+            "timestamp": [0, 1, 0, 1],
+            "value": [1, 2, 3, 4],
+        }
+    )
+    backend.params = SafeSynthesizerParameters.from_params(
+        is_timeseries=True,
+        timestamp_column="timestamp",
+        columns={"timestamp": {"value_type": "decimal"}},
+        group_training_examples_by="group",
+        rope_scaling_factor=1,
+    )
+
+    backend._process_timeseries(data)
+    backend._save_resolved_timeseries_settings()
+
+    metadata = backend.model_metadata.timeseries_metadata
+    assert metadata is not None
+    assert (metadata.timestamp_format, metadata.start_timestamp, metadata.stop_timestamp) == (
+        "elapsed_seconds",
+        "0",
+        "1",
+    )
 
 
 class TestPreprocessLogitsForMetrics:
