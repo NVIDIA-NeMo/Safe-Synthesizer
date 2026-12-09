@@ -39,14 +39,15 @@ A few things to notice:
 
 Replacement happens in three steps.
 
-1. Find the PII columns. An LLM reads each column's name, some simple statistics,
-   and a handful of sample values, and decides which columns hold PII, what
-   kind of PII each holds, and how columns relate (for example, that an email
-   belongs to the person named in another column). The result is a replacement
-   plan: a YAML file with one entry per PII column, giving its kind of PII and
-   the format of its values, that you can review and edit.
-2. Replace structured PII columns. For every column in the plan with an
-   identified entity type, Safe Synthesizer generates a realistic new value,
+1. Find the PII columns. Rules and then an LLM read each column's name, some
+   simple statistics, and a handful of sample values, and decide what each
+   column holds, whether it is replaced, and how columns relate (for example,
+   that an email belongs to the person named in another column). The result is
+   the column settings: a YAML file with one entry per column, giving its kind
+   of data, the format of its values, and whether it is replaced, that you can
+   review and edit.
+2. Replace structured PII columns. For every column whose settings say to
+   replace it, Safe Synthesizer generates a realistic new value,
    usually in the same format as the original. Names and addresses come from
    Nemotron-Personas, NVIDIA's datasets of synthetic
    people that follow real population statistics, or from the open-source
@@ -81,22 +82,22 @@ gender, race or ethnicity, and dates other than birth dates.
 
 ## Where Your Data Goes
 
-The AI model that builds the plan runs on your own GPU by default, so your data
+The AI model that classifies the columns runs on your own GPU by default, so your data
 never leaves your machine. This needs a GPU with 80 GB of memory, such as an
 NVIDIA A100 or H100.
 
 If your GPU has less than 80 GB of memory, or you would rather not spend GPU
-time on planning, you have two options. You can point Safe Synthesizer at a
+time on classification, you have two options. You can point Safe Synthesizer at a
 hosted model service, in which case column samples are sent to that service, so
 use one that is approved to receive your data. See
 [Environment Variables -- Where planning requests go](../user-guide/environment.md#where-planning-requests-go).
-Or you can write the plan yourself, which needs no AI model at all. See
-[Customizing PII Replacement](../user-guide/customize-pii-replacement.md#inline-plan).
+Or you can set the columns' kinds of PII yourself and turn the AI model off. See
+[Customizing PII Replacement](../user-guide/customize-pii-replacement.md#choose-the-columns-to-replace).
 
-## Reviewing the Plan
+## Reviewing the Column Settings
 
-You can create the replacement plan on its own, read it, correct it, and then
-reuse it for every later run. This is the best way to check that the right
+You can create the column settings on their own, read them, correct them, and
+then reuse them for every later run. This is the best way to check that the right
 columns are being replaced before you train. See the
 [Review the PII Replacement Plan](../tutorials/pii-replacement-review.ipynb)
 tutorial for a walkthrough.
