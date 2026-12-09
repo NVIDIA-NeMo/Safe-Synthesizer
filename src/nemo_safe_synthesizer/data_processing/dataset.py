@@ -8,12 +8,14 @@ Derives the JSON schema that structured generation uses to validate generated re
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import suppress
 
 import numpy as np
 import pandas as pd
 
-from ..config.columns import ValueType
+from ..config.columns import ColumnSettings, ValueType
+from ..config.types import AUTO_STR
 from .dataset_profile import DatasetProfile, build_profile
 
 JSON_TYPES = {
@@ -74,6 +76,7 @@ def make_json_schema(
     df: pd.DataFrame,
     profile: DatasetProfile | None = None,
     string_length_multiple: float = STRING_LENGTH_MULTIPLE,
+    settings: Mapping[str, ColumnSettings] | None = None,
 ) -> dict:
     """Generate a JSON schema from the given DataFrame.
 
@@ -83,6 +86,12 @@ def make_json_schema(
     numeric range or string length bounds. See https://json-schema.org for the schema
     specification.
 
+    The allowed values in ``settings`` (``data.columns``) replace the computed ones: a list in
+    ``enum_values`` is the enum, a number in ``min_value``, ``max_value``, ``min_str_length`` or
+    ``max_str_length`` is that bound, ``null`` drops the bound, and ``auto`` keeps the computed one.
+    A DATETIME column's bounds are dates, which generation checks against the column's pattern
+    instead (see ``record_utils.DATETIME_BOUNDS_KEY``), so its text keeps the computed lengths.
+
     Args:
         df: DataFrame to derive a JSON schema from, such as the replaced training split.
         profile: The job's dataset profile, which gives each column's value type and says which
@@ -91,6 +100,7 @@ def make_json_schema(
         string_length_multiple: Multiplier applied to observed string lengths
             to set ``minLength`` (divided) and ``maxLength`` (multiplied)
             bounds in the schema.
+        settings: The run's resolved ``data.columns``, by column name.
 
     Returns:
         A dictionary representing the JSON schema with ``type``, ``properties``,
@@ -99,12 +109,19 @@ def make_json_schema(
     schema = {"type": "object", "properties": {}, "required": []}
     columns = build_profile(df, profile).columns
 
-    for col, column in zip(df.columns, columns, strict=True):
+    settings = settings or {}
+    for col, profiled in zip(df.columns, columns, strict=True):
         series = df[col]
-        col_schema = _enum_schema(series) if column.categorical else {}
+        column = settings.get(str(col))
+        if column is not None and isinstance(column.enum_values, list):
+            col_schema: dict = {"enum": list(column.enum_values)}
+        elif profiled.categorical and not (column is not None and column.enum_values is None):
+            col_schema = _enum_schema(series)
+        else:
+            col_schema = {}
 
         if not col_schema:
-            col_types = list(JSON_TYPES[column.value_type])
+            col_types = list(JSON_TYPES[profiled.value_type])
             if series.isna().any():
                 col_types.append("null")
 
@@ -128,12 +145,42 @@ def make_json_schema(
             else:
                 col_schema.update({"type": col_types})
 
+        if column is not None and "enum" not in col_schema:
+            col_schema = _with_allowed_values(col_schema, column)
         schema["properties"][col] = col_schema
 
         if not series.isna().any():
             schema["required"].append(col)
 
     return schema
+
+
+_SCHEMA_BOUNDS = (
+    ("min_value", "minimum"),
+    ("max_value", "maximum"),
+    ("min_str_length", "minLength"),
+    ("max_str_length", "maxLength"),
+)
+
+
+def _with_allowed_values(col_schema: dict, column: ColumnSettings) -> dict:
+    """Return ``col_schema`` with the bounds ``column`` sets in place of the computed ones."""
+    updated = dict(col_schema)
+    for field, keyword in _SCHEMA_BOUNDS:
+        value = getattr(column, field)
+        if value == AUTO_STR:
+            continue
+        if column.value_type == ValueType.DATETIME:
+            continue  # dates are checked against the pattern; their text keeps the computed lengths
+        if keyword in ("minimum", "maximum") and "minimum" not in col_schema and "maximum" not in col_schema:
+            continue  # not a number column in this data, such as a replaced ID that became text
+        if keyword in ("minLength", "maxLength") and "minLength" not in col_schema and "maxLength" not in col_schema:
+            continue
+        if value is None:
+            updated.pop(keyword, None)
+        else:
+            updated[keyword] = float(value) if keyword in ("minimum", "maximum") else int(value)
+    return updated
 
 
 def relax_numeric_bounds(schema: dict) -> dict:
