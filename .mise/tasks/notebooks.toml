@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+["notebooks:convert"]
+description = "Convert Jupytext tutorial sources to runnable notebooks without executing cells."
+run = "uv run --script tools/docs/generate_notebooks.py"
+
+["check:notebooks"]
+description = "Check that generated tutorial notebooks match their Jupytext sources."
+run = { task = "notebooks:convert", args = ["--check"] }

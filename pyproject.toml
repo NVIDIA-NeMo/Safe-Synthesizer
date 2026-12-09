@@ -540,4 +540,5 @@ extra-paths = ["typings"]
 exclude = [
     ".uv_cache", # Cache Dir in CI
     "./docs/**/*.ipynb",
+    "./docs/notebook_source/",
 ]

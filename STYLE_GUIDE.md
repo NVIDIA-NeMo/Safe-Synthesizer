@@ -760,7 +760,8 @@ Testing conventions are substantial enough to warrant their own section. For the
 During the MkDocs / Fern migration, update paired `docs/**/*.md` and
 `docs/**/*.mdx` pages together in the same change; they do not synchronize
 automatically. Keep the content equivalent using the syntax for each renderer.
-Edit tutorial `.ipynb` files and regenerate their MDX with
+Edit Jupytext sources in `docs/notebook_source/`. Regenerate the runnable
+notebooks with `mise run notebooks:convert` and their MDX with
 `mise run docs:fern:notebooks`. See [the contributor workflow](CONTRIBUTING.md#adding-or-editing-a-page)
 and [migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-update-both-formats).
 

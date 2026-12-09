@@ -67,6 +67,17 @@ collect_py_files() {
         done
     fi
 
+    # Like .ipynb files, Jupytext tutorial sources contain notebook cells.
+    # Keep their formatting and interactive semantics intact.
+    local -a lintable_files=()
+    local file
+    for file in "${PY_FILES[@]}"; do
+        case "$file" in
+            docs/notebook_source/*.py | "$REPO_ROOT"/docs/notebook_source/*.py) continue ;;
+        esac
+        lintable_files+=("$file")
+    done
+    PY_FILES=("${lintable_files[@]}")
     if [[ ${#PY_FILES[@]} -eq 0 ]]; then
         echo "No Python files to check" >&2
         return 0
