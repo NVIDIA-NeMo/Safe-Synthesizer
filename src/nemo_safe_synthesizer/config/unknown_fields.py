@@ -31,7 +31,20 @@ def raise_if_removed_legacy_fields(
     *,
     path: tuple[str, ...] = (),
 ) -> None:
-    """Raise when a mapping uses fields a model has explicitly retired."""
+    """Raise when a mapping uses fields a model has explicitly retired or moved.
+
+    A field in the model's ``moved_legacy_fields`` map raises an error that names each such field's new
+    place, all at once, so a user rewriting an old configuration sees every move together.
+    """
+    names = list(names)
+    moved: Mapping[str, str] = getattr(model_type, "moved_legacy_fields", None) or {}
+    if found_moved := sorted(name for name in names if name in moved):
+        raise ParameterError(
+            "This configuration uses settings that moved in configuration schema_version 4, and NSS doesn't "
+            "translate them: "
+            + "; ".join(moved[name] for name in found_moved)
+            + ". See docs/user-guide/configuration.md#per-column-settings."
+        )
     removed = getattr(model_type, "removed_legacy_fields", None)
     if not removed:
         return
@@ -63,10 +76,12 @@ def _normalize_model_mapping(
     path: tuple[str, ...],
 ) -> dict[str, object]:
     normalized: dict[str, object] = {}
+    raise_if_removed_legacy_fields(
+        model_type, (name for name in source if name not in model_type.model_fields), path=path
+    )
     for name, value in source.items():
         field = model_type.model_fields.get(name)
         if field is None:
-            raise_if_removed_legacy_fields(model_type, (name,), path=path)
             if unknown_fields == "reject":
                 location = ".".join((*path, name))
                 raise ParameterError(f"Unknown configuration field {location!r}.")
