@@ -61,6 +61,7 @@ import pandas as pd
 if TYPE_CHECKING:
     from ..config.inference_environment import InferenceEnvironment
     from ..config.parameters import SafeSynthesizerParameters
+    from ..data_processing.dataset_profile import DatasetProfile
     from ..llm.metadata import ModelMetadata
 
 __all__ = [
@@ -189,6 +190,11 @@ class PreflightContext:
     metadata: ModelMetadata
     inference: InferenceEnvironment | None = None
     """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
+    dataset_profile: DatasetProfile | None = None
+    """The job's dataset profile, made from the full input at load, or ``None`` outside a job.
+
+    DataFrame checks read column statistics from it instead of counting values again.
+    """
 
 
 @dataclass(frozen=True)
@@ -217,6 +223,7 @@ class DataFrameView:
 
     config: SafeSynthesizerParameters
     data: pd.DataFrame
+    dataset_profile: DatasetProfile | None = None
 
 
 @dataclass(frozen=True)
