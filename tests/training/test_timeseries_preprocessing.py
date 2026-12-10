@@ -151,8 +151,14 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             pytest.param(
                 [0.0, 0.5, 1.0],
                 None,
-                "Could not infer timestamp format",
+                "was not read as dates or times",
                 id="auto_detection_rejects_float",
+            ),
+            pytest.param(
+                ["2024-01-01 00:00:00", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
+                None,
+                "was not read as dates or times",
+                id="datetime_strings_need_the_profile_format",
             ),
         ],
     )
@@ -162,6 +168,7 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         Explicit ``elapsed_seconds`` on non-numeric data fails fast instead of surfacing
         a cryptic TypeError later. Auto-detection is intentionally restricted to integer
         dtypes (see ``_detect_elapsed_seconds_format``); floats must opt in explicitly.
+        Date strings need a format, which a job takes from the dataset profile.
         """
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
@@ -177,15 +184,10 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         "ts_values,expected_format_is_elapsed",
         [
             pytest.param([0, 30, 60], True, id="int_auto_detected"),
-            pytest.param(
-                ["2024-01-01 00:00:00", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
-                False,
-                id="datetime_string_falls_through",
-            ),
         ],
     )
     def test_auto_detection_when_format_not_provided(self, ts_values, expected_format_is_elapsed):
-        """Auto-detection: integer columns are marked elapsed; datetime strings fall through."""
+        """Auto-detection: integer columns are marked elapsed."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(timestamp_column="ts", group_training_examples_by="group")
         assert config.time_series.timestamp_format is None
@@ -296,6 +298,7 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
+        timestamp_format="%m/%d/%Y",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
         rope_scaling_factor=1,

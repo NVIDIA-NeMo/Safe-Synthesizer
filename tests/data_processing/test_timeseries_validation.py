@@ -287,6 +287,13 @@ def test_validate_start_stop_consistency_different_stops_raises():
         ),
         pytest.param(
             ["2024-01-01", "2024-01-02"],
+            {},
+            TimeSeriesParameterValidationError,
+            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
+            id="no_format_from_the_profile",
+        ),
+        pytest.param(
+            ["2024-01-01", "2024-01-02"],
             {"timestamp_format": "%m/%d/%Y"},
             TimeSeriesParameterValidationError,
             TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
@@ -294,7 +301,7 @@ def test_validate_start_stop_consistency_different_stops_raises():
         ),
         pytest.param(
             ["01/01/2024", "01/2024"],
-            {},
+            {"timestamp_format": "%m/%d/%Y"},
             TimeSeriesDataValidationError,
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
             id="mixed_formats",
@@ -400,15 +407,16 @@ def test_validate_timeseries_data_does_not_mutate_inputs():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="ts",
+        timestamp_format="%Y-%m-%d",
         group_training_examples_by="grp",
         rope_scaling_factor=1,
     )
-    assert config.time_series.timestamp_format is None
+    original_config = config.model_copy(deep=True)
 
     result = validate_timeseries_data(df, config)
 
     pd.testing.assert_frame_equal(df, original_df)
-    assert config.time_series.timestamp_format is None
+    assert config == original_config
     assert result.timestamp_format == "%Y-%m-%d"
 
 
