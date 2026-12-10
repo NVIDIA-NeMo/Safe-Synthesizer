@@ -490,7 +490,12 @@ class DatasetCounts(ReportDataModel):
 class ColumnProfile(ReportDataModel):
     """Summary statistics of one column in one dataset."""
 
-    type: str = Field(description="Inferred column type, such as 'numeric', 'categorical', or 'text'.")
+    type: str = Field(
+        description=(
+            "How the quality metrics treat the column: 'numeric', 'categorical', 'text', 'empty', or 'other' for "
+            "a column they don't score."
+        )
+    )
     count: int = Field(description="Non-null values.")
     unique_count: int = Field(description="Distinct non-null values.")
     unique_percent: float | None = Field(description="Distinct values as a percentage of non-null values.")

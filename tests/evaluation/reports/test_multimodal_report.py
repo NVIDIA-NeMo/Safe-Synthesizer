@@ -136,11 +136,11 @@ def test_from_dataframes_applies_mia_excluded_columns_to_mia_only(
     """``mia_excluded_columns`` reaches MIP and leaves AIA's columns untouched."""
     seen: dict[str, list[str]] = {}
 
-    def fake_mia(training_df, synthetic_df, test_df, column_name=None):
+    def fake_mia(training_df, synthetic_df, test_df, column_name=None, dataset_profile=None):
         seen["mia"] = list(training_df.columns)
         return EvaluationScore(score=10.0, grade=PrivacyGrade.EXCELLENT), None, {}, {}
 
-    def fake_aia(training_df, synthetic_df, quasi_identifier_count):
+    def fake_aia(training_df, synthetic_df, quasi_identifier_count, dataset_profile=None):
         seen["aia"] = list(training_df.columns)
         return EvaluationScore(score=10.0, grade=PrivacyGrade.EXCELLENT), None
 

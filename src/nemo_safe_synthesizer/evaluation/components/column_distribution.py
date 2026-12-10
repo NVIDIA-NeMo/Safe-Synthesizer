@@ -6,7 +6,7 @@ from __future__ import annotations
 import pandas as pd
 from pydantic import Field
 
-from ...artifacts.analyzers.field_features import FieldType
+from ...artifacts.base.fields import FieldType
 from ...config.evaluation_report_data import Distribution
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.components.component import Component
