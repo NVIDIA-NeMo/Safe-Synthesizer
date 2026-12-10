@@ -180,6 +180,17 @@ class TestEvaluateQuality:
 
 
 @pytest.mark.unit
+class TestNestedColumns:
+    def test_nested_columns_are_never_categorical_or_scored(self):
+        df = pd.DataFrame({"tags": [["a"], ["b", "c"]] * 50, "meta": [{"k": 1}, {"k": 2}] * 50})
+        _, profile = read_columns(df, from_text=False)
+        finalized = finalize_profile(profile)
+        for name in ("tags", "meta"):
+            assert not finalized[name].categorical
+            assert not finalized[name].evaluate_quality
+
+
+@pytest.mark.unit
 class TestEntityTypes:
     def test_without_a_plan_long_text_is_free_text_and_the_rest_other(self):
         profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
