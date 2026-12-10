@@ -354,6 +354,7 @@ execute in order (`config` → `dataframe` → `metadata` → `advisory`).
 | `columns.mia_excluded` | dataframe | Every column in `evaluation.mia_excluded_columns` is present |
 | `columns.pseudo` | dataframe | Input does not use the reserved `__nss_sequence_id` column name |
 | `columns.constant` | dataframe | No column is constant (warning only) |
+| `columns.undeclared_pii` | dataframe | Rule-based classification finds no PII, such as email addresses, in a column `data.columns` gives a kept entity type (warning only) |
 | `timeseries.timestamp` | dataframe | Timestamp column is present and has no nulls (time-series mode) |
 | `timeseries.shape` | dataframe | Timestamps are valid and follow `timestamp_interval_seconds` when it is set (time-series mode) |
 | `gpu.vram` | metadata | Free VRAM headroom for the chosen model, quantization load mode, and per-device batch size; emits `low_vram` as a warning and `vram_exceeds_capacity` as an error when the estimate is far above capacity |
