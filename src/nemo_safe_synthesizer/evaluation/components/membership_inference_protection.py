@@ -17,6 +17,7 @@ from sklearn.preprocessing import QuantileTransformer
 
 from ...config.evaluate import DEFAULT_RECORD_COUNT
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import DatasetProfile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_score import EvaluationScore, PrivacyGrade
@@ -85,6 +86,7 @@ class MembershipInferenceProtection(Component):
             training_df=training_df,
             synthetic_df=synthetic_df,
             test_df=test_df,
+            dataset_profile=evaluation_datasets.dataset_profile,
         )
         return MembershipInferenceProtection(
             score=score,
@@ -437,6 +439,7 @@ class MembershipInferenceProtection(Component):
         synthetic_df: pd.DataFrame,
         test_df: pd.DataFrame | None,
         column_name: str | None = None,
+        dataset_profile: DatasetProfile | None = None,
     ) -> tuple[
         EvaluationScore,
         pd.DataFrame | None,
@@ -454,6 +457,7 @@ class MembershipInferenceProtection(Component):
             synthetic_df: Synthetic dataframe.
             test_df: Holdout dataframe (required -- returns unavailable if ``None``).
             column_name: Optional single column to restrict the attack to.
+            dataset_profile: The job's dataset profile, which says which columns are free text.
 
         Returns:
             Tuple of (score, attack summary dataframe, TP counts, FP counts).
@@ -473,7 +477,7 @@ class MembershipInferenceProtection(Component):
                 test_df = test_df.filter([column_name])
                 synthetic_df = synthetic_df.filter([column_name])
 
-            text_fields = find_text_fields(training_df)
+            text_fields = find_text_fields(training_df, dataset_profile)
             text_cnt = len(text_fields)
             tabular_cnt = len(training_df.columns) - text_cnt
 
@@ -492,7 +496,7 @@ class MembershipInferenceProtection(Component):
                 training_df_use = training_df.sample(n=training_size_needed, random_state=1)
 
             # Divide the dataframes into text and tabular
-            text_fields = find_text_fields(training_df_use)
+            text_fields = find_text_fields(training_df_use, dataset_profile)
             if len(text_fields) > 0:
                 training_df_use, training_df_text = divide_tabular_text(training_df_use, text_fields)
                 test_df, test_df_text = divide_tabular_text(test_df, text_fields)

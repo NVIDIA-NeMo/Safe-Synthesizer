@@ -177,3 +177,16 @@ def test_summaries_average_by_key_in_stable_order():
         {"group": "A", "similarity": 1.0, "count": 1},
         {"group": "B", "similarity": pytest.approx(0.3), "count": 2},
     ]
+
+
+def test_select_value_columns_can_leave_out_categorical_number_columns():
+    frame = _frame()
+    frame["flag"] = np.resize([0, 1], len(frame))
+    datasets = _datasets(frame, frame.copy())
+
+    columns, _, _ = select_value_columns(datasets, None, "time", "group", "test")
+    without_categorical, _, _ = select_value_columns(datasets, None, "time", "group", "test", include_categorical=False)
+
+    assert "flag" in columns
+    assert "flag" not in without_categorical
+    assert set(columns) - set(without_categorical) == {"flag"}

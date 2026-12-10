@@ -5,9 +5,7 @@
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.artifacts.analyzers.field_features import (
-    FieldType,
-)
+from nemo_safe_synthesizer.artifacts.base.fields import FieldType
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
@@ -46,8 +44,9 @@ def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, f
             assert f.training_distribution is None
             assert f.distribution_distance is None
         elif f.name in ["boolean"]:
-            assert f.training_field_features.type == FieldType.BINARY
-            assert f.synthetic_field_features.type == FieldType.BINARY
+            # Two values and a blank are at most sqrt(n) distinct values, so the profile marks it categorical.
+            assert f.training_field_features.type == FieldType.CATEGORICAL
+            assert f.synthetic_field_features.type == FieldType.CATEGORICAL
             assert f.training_field_features.unique_count == 2
             assert f.training_distribution is not None
             assert len(f.training_distribution) > 0
