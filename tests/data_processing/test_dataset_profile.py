@@ -15,11 +15,11 @@ import pytest
 from datasets import Dataset
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     DatasetProfile,
-    ValueType,
     apply_value_types,
     datetimes_to_text,
     format_for_output,

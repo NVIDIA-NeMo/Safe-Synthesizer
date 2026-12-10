@@ -10,7 +10,7 @@ them by these names:
 - Value type detection (``read_columns``, in this module): reads the raw text and sets ``value_type``, the
   format ``pattern`` and the counts in ``stats``.
 - Rule-based classification: sets ``entity_type`` from rules on the values and the column name.
-- LLM classification: the PII planner revises ``entity_type``.
+- LLM classification: decides ``entity_type`` where the rules don't.
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
 
 Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
@@ -54,7 +54,6 @@ import random
 import re
 import warnings
 from collections.abc import Collection, Mapping
-from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -64,6 +63,7 @@ from babel.dates import get_date_format
 from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
 from pydantic import BaseModel, Field
 
+from ..config.columns import ValueType
 from ..config.replace_pii import EntityType
 from ..errors import DataError
 from ..observability import get_logger
@@ -77,7 +77,6 @@ __all__ = [
     "ColumnStats",
     "ColumnProfile",
     "DatasetProfile",
-    "ValueType",
     "MissingText",
     "apply_value_types",
     "build_profile",
@@ -132,29 +131,6 @@ _BOOL_DTYPES = ("bool", "boolean", _BOOL_KIND, _BOOL_CATEGORY)
 _NESTED_TYPES = (list, dict, set, tuple, np.ndarray)
 
 
-class ValueType(StrEnum):
-    """How a column's values are stored, set by value type detection.
-
-    Only a column PII replacement rewrites can change value type, by the rules in ``retype_replaced_columns``.
-    """
-
-    TEXT = "text"
-    """Anything else, such as codes, names and free text. Stored as Python strings."""
-
-    INTEGER = "integer"
-    """Whole numbers with no leading zero or ``+`` sign. Stored as pandas ``Int64``."""
-
-    DECIMAL = "decimal"
-    """Plain decimal numbers. Stored as pandas ``Float64``; the decimal places are the pattern."""
-
-    DATETIME = "datetime"
-    """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
-    ``datetime64`` when read from text; ``datetimes_to_text`` writes them back with the pattern."""
-
-    EMPTY = "empty"
-    """Every value is missing."""
-
-
 class ColumnStats(BaseModel):
     """Counts of a column's values, taken at load; other code decides what they mean."""
 
@@ -166,7 +142,7 @@ class ColumnStats(BaseModel):
 
 
 class ColumnProfile(BaseModel):
-    """One column's profile. Holds no data values, so it is safe to save in the workdir.
+    """One column's profile. Holds no data values.
 
     Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
     ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column flags set
@@ -185,8 +161,8 @@ class ColumnProfile(BaseModel):
         default=EntityType.OTHER,
         description=(
             "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
-            "known meaning applies. Set by rule-based classification and revised by LLM classification; "
-            "'other' until those run."
+            "known meaning applies. Decided by LLM classification or, failing that, from rule-based "
+            "classification, such as free text for values averaging more than 2 spaces."
         ),
     )
     categorical: bool = Field(

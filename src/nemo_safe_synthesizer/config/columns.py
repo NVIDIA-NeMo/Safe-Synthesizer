@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Column value types, which value type detection sets and the dataset profile records."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+__all__ = ["ValueType"]
+
+
+class ValueType(StrEnum):
+    """How a column's values are stored, set by value type detection.
+
+    Only a column PII replacement rewrites can change value type, by the rules in
+    ``data_processing.dataset_profile.retype_replaced_columns``.
+    """
+
+    TEXT = "text"
+    """Anything else, such as codes, names and free text. Stored as Python strings."""
+
+    INTEGER = "integer"
+    """Whole numbers with no leading zero or ``+`` sign. Stored as pandas ``Int64``."""
+
+    DECIMAL = "decimal"
+    """Plain decimal numbers. Stored as pandas ``Float64``; the decimal places are the pattern."""
+
+    DATETIME = "datetime"
+    """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
+    ``datetime64`` when read from text; ``datetimes_to_text`` writes them back with the pattern."""
+
+    EMPTY = "empty"
+    """Every value is missing."""

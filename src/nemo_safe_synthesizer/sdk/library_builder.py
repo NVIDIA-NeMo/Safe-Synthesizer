@@ -18,6 +18,7 @@ from ..cli.artifact_structure import Workdir, _DatasetDir
 from ..config import (
     SafeSynthesizerParameters,
 )
+from ..config.columns import ValueType
 from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
@@ -25,7 +26,6 @@ from ..configurator.parameters import Parameters
 from ..data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
-    ValueType,
     apply_value_types,
     column_as_text,
     datetimes_to_text,
