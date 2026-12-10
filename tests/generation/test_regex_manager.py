@@ -544,8 +544,8 @@ def test_build_json_structural_tag_groupby_default_max_records_per_group(fixture
 # Data: Case 1: numbers spanning -45..21; Case 2: all negative numbers -5..-34.
 # Asserts: Exact regex equality plus positive/negative matches around inferred boundaries.
 def test_build_json_regex_with_int(fixture_safe_synthesizer_config):
-    # x_min negative and x_max positive, with -x_min > x_max
-    df = pd.DataFrame({"number": [-5, 12, 3, -45, 9, -4, 17, 21, -12]})
+    # x_min negative and x_max positive, with -x_min > x_max. More than 10 distinct values, so not categorical.
+    df = pd.DataFrame({"number": [-5, 12, 3, -45, 9, -4, 17, 21, -12, 0, 1]})
     schema = make_json_schema(df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
@@ -559,7 +559,7 @@ def test_build_json_regex_with_int(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex, """{"number":-50}\n""") is None
 
     # All negative
-    df = pd.DataFrame({"number": [-5, -7, -9, -21, -34, -17]})
+    df = pd.DataFrame({"number": [-5, -7, -9, -21, -34, -17, -6, -8, -10, -11, -12]})
     schema = make_json_schema(df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN

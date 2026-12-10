@@ -105,7 +105,8 @@ Common reasons a metric shows `UNAVAILABLE`:
   [`Correlation`][nemo_safe_synthesizer.evaluation.components.correlation.Correlation] apply only to numeric and categorical columns; [`TextSemanticSimilarity`][nemo_safe_synthesizer.evaluation.components.text_semantic_similarity.TextSemanticSimilarity]
   and [`TextStructureSimilarity`][nemo_safe_synthesizer.evaluation.components.text_structure_similarity.TextStructureSimilarity] apply only to text columns. A dataset with no
   text columns will show `UNAVAILABLE` for text metrics, and vice versa. This is
-  by design.
+  by design. See [Which Columns Are Scored](../product-overview/evaluation.md#which-columns-are-scored)
+  for how each column's type is decided.
 - No holdout split -- [`TextSemanticSimilarity`][nemo_safe_synthesizer.evaluation.components.text_semantic_similarity.TextSemanticSimilarity] and [`MembershipInferenceProtection`][nemo_safe_synthesizer.evaluation.components.membership_inference_protection.MembershipInferenceProtection]
   both require a held-out test set. If `data.holdout` is `0` (no holdout), these
   metrics are skipped and marked `UNAVAILABLE`.

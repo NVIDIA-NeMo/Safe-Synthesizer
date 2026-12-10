@@ -301,8 +301,14 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
         if group_error is not None:
             return WindowGroupMIA._build_unavailable(group_error, {})
 
+        # Flags and small codes repeat across sequences, so a close match on them says little about copying.
         columns, column_error, excluded_columns = select_value_columns(
-            datasets, cfg.value_columns, timestamp_column, group_column, "window membership inference"
+            datasets,
+            cfg.value_columns,
+            timestamp_column,
+            group_column,
+            "window membership inference",
+            include_categorical=False,
         )
         if column_error is not None:
             return WindowGroupMIA._build_unavailable(column_error, {})
