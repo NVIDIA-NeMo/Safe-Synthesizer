@@ -462,8 +462,25 @@ class TestProcessDataPiiSeparation:
         mock_preflight,
         fixture_workdir: Workdir,
     ) -> None:
-        """A replaced INTEGER ID stays INTEGER, and replaced dates keep the column's format."""
-        builder = self._replacing_builder(fixture_workdir, id_pattern="######")
+        """A replaced INTEGER ID without a mask stays INTEGER, and replaced dates keep the column's format.
+
+        An INTEGER column's pattern is its number format, so the plan gives the ID no mask, and the
+        fake IDs are whole numbers too.
+        """
+        rows = 12
+        original_df = pd.DataFrame(
+            {
+                "patient_id": [str(10000 + i) for i in range(rows)],
+                "dob": [f"{month:02d}/{month + 12:02d}/1980" for month in range(1, rows + 1)],
+                "visits": [str(i % 3) for i in range(rows)],
+            }
+        )
+        builder = SafeSynthesizer(
+            config=_rules_only_config(
+                {"patient_id": {"entity_type": "unique_identifier"}, "dob": {"entity_type": "date_of_birth"}}
+            ),
+            workdir=fixture_workdir,
+        ).with_data_source(original_df)
         mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
         mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
         mock_metadata_cls.from_config.return_value = MagicMock()
@@ -473,55 +490,18 @@ class TestProcessDataPiiSeparation:
         assert builder._dataset_profile is not None
         assert builder._training_df is not None
         assert builder._dataset_profile["patient_id"].value_type == ValueType.INTEGER
+        assert builder._original_training_df is not None
+        assert builder._original_training_df["patient_id"].tolist()[0] == 10000
         assert str(builder._training_df["patient_id"].dtype) == "Int64"
+        assert not set(builder._training_df["patient_id"]) & set(builder._original_training_df["patient_id"])
+        # A DATETIME column's pattern is its own format, so replacement writes dates the same way.
         assert builder._dataset_profile["dob"].pattern == "%m/%d/%Y"
         assert pd.api.types.is_datetime64_any_dtype(builder._training_df["dob"])
         assert builder._training_df["dob"].notna().all()
         assert builder._nss_config is not None
         saved = read_saved_profile(fixture_workdir.dataset.training, builder._nss_config.data.columns)
         assert saved is not None
-        assert (saved["patient_id"].value_type, saved["dob"].pattern) == (ValueType.INTEGER, "%m/%d/%Y")
-
-    @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
-    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
-    @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")
-    @patch("nemo_safe_synthesizer.holdout.holdout.Holdout")
-    def test_process_data_rejects_a_pattern_the_value_type_cant_hold(
-        self,
-        mock_holdout_cls,
-        mock_resolver_cls,
-        mock_metadata_cls,
-        mock_preflight,
-        fixture_workdir: Workdir,
-    ) -> None:
-        builder = self._replacing_builder(fixture_workdir, id_pattern="PT-######")
-        mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
-        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
-        mock_metadata_cls.from_config.return_value = MagicMock()
-
-        with pytest.raises(ParameterError, match="column 'patient_id' is integer"):
-            builder.process_data()
-
-    @staticmethod
-    def _replacing_builder(workdir: Workdir, *, id_pattern: str) -> SafeSynthesizer:
-        """Return a builder that replaces an INTEGER ID with ``id_pattern`` and dates of birth."""
-        rows = 12
-        original_df = pd.DataFrame(
-            {
-                "patient_id": [str(10000 + i) for i in range(rows)],
-                "dob": [f"{month:02d}/{month + 12:02d}/1980" for month in range(1, rows + 1)],
-                "visits": [str(i % 3) for i in range(rows)],
-            }
-        )
-        return SafeSynthesizer(
-            config=_rules_only_config(
-                {
-                    "patient_id": {"entity_type": "unique_identifier", "pattern": id_pattern},
-                    "dob": {"entity_type": "date_of_birth"},
-                }
-            ),
-            workdir=workdir,
-        ).with_data_source(original_df)
+        assert saved["patient_id"].value_type == ValueType.INTEGER
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
