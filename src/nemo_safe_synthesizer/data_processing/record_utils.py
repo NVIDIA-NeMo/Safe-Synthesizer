@@ -14,7 +14,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -694,11 +694,15 @@ def dataset_to_pandas(dataset: Dataset) -> pd.DataFrame:
     return df
 
 
-def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping) -> str:
+def records_to_jsonl(
+    records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping, json_columns: Collection[str] = ()
+) -> str:
     """Convert list of records to a JSONL string.
 
     Args:
         records: DataFrame, list of records, or dict.
+        json_columns: Columns holding JSON text, such as NESTED columns; their values are written as
+            the JSON arrays and objects the text holds.
 
     Returns:
         The JSONL string.
@@ -711,6 +715,17 @@ def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordM
         frame = pd.DataFrame(records, dtype=object)
     else:
         raise ValueError(f"Unsupported type: {type(records)}")
+    for name in json_columns:
+        if name in frame.columns:
+            frame = frame.assign(
+                **{
+                    name: pd.Series(
+                        [json.loads(value) if isinstance(value, str) else value for value in frame[name]],
+                        index=frame.index,
+                        dtype=object,
+                    )
+                }
+            )
     plain = _plain_jsonl(frame.astype(object))
     return plain if plain is not None else frame.to_json(orient="records", lines=True, force_ascii=False)
 
@@ -734,7 +749,7 @@ def _plain_jsonl(frame: pd.DataFrame) -> str | None:
                 text = np.format_float_positional(value, trim="0")
             else:
                 try:
-                    text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+                    text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
                 except (TypeError, ValueError):
                     return None
             fields.append(f"{key}:{text}")

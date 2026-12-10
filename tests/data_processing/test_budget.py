@@ -67,6 +67,14 @@ def test_tokenize_records_excludes_columns():
     assert PSEUDO_GROUP_COLUMN not in tokenizer.texts[0]
 
 
+@pytest.mark.unit
+def test_tokenize_records_writes_json_columns_as_training_does():
+    """NESTED columns hold JSON text; the measured record holds the arrays and objects training writes."""
+    tokenizer = _RecordingTokenizer()
+    tokenize_records(pd.DataFrame({"tags": ['["a","b"]']}), tokenizer, json_columns=("tags",))
+    assert tokenizer.texts == ['{"tags":["a","b"]}\n']
+
+
 class _BatchEncodingTokenizer(PreTrainedTokenizerBase):
     """Stub that mimics a real HF tokenizer: ``__call__`` returns ``BatchEncoding``.
 

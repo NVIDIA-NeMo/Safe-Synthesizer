@@ -101,7 +101,10 @@ def check_enum_type(
     if max_singletons is None:
         max_singletons = len(series) ** SCHEMA_ENUM_MAX_SINGLETONS_EXP
 
-    value_counts = series.value_counts(dropna=False)
+    try:
+        value_counts = series.value_counts(dropna=False)
+    except TypeError:
+        return None  # lists and dicts, as NESTED columns hold, are never an enum
 
     is_enum = value_counts.count() <= max_distinct and (value_counts == 1).sum() <= max_singletons
 
