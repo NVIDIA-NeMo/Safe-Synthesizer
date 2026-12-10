@@ -27,8 +27,7 @@ def test_nss_resume_generate_after_train(fixture_local_tinyllama_dir, fixture_gp
     """Train, then create a new SafeSynthesizer instance and generate from saved state.
 
     Uses a preflight-sized tabular fixture with holdout=0.05 so load_from_save_path()
-    has a non-empty test.csv to read. The base holdout=0 config produces an empty
-    test split which causes EmptyDataError on resume.
+    has a non-empty test split to read; the base holdout=0 config produces none.
     """
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
