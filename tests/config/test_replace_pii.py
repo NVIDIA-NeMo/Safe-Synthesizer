@@ -201,7 +201,7 @@ class TestPiiReplacementPlan:
             )
 
     def test_replaceable_conditioner_must_be_a_replace_target(self) -> None:
-        with pytest.raises(ValidationError, match="list it in columns_to_replace"):
+        with pytest.raises(ValidationError, match="set replace: true on that column in data.columns"):
             PiiReplacementPlan.model_validate(
                 {
                     "columns_to_replace": [
