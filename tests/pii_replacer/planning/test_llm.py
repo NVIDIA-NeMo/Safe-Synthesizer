@@ -43,12 +43,11 @@ from nemo_safe_synthesizer.pii_replacer.planning.llm import (
     RETRY_MAX_DELAY_SECONDS,
     _aligned_samples,
     _bounded_batches,
+    _column_batches,
     _exclusive_dependency_rule,
     _json_bytes,
-    _profile_batches,
     _submitted_names,
 )
-from nemo_safe_synthesizer.pii_replacer.planning.resolver import _profile_columns
 from nemo_safe_synthesizer.pii_replacer.planning.validation import get_protected_columns, validate_plan
 
 
@@ -140,9 +139,9 @@ def resolve_plan(
     """Run ``enhancer`` on every column of ``dataframe`` and check the plan against it, as column resolution does."""
     discovery_input = PlanDiscoveryInput(
         dataframe=dataframe,
+        profile=_profile(dataframe),
         group_column=data_config.group_training_examples_by,
         protected_columns=get_protected_columns(data_config),
-        column_profiles=_profile_columns(dataframe),
     )
     plan = enhancer.classify_and_plan(discovery_input).plan
     validate_plan(dataframe, plan, data_config=data_config)
@@ -158,7 +157,7 @@ def _local_config(*, max_workers: int = 8) -> ColumnClassificationParameters:
 
 
 def _classifications(
-    entities: Mapping[str, str | None],
+    entities: Mapping[str, str],
     *,
     patterns: Mapping[str, str] | None = None,
     pattern_responses: Sequence[str | Exception] = (),
@@ -229,7 +228,7 @@ class TestClassificationBatching:
             DataParameters(),
             enhancer=CapturingClassifier(),
         )
-        batches = _profile_batches(captured[0].column_profiles)
+        batches = _column_batches(captured[0], captured[0].columns_to_classify)
 
         assert len(batches) > 1
         assert len(batches[0]) == MAX_BATCH_ENTRIES
@@ -477,15 +476,17 @@ class TestLLMPlanEnhancer:
         classification_payload = json.loads(classification_messages[1]["content"])
         assert classification_payload["discovery_context"] == {"group_column": None}
         assert '"classifications":[{"column_name":' in classification_messages[0]["content"]
-        assert set(classification_payload["column_profiles"][0]) == {
+        assert set(classification_payload["columns"][0]) == {
             "column_name",
-            "dtype",
+            "value_type",
             "non_null_count",
+            "null_count",
             "unique_count",
-            "unique_ratio",
+            "singleton_count",
+            "mean_spaces",
             "samples",
         }
-        assert set(classification_payload) == {"discovery_context", "entity_catalog", "column_profiles"}
+        assert set(classification_payload) == {"discovery_context", "entity_catalog", "columns"}
         assert "heuristic" not in classification_messages[0]["content"]
         assert "disposition" not in json.dumps(classification_model.model_json_schema())
 
@@ -549,6 +550,84 @@ class TestLLMPlanEnhancer:
             in dependency_messages[0]["content"]
         )
 
+    def test_each_column_shows_its_profile_and_the_rules_answer(self) -> None:
+        # Dates are shown as the input wrote them. Only TEXT columns are asked for a pattern: a DATETIME or
+        # INTEGER column's pattern comes from value type detection.
+        dataframe, profile = read_columns(
+            pd.DataFrame({"dob": ["01/15/1980", "02/20/1975"], "customer_id": ["1001", "1002"]}), from_text=True
+        )
+        rules = {
+            "dob": ColumnClassification(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%m/%d/%Y"),
+            "customer_id": ColumnClassification(column_name="customer_id", entity_type=EntityType.UNIQUE_IDENTIFIER),
+        }
+        enhancer, transport = _enhancer(
+            [_classifications({"dob": "date_of_birth", "customer_id": "unique_identifier"})]
+        )
+
+        classified = enhancer.classify_and_plan(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+            )
+        )
+
+        payload = json.loads(transport.calls[0][0][1]["content"])
+        counts = {"non_null_count": 2, "null_count": 0, "unique_count": 2, "singleton_count": 2}
+        assert payload["columns"] == [
+            {
+                "column_name": "dob",
+                "value_type": "datetime",
+                "pattern": "%m/%d/%Y",
+                **counts,
+                "rule_entity_type": "date_of_birth",
+                "samples": ["01/15/1980", "02/20/1975"],
+            },
+            {
+                "column_name": "customer_id",
+                "value_type": "integer",
+                **counts,
+                "rule_entity_type": "unique_identifier",
+                "samples": ["1001", "1002"],
+            },
+        ]
+        assert transport.pattern_calls == []
+        assert [item.entity_type for item in classified.classifications] == [
+            EntityType.DATE_OF_BIRTH,
+            EntityType.UNIQUE_IDENTIFIER,
+        ]
+
+    def test_columns_not_sent_keep_the_rules_answer(self) -> None:
+        dataframe, profile = read_columns(
+            pd.DataFrame({"name": ["Ada Byron", "Grace Hopper"], "weight": ["50.5", "60.25"]}), from_text=True
+        )
+        rules = {
+            name: ColumnClassification(column_name=name, entity_type=EntityType.OTHER) for name in ("name", "weight")
+        }
+        enhancer, transport = _enhancer([_classifications({"name": "full_name"})])
+
+        classified = enhancer.classify_and_plan(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+                classify=frozenset({"name"}),
+            )
+        )
+
+        assert [column["column_name"] for column in json.loads(transport.calls[0][0][1]["content"])["columns"]] == [
+            "name"
+        ]
+        assert {item.column_name: item.entity_type for item in classified.classifications} == {
+            "name": EntityType.FULL_NAME,
+            "weight": EntityType.OTHER,
+        }
+        assert [spec.column_name for spec in classified.plan.columns_to_replace] == ["name"]
+
     def test_types_and_patterns_are_separate_requests(self) -> None:
         dataframe = pd.DataFrame(
             {
@@ -561,7 +640,7 @@ class TestLLMPlanEnhancer:
         enhancer, transport = _enhancer(
             [
                 _classifications(
-                    {"phone": "phone_number", "email": "email", "ssn": "national_id", "visits": None},
+                    {"phone": "phone_number", "email": "email", "ssn": "national_id", "visits": "other"},
                     patterns={"phone": "&#-%#"},
                 )
             ]
@@ -574,11 +653,17 @@ class TestLLMPlanEnhancer:
             "email": None,
             "ssn": None,
         }
-        type_messages, _ = transport.calls[0]
+        type_messages, type_model = transport.calls[0]
         assert "NSS decides on its own which columns to replace" in type_messages[0]["content"]
-        assert "pattern" not in type_messages[0]["content"]
+        # The classification request asks for no patterns; that is the patterns request's job.
+        assert set(type_model.model_json_schema()["$defs"]["_ProposedClassification"]["properties"]) == {
+            "column_name",
+            "entity_type",
+        }
         type_payload = json.loads(type_messages[1]["content"])
-        assert all(set(entity) == {"entity_type", "description"} for entity in type_payload["entity_catalog"])
+        assert all(
+            set(entity) == {"entity_type", "description", "value_types"} for entity in type_payload["entity_catalog"]
+        )
         assert all(entity["description"] for entity in type_payload["entity_catalog"])
 
         # Only classified columns whose entity type has a pattern syntax are asked for a pattern.
@@ -647,7 +732,7 @@ class TestLLMPlanEnhancer:
                         "event_index": "unique_identifier",
                         "first_name": "first_name",
                         "sex": "gender",
-                        "weight": None,
+                        "weight": "other",
                     }
                 ),
                 _dependency_selection(),
@@ -767,7 +852,7 @@ class TestLLMPlanEnhancer:
                 dataframe=dataframe,
                 group_column=None,
                 protected_columns=frozenset(),
-                column_profiles=_profile_columns(dataframe),
+                profile=_profile(dataframe),
                 select_dependencies=False,
             )
         )
@@ -814,7 +899,7 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({" phone": ["555-0100"], "visits ": [3]})
         patterns = json.dumps({"patterns": [{"column_name": "phone ", "pattern": "###-####"}]})
         enhancer, transport = _enhancer(
-            [_classifications({"phone": "phone_number", "visits": None}, pattern_responses=[patterns])]
+            [_classifications({"phone": "phone_number", "visits": "other"}, pattern_responses=[patterns])]
         )
 
         plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
@@ -839,8 +924,8 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({"name": ["Ada"], "email": ["ada@example.com"]})
         enhancer, transport = _enhancer(
             [
-                _classifications({"name": None}),
-                _classifications({"name": None, "email": None}),
+                _classifications({"name": "other"}),
+                _classifications({"name": "other", "email": "other"}),
             ]
         )
 
@@ -861,12 +946,12 @@ class TestLLMPlanEnhancer:
         duplicate = json.dumps(
             {
                 "classifications": [
-                    {"column_name": "name", "entity_type": None},
-                    {"column_name": "name", "entity_type": None},
+                    {"column_name": "name", "entity_type": "other"},
+                    {"column_name": "name", "entity_type": "other"},
                 ]
             }
         )
-        enhancer, transport = _enhancer([duplicate, _classifications({"name": None, "email": None})])
+        enhancer, transport = _enhancer([duplicate, _classifications({"name": "other", "email": "other"})])
 
         plan = resolve_plan(
             dataframe,
@@ -968,11 +1053,11 @@ class TestLLMPlanEnhancer:
         ("entity_type", "pattern"),
         [
             pytest.param("street_address", "### Main St", id="entity-without-pattern-syntax"),
-            pytest.param(None, "### Main St", id="unclassified-column"),
+            pytest.param("other", "### Main St", id="other-column"),
             pytest.param("street_address", "  ", id="blank-pattern"),
         ],
     )
-    def test_pattern_the_column_cannot_use_is_ignored(self, entity_type: str | None, pattern: str) -> None:
+    def test_pattern_the_column_cannot_use_is_ignored(self, entity_type: str, pattern: str) -> None:
         dataframe = pd.DataFrame({"address": ["123 Main St"]})
         enhancer, transport = _enhancer([_classifications({"address": entity_type}, patterns={"address": pattern})])
 
@@ -987,7 +1072,7 @@ class TestLLMPlanEnhancer:
 
     def test_patterns_request_is_skipped_when_no_column_takes_a_pattern(self) -> None:
         dataframe = pd.DataFrame({"ssn": ["123-45-6789"], "visits": [3]})
-        enhancer, transport = _enhancer([_classifications({"ssn": "national_id", "visits": None})])
+        enhancer, transport = _enhancer([_classifications({"ssn": "national_id", "visits": "other"})])
 
         plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
@@ -1124,9 +1209,9 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({"name": ["Ada"], "email": ["ada@example.com"]})
         enhancer, transport = _enhancer(
             [
-                _classifications({"name": None}),
+                _classifications({"name": "other"}),
                 TransientInferenceError("temporary"),
-                _classifications({"name": None, "email": None}),
+                _classifications({"name": "other", "email": "other"}),
             ]
         )
 
@@ -1164,11 +1249,13 @@ class TestLLMPlanEnhancer:
 
     def test_logs_exclude_samples_prompts_and_responses(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG)
-        dataframe = pd.DataFrame({"phone": ["+1-415-555-0100", "+1-212-555-0199"], "secret": ["raw-private-value"] * 2})
+        dataframe = pd.DataFrame(
+            {"phone": ["+1-415-555-0100", "+1-212-555-0199"], "private_note": ["raw-private-value"] * 2}
+        )
         enhancer, transport = _enhancer(
             [
                 '{"classifications": "raw-response-text"}',
-                _classifications({"phone": "phone_number", "secret": None}, patterns={"phone": "literal"}),
+                _classifications({"phone": "phone_number", "private_note": "other"}, patterns={"phone": "literal"}),
                 json.dumps({"pattern": "raw-repair-1"}),
                 json.dumps({"pattern": "raw-repair-2"}),
                 json.dumps({"pattern": "raw-repair-3"}),
@@ -1377,7 +1464,7 @@ class TestInferencePassedInCode:
         monkeypatch.setenv("NSS_INFERENCE_KEY", "env-key")  # pragma: allowlist secret
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
         monkeypatch.setenv("NSS_INFERENCE_TIMEOUT", "soon")
-        requests = _gateway(monkeypatch, _classifications({"notes": None}).response)
+        requests = _gateway(monkeypatch, _classifications({"notes": "other"}).response)
 
         dataframe = pd.DataFrame({"notes": ["hello"]})
         resolve_columns(dataframe, _profile(dataframe), SafeSynthesizerParameters(), inference=GATEWAY_INFERENCE)
@@ -1389,7 +1476,7 @@ class TestInferencePassedInCode:
 
     def test_classification_without_replacement_uses_the_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
-        requests = _gateway(monkeypatch, _classifications({"notes": None}).response)
+        requests = _gateway(monkeypatch, _classifications({"notes": "other"}).response)
         dataframe = pd.DataFrame({"notes": ["hello"]})
 
         resolve_columns(

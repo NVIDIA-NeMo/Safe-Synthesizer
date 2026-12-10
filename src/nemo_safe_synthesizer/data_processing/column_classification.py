@@ -136,15 +136,12 @@ _NAME_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 
 class ColumnClassification(BaseModel):
-    """One column's entity type, from rule-based or LLM classification, and its format when the type takes one.
-
-    ``entity_type`` is None only in LLM classification's answer for a column it found no entity in.
-    """
+    """One column's entity type, from rule-based or LLM classification, and its format when the type takes one."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     column_name: str
-    entity_type: EntityType | None
+    entity_type: EntityType
     pattern: str | None = None
 
     @model_validator(mode="after")

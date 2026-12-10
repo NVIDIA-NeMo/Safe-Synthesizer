@@ -538,8 +538,12 @@ first match wins:
 | `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 
-LLM classification doesn't run when `use_llm` is false, when every column's
-entity type is set in `data.columns`, or in a `--validate` run.
+LLM classification reads each column's value type, pattern and counts, the
+entity type the rules gave it, and a few of its values, and keeps or changes
+that entity type. Where its answer differs from the rules', its answer wins. It
+skips columns that can only be `other`, which are decimal, nested and empty
+columns. LLM classification doesn't run when `use_llm` is false, when every
+column's entity type is set in `data.columns`, or in a `--validate` run.
 
 ---
 

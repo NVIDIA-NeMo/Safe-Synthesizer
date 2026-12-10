@@ -28,7 +28,7 @@ class TestPlanBuilder:
                 ColumnClassification(column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER),
                 ColumnClassification(column_name="email", entity_type=EntityType.EMAIL),
                 ColumnClassification(column_name="company", entity_type=EntityType.ORGANIZATION),
-                ColumnClassification(column_name="notes", entity_type=None),
+                ColumnClassification(column_name="notes", entity_type=EntityType.OTHER),
             ],
             expected_columns=frozenset({"patient_id", "email", "company", "notes"}),
             protected_columns=frozenset({"email"}),
@@ -118,7 +118,7 @@ class TestPlanBuilder:
                 ],
             )
 
-    def test_dependencies_reject_unknown_and_unclassified_sources(self) -> None:
+    def test_dependencies_reject_unknown_and_other_sources(self) -> None:
         classifications = [ColumnClassification(column_name="email", entity_type=EntityType.EMAIL)]
         plan = plan_from_classifications(classifications, expected_columns=frozenset({"email"}))
 
@@ -129,15 +129,17 @@ class TestPlanBuilder:
                 classifications=classifications,
             )
 
-        unclassified = [
+        with_other = [
             *classifications,
-            ColumnClassification(column_name="unknown", entity_type=None),
+            ColumnClassification(column_name="unknown", entity_type=EntityType.OTHER),
         ]
-        with pytest.raises(ParameterError, match="source 'unknown' is not classified as one of the supported entities"):
+        with pytest.raises(
+            ParameterError, match="depends_on entity_type 'other' is not allowed for entity_type 'email'"
+        ):
             apply_dependencies(
                 plan,
                 [DependencyCandidate(target_column="email", source_column="unknown")],
-                classifications=unclassified,
+                classifications=with_other,
             )
 
     def test_dependencies_reject_plan_classification_mismatch(self) -> None:
@@ -249,7 +251,7 @@ class TestPlanBuilder:
     def test_classifications_reject_unknown_columns(self) -> None:
         classifications = [
             ColumnClassification(column_name="email", entity_type=EntityType.EMAIL),
-            ColumnClassification(column_name="invented", entity_type=None),
+            ColumnClassification(column_name="invented", entity_type=EntityType.OTHER),
         ]
 
         with pytest.raises(ParameterError, match="unknown column_name values: 'invented'"):

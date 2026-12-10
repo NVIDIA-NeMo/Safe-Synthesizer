@@ -88,9 +88,8 @@ def _validate_plan_classifications(
         if classification is None:
             raise ParameterError(f"replacement column {target.column_name!r} is missing from classifications")
         if classification.entity_type is not target.entity_type:
-            classified_as = classification.entity_type.value if classification.entity_type is not None else None
             raise ParameterError(
-                f"replacement column {target.column_name!r} is classified as {classified_as!r}, "
+                f"replacement column {target.column_name!r} is classified as {classification.entity_type.value!r}, "
                 f"but the plan uses {target.entity_type.value!r}"
             )
     return targets
@@ -104,19 +103,14 @@ def plan_from_classifications(
 ) -> PiiReplacementPlan:
     """Build replacement membership from one classification per expected column.
 
-    A classification with ``entity_type=None`` records that the column was
-    examined but does not contain a supported entity. Protected columns must
-    still be classified, but are omitted from the replacement plan.
+    Columns whose entity type isn't replaced, such as ``other``, are left out. Protected columns
+    must still be classified, but are omitted from the replacement plan.
     """
     _classifications_by_column(classifications, expected_columns=expected_columns)
     columns_to_replace: list[PiiColumnPlan] = []
     for classification in classifications:
         entity_type = classification.entity_type
-        if (
-            entity_type is None
-            or not is_columns_to_replace_type(entity_type)
-            or classification.column_name in protected_columns
-        ):
+        if not is_columns_to_replace_type(entity_type) or classification.column_name in protected_columns:
             continue
         columns_to_replace.append(
             PiiColumnPlan(
@@ -151,11 +145,7 @@ def derive_dependency_candidates(
     for target in plan.columns_to_replace:
         allowed_sources = ALLOWED_DEPENDS_ON.get(target.entity_type, frozenset())
         for source in classifications:
-            if (
-                source.entity_type is None
-                or source.entity_type not in allowed_sources
-                or source.column_name == target.column_name
-            ):
+            if source.entity_type not in allowed_sources or source.column_name == target.column_name:
                 continue
             candidates.append(
                 DependencyCandidate(
@@ -183,10 +173,6 @@ def apply_dependencies(
         source = classifications_by_column.get(dependency.source_column)
         if source is None:
             raise ParameterError(f"dependency sources unknown classified column {dependency.source_column!r}")
-        if source.entity_type is None:
-            raise ParameterError(
-                f"dependency source {dependency.source_column!r} is not classified as one of the supported entities"
-            )
         validate_dependency_relationship(
             target.entity_type,
             source.entity_type,
