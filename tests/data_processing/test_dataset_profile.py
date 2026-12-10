@@ -112,7 +112,12 @@ class TestValueTypeRules:
             ("en_US", ValueType.DATETIME, "%m/%d/%Y"),
             ("de_DE", ValueType.DATETIME, "%d/%m/%Y"),
             ("en-GB.UTF-8", ValueType.DATETIME, "%d/%m/%Y"),
-            ("en", ValueType.TEXT, None),  # no region: can't tell
+            ("en", ValueType.DATETIME, "%m/%d/%Y"),  # CLDR's short date for en is M/d/yy
+            # A short date that starts with the year says nothing; the medium date decides.
+            ("en_CA", ValueType.DATETIME, "%m/%d/%Y"),  # y-MM-dd, then MMM d, y
+            ("sv_SE", ValueType.DATETIME, "%d/%m/%Y"),  # y-MM-dd, then d MMM y
+            ("ja_JP", ValueType.TEXT, None),  # every format starts with the year
+            ("xx_nope", ValueType.TEXT, None),  # unknown locale: can't tell
         ],
     )
     def test_ambiguous_day_and_month_follow_locale(
@@ -676,3 +681,11 @@ def test_values_the_input_type_cannot_hold_keep_a_wider_type() -> None:
     assert restored.tolist() == [700, 5]
     fitting = restore_input_dtypes(pd.DataFrame({"id": [7, 5]}), profile)["id"]
     assert (str(fitting.dtype), fitting.tolist()) == ("int8", [7, 5])
+
+
+def test_decimals_below_float_range_stay_text() -> None:
+    """Pandas reads 0.000...1 with 310 places as 0.0, so such a column keeps its text."""
+    tiny = "0." + "0" * 309 + "1"
+    converted, profile = read_columns(pd.DataFrame({"x": [tiny, "0.5"]}), from_text=True)
+    assert profile["x"].value_type != ValueType.DECIMAL
+    assert converted["x"].tolist()[0] == tiny
