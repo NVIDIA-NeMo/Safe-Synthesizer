@@ -55,7 +55,6 @@ import re
 import sys
 import warnings
 from collections.abc import Collection, Mapping
-from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -65,6 +64,7 @@ from babel.dates import get_date_format
 from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
 from pydantic import BaseModel, Field
 
+from ..config.columns import ValueType
 from ..config.replace_pii import EntityType
 from ..errors import DataError, ParameterError
 from ..observability import get_logger
@@ -78,7 +78,6 @@ __all__ = [
     "ColumnStats",
     "ColumnProfile",
     "DatasetProfile",
-    "ValueType",
     "MissingText",
     "apply_value_types",
     "build_profile",
@@ -130,26 +129,6 @@ _BOOL_DTYPES = ("bool", "boolean", _BOOL_KIND, _BOOL_CATEGORY)
 _NESTED_TYPES = (list, dict, set, tuple, np.ndarray)
 
 
-class ValueType(StrEnum):
-    """How a column's values are stored, set by value type detection. PII replacement never changes it."""
-
-    TEXT = "text"
-    """Anything else, such as codes, names and free text. Stored as Python strings."""
-
-    INTEGER = "integer"
-    """Whole numbers. Stored as pandas ``Int64``."""
-
-    DECIMAL = "decimal"
-    """Decimal numbers. Stored as pandas ``Float64``; the pattern says how they are written."""
-
-    DATETIME = "datetime"
-    """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
-    ``datetime64`` when read from text; ``datetimes_to_text`` writes them back with the pattern."""
-
-    EMPTY = "empty"
-    """Every value is missing."""
-
-
 class ColumnStats(BaseModel):
     """Counts of a column's values, taken at load; other code decides what they mean."""
 
@@ -161,7 +140,7 @@ class ColumnStats(BaseModel):
 
 
 class ColumnProfile(BaseModel):
-    """One column's profile. Holds no data values, so it is safe to save in the workdir.
+    """One column's profile. Holds no data values.
 
     Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
     ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column flags set
