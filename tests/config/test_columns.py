@@ -48,6 +48,8 @@ def test_a_yaml_date_bound_is_kept_as_iso_text():
     ("fields", "message"),
     [
         ({"categorical": True, "replace": True}, "categorical: true on a replaced column"),
+        ({"value_type": "nested", "replace": True}, "replace: true on a column with value_type nested"),
+        ({"value_type": "nested", "entity_type": "full_name"}, "full_name allows value types empty, text"),
         ({"enum_values": [1, 2], "replace": True}, "enum_values on a replaced column"),
         ({"enum_values": [1, 2], "categorical": False}, "enum_values makes a column categorical"),
         ({"entity_type": "first_name", "value_type": "integer"}, "first_name allows value types empty, text"),
