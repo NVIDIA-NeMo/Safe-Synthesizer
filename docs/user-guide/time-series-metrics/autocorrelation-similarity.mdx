@@ -178,9 +178,10 @@ Synthetic Quality section of the HTML evaluation report. Set
 without time-series mode is a configuration error.
 
 ```yaml
-time_series:
-  is_timeseries: true
-  timestamp_column: time
+data:
+  time_series:
+    is_timeseries: true
+    timestamp_column: time
 evaluation:
   time_series:
     enabled: null  # null follows data.time_series.is_timeseries
