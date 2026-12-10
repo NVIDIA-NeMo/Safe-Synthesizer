@@ -316,7 +316,12 @@ def _convert_timestamps(
     df: pd.DataFrame,
     ts_config: TimeSeriesParameters,
 ) -> tuple[pd.DataFrame, str]:
-    """Validate the timestamp format and return a copy with the timestamp column converted to datetimes."""
+    """Return the data with the timestamp column as datetimes, and the format training writes it with.
+
+    A job keeps a DATETIME timestamp column as datetimes, so they are used as they are. Only a
+    timestamp column of text, which value type detection didn't read as dates, is parsed, with
+    the ``timestamp_format`` the user set.
+    """
     if len(df) == 0:
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED, "Cannot read timestamps from an empty DataFrame"
@@ -331,6 +336,15 @@ def _convert_timestamps(
 
     first_timestamp = df[timestamp_col].iloc[0]
     timestamp_format = ts_config.timestamp_format
+
+    if pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
+        if timestamp_format is None:
+            raise TimeSeriesParameterValidationError(
+                TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
+                f"Timestamp column '{timestamp_col}' holds datetimes but has no timestamp_format to write them "
+                f"with. Set timestamp_format (e.g. '%Y-%m-%d %H:%M:%S').",
+            )
+        return df, timestamp_format
 
     if timestamp_format is None:
         # A job sets the format from the dataset profile (``SafeSynthesizer._use_profile_timestamp_format``)
