@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Set
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import cast
 
 import pandas as pd
@@ -57,6 +58,7 @@ from .dataset_profile import (
     finalize_profile,
     replaced_by_default,
 )
+from .record_utils import parse_date_bound
 
 __all__ = [
     "Classification",
@@ -165,6 +167,7 @@ def resolve_column_settings(
             }
         )
         _check_inferred_combinations(column.name, settings, user)
+        _check_date_bounds(column.name, settings)
         resolved[column.name] = settings
     return resolved, decided
 
@@ -254,6 +257,31 @@ def _check_inferred_combinations(name: str, settings: ColumnSettings, user: Colu
             else ""
         )
         raise ParameterError(f"data.columns.{name}: {broken.message}{note}")
+
+
+def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
+    """Raise if a DATETIME column's ``min_value`` or ``max_value`` isn't a date, or ``min_value`` is the later one.
+
+    A bound must be written in the column's pattern or as ISO 8601, as generation reads it; a bound
+    neither reads would otherwise be skipped there without a word.
+    """
+    if settings.value_type != ValueType.DATETIME:
+        return
+    pattern = settings.pattern if isinstance(settings.pattern, str) else None
+    parsed: dict[str, datetime] = {}
+    for field_name in ("min_value", "max_value"):
+        bound = getattr(settings, field_name)
+        if not isinstance(bound, str) or bound == AUTO_STR:
+            continue
+        date = parse_date_bound(bound, pattern)
+        if date is None:
+            written = f"in the column's pattern {pattern!r} or " if pattern else ""
+            raise ParameterError(
+                f"data.columns.{name}.{field_name} {bound!r} is not a date written {written}as ISO 8601"
+            )
+        parsed[field_name] = date
+    if len(parsed) == 2 and parsed["min_value"] > parsed["max_value"]:
+        raise ParameterError(f"data.columns.{name}: min_value is later than max_value")
 
 
 def _shown(value: object) -> str:
