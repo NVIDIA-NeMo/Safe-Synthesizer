@@ -373,7 +373,6 @@ class _DatasetDir(BoundDir):
         test: Path
         validation: Path
         transformed_training: Path
-        dataset_profile: Path
 
 
 @dataclass
@@ -404,7 +403,6 @@ class Workdir:
         - dataset/
           - training.parquet
           - test.parquet
-          - dataset_profile.json            (each column's value type and pattern, decided at load)
           - validation.csv               (when training.validation_ratio > 0)
           - transformed_training.parquet (when PII replacement transforms the data)
         - logs/
@@ -483,7 +481,6 @@ class Workdir:
         test=FileNode("test.parquet"),
         validation=FileNode("validation.csv"),
         transformed_training=FileNode("transformed_training.parquet"),
-        dataset_profile=FileNode("dataset_profile.json"),
     )
     """Location and contents of dataset directory structure."""
 
