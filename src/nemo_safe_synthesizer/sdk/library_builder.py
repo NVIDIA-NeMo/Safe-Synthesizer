@@ -625,11 +625,11 @@ class SafeSynthesizer(ConfigBuilder):
             # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
             output = self._input_frame.copy(deep=False)
             for name in _replaced_columns(result):
-                restored = restore_input_dtypes(typed[[name]], profile)[name]
+                restored = restore_input_dtypes(typed[[name]], profile, locale=self._data_locale())[name]
                 output[name] = restored.set_axis(output.index)
         else:
             # A CSV input: every column written with its saved format, as a CSV holds them.
-            output = format_for_output(typed, profile)
+            output = format_for_output(typed, profile, locale=self._data_locale())
 
         self._stage = RunStageEnum.SAVING
         if output_path is not None:
@@ -746,7 +746,7 @@ class SafeSynthesizer(ConfigBuilder):
         """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
         if self._dataset_profile is None:
             return df
-        return format_for_output(df, self._dataset_profile)
+        return format_for_output(df, self._dataset_profile, locale=self._data_locale())
 
     def _use_profile_timestamp_format(self) -> None:
         """Give time series the timestamp format found at load, unless the user set one.
@@ -1185,8 +1185,14 @@ class SafeSynthesizer(ConfigBuilder):
         )
         if self._dataset_profile is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
             # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
-            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._dataset_profile)
+            self.results.synthetic_data = restore_input_dtypes(
+                self.results.synthetic_data, self._dataset_profile, locale=self._data_locale()
+            )
         return self
+
+    def _data_locale(self) -> str | None:
+        """Return ``data.locale``, which picks the separators numbers are written with."""
+        return self._nss_config.data.locale if self._nss_config is not None else None
 
     def run(self, output_file: Path | str | None = None) -> None:
         """Run the full pipeline and save results.
