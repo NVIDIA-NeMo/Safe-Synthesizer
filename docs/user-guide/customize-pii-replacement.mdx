@@ -282,8 +282,9 @@ Nemotron-Personas, for locales whose dataset has them, such as `en_US`.
 
 The entries are checked against each run's sampler and locale. If you switch
 either, set `sampler_values` back to `auto` to map them again, or edit the
-entries. With `replace_pii: null`, `sampler_values` left `auto` resolves to `{}`,
-since nothing is sampled.
+entries. With `replace_pii: null`, nothing is sampled, so `sampler_values` and a
+replaced column's `depends_on` stay `auto` in the saved settings; a later run
+that replaces fills them in.
 
 ## Samplers
 

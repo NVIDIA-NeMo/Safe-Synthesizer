@@ -475,7 +475,9 @@ setting keeps its value, so `categorical` and `evaluate_quality` come out the
 same whether replacement is on or off, and you turn replacement back on without
 editing `data.columns`. Safe Synthesizer logs: *replace_pii: null skips
 replacement and leaves the replace field in the data.columns section as
-written.*
+written.* No replacement dependencies or sampler value mappings are chosen, so
+`depends_on` of replaced columns and `sampler_values` stay `auto` in the saved
+`column_settings.yaml`.
 
 ### Moving from earlier configurations
 

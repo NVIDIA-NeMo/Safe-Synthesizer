@@ -110,6 +110,7 @@ def resolve_column_settings(
     *,
     classification: Classification | None = None,
     protected_columns: Set[str] = frozenset(),
+    replacing: bool = True,
 ) -> tuple[dict[str, ColumnSettings], DatasetProfile]:
     """Return every column's settings with each ``auto`` field inferred, and the profile that matches them.
 
@@ -121,7 +122,9 @@ def resolve_column_settings(
       LLM classification's proposal when the entity type takes a pattern, or else none.
     - ``replace``: whether PII replacement replaces the entity type by default; never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
-    - ``depends_on``: LLM classification's choice for a replaced column, or else none.
+    - ``depends_on``: LLM classification's choice for a replaced column, or else none. With
+      ``replacing`` false a replaced column's ``depends_on`` stays ``auto``: no run chose it, and a
+      later run that replaces does.
     - ``categorical`` and ``evaluate_quality``: the column flag rules in
       ``dataset_profile.finalize_profile``.
 
@@ -133,6 +136,7 @@ def resolve_column_settings(
         user_settings: ``data.columns``, by column name.
         classification: LLM classification's results, if it ran.
         protected_columns: Columns that are never replaced unless the user says so.
+        replacing: Whether this run replaces PII; false for ``replace_pii: null``.
 
     Returns:
         The settings of every column in the profile, in profile order, and the profile with each
@@ -146,7 +150,9 @@ def resolve_column_settings(
     partial: dict[str, ColumnSettings] = {}
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
-        partial[column.name] = _decide_descriptive_fields(column, user, classification, protected_columns)
+        partial[column.name] = _decide_descriptive_fields(
+            column, user, classification, protected_columns, replacing=replacing
+        )
     decided = finalize_profile(profile, settings=partial)
     resolved: dict[str, ColumnSettings] = {}
     for column in decided.columns:
@@ -168,6 +174,8 @@ def _decide_descriptive_fields(
     user: ColumnSettings,
     classification: Classification,
     protected: Set[str],
+    *,
+    replacing: bool,
 ) -> ColumnSettings:
     """Return ``user`` with ``value_type``, ``entity_type``, ``pattern``, ``replace`` and ``depends_on`` decided."""
     name = column.name
@@ -210,6 +218,8 @@ def _decide_descriptive_fields(
         replace = replaced_by_default(entity_type) and name not in protected and value_type != ValueType.EMPTY
     if isinstance(user.depends_on, list):
         depends_on = list(user.depends_on)
+    elif replace and not replacing:
+        depends_on = AUTO_STR
     elif replace:
         depends_on = list(classification.depends_on.get(name, []))
     else:
