@@ -10,7 +10,6 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...artifacts.analyzers.field_features import field_type
-from ...artifacts.base.fields import FieldType
 from ...config.parameters import SafeSynthesizerParameters
 from ...data_processing.dataset_profile import build_profile
 from ...evaluation.components.component import Component
@@ -76,9 +75,7 @@ class TextStructureSimilarity(Component):
         evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
     ) -> TextStructureSimilarity:
         """Compute text structure similarity across all text columns."""
-        text_fields = [
-            f.name for f in evaluation_datasets.evaluation_fields if f.training_field_features.type == FieldType.TEXT
-        ]
+        text_fields = evaluation_datasets.get_text_columns()
 
         training_df = evaluation_datasets.training
         synthetic_df = evaluation_datasets.synthetic
@@ -125,6 +122,7 @@ class TextStructureSimilarity(Component):
 
             return TextStructureSimilarity(
                 score=text_statistic_score,
+                scored_columns=[str(field) for field in synthetic_statistics_dict],
                 training_statistics=training_statistics_dict,
                 synthetic_statistics=synthetic_statistics_dict,
             )

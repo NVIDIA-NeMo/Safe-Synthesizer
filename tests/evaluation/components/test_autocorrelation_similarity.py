@@ -289,7 +289,7 @@ def test_autocorrelation_similarity_rejects_invalid_explicit_value_columns():
     assert component.score.score is None
     assert component.score.notes is not None
     assert "'missing' is missing from training and synthetic data" in component.score.notes
-    assert "'label' is not numeric in training data" in component.score.notes
+    assert "'label' is a text column, not integer or decimal" in component.score.notes
 
 
 def test_autocorrelation_similarity_scores_synthetic_constant_collapse_as_failure():
