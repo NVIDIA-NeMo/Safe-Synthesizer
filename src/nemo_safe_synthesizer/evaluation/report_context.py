@@ -70,6 +70,7 @@ def report_context(data: EvaluationReportData) -> dict[str, Any]:
         "synthetic_quality_score": _score_context(SQSScore, data.scores.synthetic_quality),
         "data_privacy_score": _score_context(DataPrivacyScore, data.scores.data_privacy),
         "dataset_statistics": data.dataset,
+        "left_out_columns": data.left_out_columns,
         "column_correlation_stability": _metric_context(
             Correlation, metrics.column_correlation_stability, figure=_correlation_figure
         ),
