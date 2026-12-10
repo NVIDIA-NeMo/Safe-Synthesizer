@@ -109,7 +109,6 @@ from .actions.dates import (
     strftime_extra,
     strptime_pattern,
 )
-from .column_classification import classify_columns
 from .number_patterns import (
     MAX_SIGNIFICANT_DIGITS,
     DetectedNumbers,
@@ -130,6 +129,7 @@ __all__ = [
     "build_profile",
     "convert_replaced_columns",
     "converts_text",
+    "counts_make_categorical",
     "datetimes_to_text",
     "finalize_profile",
     "format_datetimes",
@@ -652,6 +652,9 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
     built = DatasetProfile(columns=[])
     result = df
     if missing:
+        # Rule-based classification reads profiles, so it imports this module; import it here.
+        from .column_classification import classify_columns
+
         converted, read = read_columns(df[missing], from_text=False)
         converted.columns = [str(name) for name in converted.columns]
         rules = classify_columns(converted, read)
@@ -694,6 +697,18 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return False
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
+    return counts_make_categorical(column)
+
+
+def counts_make_categorical(column: ColumnProfile) -> bool:
+    """Return whether a column's counts alone make it categorical, as rule 3 in ``finalize_profile`` says.
+
+    With ``n`` non-blank values: at most ``√n`` distinct values and at most ``∛n`` values that
+    appear once. Blanks count neither as a value nor toward ``n``.
+
+    Raises:
+        InternalError: If the profile was rebuilt from a saved run, which keeps no counts.
+    """
     stats = column.stats
     if stats is None:
         raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
