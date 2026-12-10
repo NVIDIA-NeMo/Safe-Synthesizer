@@ -30,6 +30,7 @@ from nemo_safe_synthesizer.pii_replacer.planning import (
     PlanEnhancer,
     resolve_columns,
 )
+from nemo_safe_synthesizer.pii_replacer.planning.llm import _column_samples
 
 from ..conftest import FakeLocalServer
 
@@ -45,7 +46,7 @@ class ScriptedClassifier(PlanEnhancer):
 
     def __init__(
         self,
-        entity_types: Mapping[str, EntityType | None] | None = None,
+        entity_types: Mapping[str, EntityType] | None = None,
         plan: PiiReplacementPlan | None = None,
         *,
         servers: list[FakeLocalServer] | None = None,
@@ -57,7 +58,7 @@ class ScriptedClassifier(PlanEnhancer):
         self.completions: list[PlanCompletion] = []
         self.running_during: dict[str, bool] = {}
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
         self.inputs.append(discovery_input)
         if self.servers:
             self.running_during["classify"] = self.servers[-1].running
@@ -102,7 +103,7 @@ class RecordingMapper:
 
 
 class FailingClassifier(PlanEnhancer):
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
         raise AssertionError("LLM classification must not run")
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -166,7 +167,7 @@ class TestResolveColumns:
         assert resolved.used_llm
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is True
-        # The LLM found no entity in patient_id, so the rule answer stands: an ID that repeats a little.
+        # The scripted LLM answers only name and email, so patient_id keeps the rule answer: an ID that repeats a little.
         assert resolved.settings["patient_id"].entity_type is EntityType.UNIQUE_IDENTIFIER
         assert resolved.profile["email"].entity_type is EntityType.EMAIL
         assert _targets(replacement_plan(resolved.settings)) == ["patient_id", "name", "email"]
@@ -414,6 +415,85 @@ class TestResolveColumns:
         assert resolved.settings["ref"].pattern == "CUST-10[01]###"
         assert resolved.settings["code"].pattern == "CUST-######"
 
+    def test_llm_answer_wins_where_it_differs_from_the_rules(self) -> None:
+        dataframe = pd.DataFrame(
+            {"email": [f"user{row}@example.com" for row in range(6)], "doctor": ["Ada Byron", "Grace Hopper"] * 3}
+        )
+        classifier = ScriptedClassifier({"email": EntityType.OTHER, "doctor": EntityType.FULL_NAME})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        rules = classifier.inputs[0].rule_classifications
+        assert (rules["email"], rules["doctor"]) == (EntityType.EMAIL, EntityType.OTHER)
+        # ``other`` from the LLM wins over the rules' email too.
+        assert resolved.settings["email"].entity_type is EntityType.OTHER
+        assert resolved.settings["email"].replace is False
+        assert resolved.settings["doctor"].entity_type is EntityType.FULL_NAME
+        assert _targets(replacement_plan(resolved.settings)) == ["doctor"]
+
+    def test_an_llm_text_entity_type_reads_a_csv_integer_column_as_text(self) -> None:
+        phones = [str(5550100000 + row) for row in range(6)]
+        dataframe, profile = read_columns(pd.DataFrame({"contact": phones}), from_text=True)
+        classifier = ScriptedClassifier({"contact": EntityType.PHONE_NUMBER})
+
+        resolved = resolve_columns(dataframe, profile, _config(), enhancer=classifier)
+
+        assert classifier.inputs[0].profile["contact"].value_type == ValueType.INTEGER
+        assert resolved.settings["contact"].value_type == ValueType.TEXT
+        assert resolved.df["contact"].tolist() == phones
+
+    def test_an_llm_text_entity_type_on_a_typed_integer_column_is_an_error(self) -> None:
+        dataframe = pd.DataFrame({"contact": [5550100000 + row for row in range(6)]})
+        classifier = ScriptedClassifier({"contact": EntityType.PHONE_NUMBER})
+
+        with pytest.raises(ParameterError, match="classified as phone_number, which needs value type text"):
+            resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+    def test_columns_only_other_fits_are_not_sent_to_the_llm(self) -> None:
+        # A time of day is never a date of birth, so a column of times can only be other too.
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "name": ["Ada", "Grace", "Alan"],
+                    "price": ["1.5", "2.25", "3.0"],
+                    "blank": [None, None, None],
+                    "birth_time": ["08:30:00", "11:25:00", "23:05:00"],
+                }
+            ),
+            from_text=True,
+        )
+        classifier = ScriptedClassifier({"name": EntityType.FIRST_NAME, "birth_time": EntityType.DATE_OF_BIRTH})
+
+        resolved = resolve_columns(dataframe, profile, _config(), enhancer=classifier)
+
+        assert profile["birth_time"].is_time_only()
+        assert classifier.inputs[0].classify == {"name"}
+        assert [column.name for column in classifier.inputs[0].columns_to_classify] == ["name"]
+        for name in ("price", "blank", "birth_time"):
+            assert resolved.settings[name].entity_type is EntityType.OTHER
+        assert resolved.settings["birth_time"].value_type == ValueType.DATETIME
+
+    def test_a_debug_log_names_who_decided_each_entity_type(self, caplog: pytest.LogCaptureFixture) -> None:
+        dataframe = pd.DataFrame(
+            {
+                "email": [f"user{row}@example.com" for row in range(6)],
+                "doctor": ["Ada Byron", "Grace Hopper"] * 3,
+                "ward": ["A", "B"] * 3,
+            }
+        )
+        classifier = ScriptedClassifier({"email": EntityType.EMAIL, "doctor": EntityType.FULL_NAME})
+        config = _config({"ward": {"entity_type": "other"}})
+
+        with caplog.at_level(logging.DEBUG):
+            resolve_columns(dataframe, _profile(dataframe), config, enhancer=classifier)
+
+        sources = {
+            record.column: (record.source, getattr(record, "rule_entity_type", None))
+            for record in caplog.records
+            if hasattr(record, "source") and hasattr(record, "column")
+        }
+        assert sources == {"email": ("rules", "email"), "doctor": ("llm", "other"), "ward": ("user", None)}
+
     def test_unmatched_dependency_values_error_names_sampler_values(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["female", "Q"]})
         config = _config(
@@ -476,7 +556,7 @@ class TestResolveColumns:
                 fixture_patient_df, _profile(fixture_patient_df), _config({"nmae": {"replace": False}}, use_llm=False)
             )
 
-    def test_profiles_select_a_stable_bounded_set_in_dataframe_order(self) -> None:
+    def test_samples_are_a_stable_bounded_set_in_dataframe_order(self) -> None:
         dataframe = pd.DataFrame(
             {
                 "patient_id": [index // 2 for index in range(12)],
@@ -492,12 +572,10 @@ class TestResolveColumns:
         resolve_columns(shuffled, _profile(shuffled), config, enhancer=classifier)
 
         first_input, second_input = classifier.inputs
-        first_profiles = {profile.column_name: profile for profile in first_input.column_profiles}
-        second_profiles = {profile.column_name: profile for profile in second_input.column_profiles}
         assert first_input.group_column == "patient_id"
         assert first_input.protected_columns == frozenset({"event_index"})
-        first_samples = first_profiles["name"].samples
-        second_samples = second_profiles["name"].samples
+        first_samples = _column_samples(first_input.dataframe["name"], first_input.profile["name"])
+        second_samples = _column_samples(second_input.dataframe["name"], second_input.profile["name"])
         assert len(first_samples) == 8
         assert set(first_samples) == set(second_samples)
         assert first_samples == tuple(value for value in dataframe["name"] if value in set(first_samples))
@@ -549,7 +627,7 @@ class TestResolveColumnsWithLocalServer:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         class BrokenClassifier(PlanEnhancer):
-            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
                 raise RuntimeError("inference failed")
 
             def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:

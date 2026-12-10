@@ -81,7 +81,7 @@ class Classification:
     """What classification decided for the columns whose ``entity_type`` is ``auto``.
 
     ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
-    where it named an entity. Changes in #866.
+    where it ran.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
