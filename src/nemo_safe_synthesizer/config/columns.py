@@ -30,5 +30,9 @@ class ValueType(StrEnum):
     """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
     ``datetime64`` when read from text; ``datetimes_to_text`` writes them back with the pattern."""
 
+    NESTED = "nested"
+    """Lists and dicts, as JSONL and Parquet inputs hold them. Stored as compact JSON text; training records
+    and the generation schema hold JSON arrays and objects, and output gives the lists and dicts back."""
+
     EMPTY = "empty"
     """Every value is missing."""

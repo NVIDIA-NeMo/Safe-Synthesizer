@@ -136,6 +136,39 @@ class TestValueTypeRules:
 
 
 @pytest.mark.unit
+@pytest.mark.unit
+class TestNested:
+    def test_lists_and_dicts_are_stored_as_json_text(self) -> None:
+        df = pd.DataFrame({"tags": pd.Series([["a", 1], {"k": "v"}, None, np.array([1, 2])], dtype=object)})
+        converted, profile = read_columns(df, from_text=False)
+        assert profile["tags"].value_type == ValueType.NESTED
+        assert converted["tags"].tolist()[:2] == ['["a",1]', '{"k":"v"}']
+        assert converted["tags"].iloc[3] == "[1,2]"
+        assert pd.isna(converted["tags"].iloc[2])
+
+    def test_lists_next_to_other_values_are_text(self) -> None:
+        _, profile = read_columns(pd.DataFrame({"m": pd.Series([[1], "x", None], dtype=object)}), from_text=False)
+        assert profile["m"].value_type == ValueType.TEXT
+
+    def test_json_text_in_a_csv_stays_text(self) -> None:
+        assert _read_one(['["a"]', '{"k": 1}'])[1] == ValueType.TEXT
+
+    def test_generated_values_come_back_as_lists_and_dicts(self) -> None:
+        df = pd.DataFrame({"tags": pd.Series([["a"], {"k": "v"}], dtype=object)})
+        _, profile = read_columns(df, from_text=False)
+        generated = pd.DataFrame({"tags": [[3, "b"], {"z": None}, None]}, dtype=object)
+        typed = apply_value_types(generated, profile)
+        assert typed["tags"].tolist()[:2] == ['[3,"b"]', '{"z":null}']
+        assert restore_input_dtypes(typed, profile)["tags"].tolist()[:2] == [[3, "b"], {"z": None}]
+
+    def test_the_synthetic_csv_writes_lists_and_dicts_as_json(self) -> None:
+        df = pd.DataFrame({"tags": pd.Series([["a"], {"k": "v"}], dtype=object)})
+        _, profile = read_columns(df, from_text=False)
+        restored = restore_input_dtypes(apply_value_types(df, profile), profile)
+        assert format_for_output(restored, profile)["tags"].tolist() == ['["a"]', '{"k":"v"}']
+
+
+@pytest.mark.unit
 class TestMissingValues:
     def test_default_na_strings_count_as_missing(self) -> None:
         values, value_type, _ = _read_one(["1", "N/A", "None", "nan", ""])

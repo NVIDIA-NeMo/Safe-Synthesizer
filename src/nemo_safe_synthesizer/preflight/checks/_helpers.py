@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -67,14 +68,17 @@ def check_sampled_record_budget(
     max_new_tokens: int,
     *,
     sample_size_limit: int,
+    json_columns: Collection[str] = (),
 ) -> None:
-    """Validate sampled records against token budget."""
+    """Validate sampled records against token budget; ``json_columns`` are written as training writes them."""
     if metadata.tokenizer is None:
         raise RuntimeError("check_sampled_record_budget requires a loaded tokenizer on ModelMetadata")
 
     sample_size = min(len(data), sample_size_limit)
     sample = data.sample(n=sample_size, random_state=42) if sample_size < len(data) else data
-    tokenized_records = tokenize_records(sample, metadata.tokenizer, exclude_columns=DEFAULT_EXCLUDE_COLUMNS)
+    tokenized_records = tokenize_records(
+        sample, metadata.tokenizer, exclude_columns=DEFAULT_EXCLUDE_COLUMNS, json_columns=json_columns
+    )
     exceeded = sum(1 for token_ids in tokenized_records if len(token_ids) > max_new_tokens)
     if exceeded:
         collector.error(
@@ -91,8 +95,9 @@ def check_group_budget(
     max_new_tokens: int,
     *,
     top_n: int,
+    json_columns: Collection[str] = (),
 ) -> None:
-    """Validate largest groups against token budget."""
+    """Validate largest groups against token budget; ``json_columns`` are written as training writes them."""
     if metadata.tokenizer is None:
         raise RuntimeError("check_group_budget requires a loaded tokenizer on ModelMetadata")
 
@@ -115,7 +120,9 @@ def check_group_budget(
         running_tokens = 0
         for start in range(0, positions.size, chunk_size):
             chunk = data.iloc[positions[start : start + chunk_size]]
-            chunk_token_ids = tokenize_records(chunk, tokenizer, exclude_columns=DEFAULT_EXCLUDE_COLUMNS)
+            chunk_token_ids = tokenize_records(
+                chunk, tokenizer, exclude_columns=DEFAULT_EXCLUDE_COLUMNS, json_columns=json_columns
+            )
             running_tokens += sum(len(token_ids) for token_ids in chunk_token_ids)
             if running_tokens > max_new_tokens:
                 return True

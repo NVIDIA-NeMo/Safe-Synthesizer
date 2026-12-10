@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Collection, Mapping, Sequence
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -61,26 +61,12 @@ def compute_max_new_tokens(
     return max_seq_length - len(schema_prompt_ids) - 2 * NUM_SPECIAL_TOKENS
 
 
-def tokenize_record(row: pd.Series, tokenizer: Any) -> list[int]:
-    """Tokenize a single record using the same JSONL serialization as the assembler.
-
-    Args:
-        row: A single DataFrame row.
-        tokenizer: HuggingFace tokenizer instance.
-
-    Returns:
-        Token IDs for the record (no special tokens).
-    """
-    jsonl = records_to_jsonl(pd.DataFrame([row.to_dict()]))
-    record_text = extract_records_from_jsonl_string(jsonl)[0]
-    return tokenizer.encode(record_text + "\n", add_special_tokens=False)
-
-
 def tokenize_records(
     df: pd.DataFrame,
     tokenizer: PreTrainedTokenizerBase,
     *,
     exclude_columns: Sequence[str] = (),
+    json_columns: Collection[str] = (),
 ) -> list[list[int]]:
     """Tokenize multiple records using shared JSONL serialization.
 
@@ -91,6 +77,8 @@ def tokenize_records(
         df: DataFrame whose rows represent records to tokenize.
         tokenizer: HuggingFace tokenizer instance.
         exclude_columns: Column names to omit from serialized records.
+        json_columns: Columns holding JSON text, such as NESTED columns, written as the arrays and
+            objects it holds, as the assembler writes them.
 
     Returns:
         List of token-id lists, one per input row.
@@ -102,7 +90,7 @@ def tokenize_records(
     if columns_to_exclude:
         df = df.drop(columns=columns_to_exclude)
 
-    jsonl = records_to_jsonl(df.to_dict(orient="list"))
+    jsonl = records_to_jsonl(df.to_dict(orient="list"), json_columns=json_columns)
     record_texts = [t + "\n" for t in extract_records_from_jsonl_string(jsonl)]
 
     if callable(tokenizer):

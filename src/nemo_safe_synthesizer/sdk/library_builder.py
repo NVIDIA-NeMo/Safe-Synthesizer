@@ -477,7 +477,8 @@ class SafeSynthesizer(ConfigBuilder):
 
         Raises:
             ParameterError: If PII replacement is disabled, no dataframe data source is
-                configured, or ``output_path`` is named ``pii_replacement_plan.yaml``.
+                configured, the plan replaces a NESTED column, or ``output_path`` is named
+                ``pii_replacement_plan.yaml``.
         """
         if output_path is not None and Path(output_path).name == PII_REPLACEMENT_PLAN_FILENAME:
             raise ParameterError(
@@ -511,6 +512,7 @@ class SafeSynthesizer(ConfigBuilder):
             config.time_series,
             inference=self._inference,
         )
+        self._reject_nested_replacement(resolved)
         self._nss_config = config.model_copy(update={"replace_pii": resolved})
         self._replace_pii_config = resolved
         if output_path is not None:
@@ -681,6 +683,23 @@ class SafeSynthesizer(ConfigBuilder):
             _replaced_columns(result),
             plan_patterns=_plan_patterns(result),
         )
+
+    def _reject_nested_replacement(self, config: ReplacePiiConfig) -> None:
+        """Raise if the replacement plan replaces a NESTED column; PII replacement doesn't rewrite lists and dicts."""
+        plan = config.inline_plan
+        if plan is None or self._dataset_profile is None:
+            return
+        nested = [
+            column.column_name
+            for column in plan.columns_to_replace
+            if (profile := self._dataset_profile.get(column.column_name)) is not None
+            and profile.value_type == ValueType.NESTED
+        ]
+        if nested:
+            raise ParameterError(
+                f"PII replacement can't replace columns of lists and dicts: {', '.join(nested)}. Remove them from "
+                "the replacement plan, or drop them from the data."
+            )
 
     @overload
     def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...
