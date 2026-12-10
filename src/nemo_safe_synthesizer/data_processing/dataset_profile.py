@@ -515,7 +515,7 @@ def finalize_profile(
     ``categorical`` is true when the input column was a pandas category, unless the column is
     replaced. Otherwise the first rule that matches wins, with ``n`` the number of rows:
 
-    1. Replaced, ``unique_identifier``, ``free_text`` and EMPTY columns are never categorical.
+    1. Replaced, ``unique_identifier``, ``free_text``, EMPTY and NESTED columns are never categorical.
     2. ``gender``, ``ethnic_background``, ``state`` and ``country`` columns always are.
     3. A column with at most ``√n`` distinct values (a blank counts as one) and at most ``∛n``
        values that appear once is categorical, as is an INTEGER column with at most 10 distinct
@@ -523,7 +523,7 @@ def finalize_profile(
 
     The decisions read only the profile, which holds no data values.
 
-    ``evaluate_quality`` is false for EMPTY columns, identifier-like columns (see
+    ``evaluate_quality`` is false for EMPTY and NESTED columns, identifier-like columns (see
     ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
     DATETIME columns that aren't categorical; true otherwise. Replacement plays no part.
 
@@ -618,7 +618,7 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return override
     if column.input_dtype == "category":
         return True
-    if column.value_type == ValueType.EMPTY or entity_type in NEVER_CATEGORICAL_ENTITY_TYPES:
+    if column.value_type in (ValueType.EMPTY, ValueType.NESTED) or entity_type in NEVER_CATEGORICAL_ENTITY_TYPES:
         return False
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
@@ -632,7 +632,7 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
 
 def _evaluate_quality(column: ColumnProfile) -> bool:
     """Return whether the quality metrics score a column; see ``finalize_profile`` for the rules."""
-    if column.value_type == ValueType.EMPTY or column.entity_type in IDENTIFIER_ENTITY_TYPES:
+    if column.value_type in (ValueType.EMPTY, ValueType.NESTED) or column.entity_type in IDENTIFIER_ENTITY_TYPES:
         return False
     if column.value_type == ValueType.TEXT:
         return column.categorical or column.entity_type == EntityType.FREE_TEXT
