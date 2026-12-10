@@ -10,7 +10,8 @@ import pandas as pd
 from ..config.parameters import SafeSynthesizerParameters
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..llm.metadata import FlexibleTimeseriesMetadata
-from .timeseries_utils import stable_sort_within_groups, unused_column_name
+from .actions.dates import strptime_pattern
+from .timeseries_utils import stable_sort_within_groups, unused_column_name, write_timestamps
 from .validation import (
     check_column_has_no_nulls,
     check_column_present,
@@ -124,7 +125,7 @@ def prepare_flexible_timeseries_data(
     ):
         normalized_order = pd.to_datetime(
             working[order_column],
-            format=source_timestamp_format,
+            format=strptime_pattern(source_timestamp_format),
         )
     working = stable_sort_within_groups(
         working,
@@ -135,7 +136,7 @@ def prepare_flexible_timeseries_data(
     if timestamps_are_datetimes:
         # Training writes the source timestamps as text, as the input wrote them.
         timestamp_column = ts_config.timestamp_column
-        working[timestamp_column] = working[timestamp_column].dt.strftime(source_timestamp_format)
+        working[timestamp_column] = write_timestamps(working[timestamp_column], source_timestamp_format)
 
     _assign_sequence_controls(working, group_column, metadata)
 
