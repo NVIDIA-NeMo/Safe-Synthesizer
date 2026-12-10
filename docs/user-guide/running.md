@@ -1122,13 +1122,13 @@ to sort within groups.
 === "Config reference"
 
     ```yaml
-    time_series:
-      is_timeseries: true
-      timestamp_column: "timestamp"
-      timestamp_interval_seconds: 60
     data:
       group_training_examples_by: "sensor_id"
       order_training_examples_by: "timestamp"
+      time_series:
+        is_timeseries: true
+        timestamp_column: "timestamp"
+        timestamp_interval_seconds: 60
     ```
 
 See [Configuration Reference -- Time Series](configuration.md#time-series) for the full parameter table.
