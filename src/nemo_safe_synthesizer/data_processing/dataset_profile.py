@@ -3,10 +3,8 @@
 
 """The dataset profile: each column's value type, read from raw text at load so no value is lost, and its flags.
 
-Columns are classified once, at load, and every later step reads the ``DatasetProfile``
-instead of guessing again. A run saves how each column is stored with its training split
-(``DatasetProfile.stored_form``) and its decisions in ``data.columns``; ``read_saved_profile``
-rebuilds the profile from both when a later stage or a resumed run needs it. Four steps fill in each ``ColumnProfile``; code and docs refer to
+Columns are classified once, at load, and every later step reads the saved ``DatasetProfile``
+instead of guessing again. Four steps fill in each ``ColumnProfile``; code and docs refer to
 them by these names:
 
 - Value type detection (``read_columns``, in this module): reads the raw text and sets ``value_type``, the
@@ -16,7 +14,9 @@ them by these names:
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
 
 Each step skips a field the user set in ``data.columns`` (see ``config.columns``), and
-``data_processing.column_settings`` combines the steps.
+``data_processing.column_settings`` combines the steps. The decisions are saved in ``data.columns``,
+from which ``read_saved_profile`` takes a saved run's entity types and flags.
+
 This module holds value type detection (``read_columns``) and the column flags (``finalize_profile``).
 Rule-based classification has one rule so far, for free text (``_rule_entity_type``).
 
