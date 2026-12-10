@@ -311,9 +311,10 @@ class ConfigBuilder:
         ``"02054"`` are kept as written. The ``CsvSource`` is kept so the standalone PII
         replacement output can write unchanged cells exactly as they appear in the same bytes. A
         string ending in ``.parquet``, ``.json``, or ``.jsonl`` is read with the matching pandas
-        reader, as the CLI does. A DataFrame, and a Parquet or JSON file, keeps its numeric,
-        boolean and datetime columns' own types; only its text columns are read with the rules,
-        and ``category`` columns are converted to their base type. Non-string column names
+        reader, as the CLI does. A DataFrame, and a Parquet or JSON file, keeps its numeric
+        and datetime columns' own types, and its boolean columns become ``"True"`` and ``"False"``;
+        only its text columns are read with the rules, and ``category`` columns are converted to
+        their base type. Non-string column names
         become strings. Runs once per data source; later calls return at once.
 
         Args:
