@@ -1034,7 +1034,7 @@ class TestTimeSeriesDataShapeCheck:
                 "value": [1, 2, 3, 4],
             }
         )
-        config = self._make_config()
+        config = self._make_config(timestamp_format="%m/%d/%Y")
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
