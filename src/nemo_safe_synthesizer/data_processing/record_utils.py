@@ -27,6 +27,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ..observability import get_logger
+from .actions.dates import strptime_pattern
 from .records.json_types import JsonSchema, JsonValue, is_json_object
 
 if TYPE_CHECKING:
@@ -347,7 +348,7 @@ def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[s
         if value is None:
             continue
         try:
-            parsed = datetime.strptime(str(value), str(pattern).replace("%!z", "%z"))
+            parsed = datetime.strptime(str(value), strptime_pattern(str(pattern)))
         except ValueError:
             return (f"Value in column {column!r} is not a valid date in the format {pattern!r}", "Invalid date")
         if not _DATETIME_MIN < parsed.replace(tzinfo=None) < _DATETIME_MAX:

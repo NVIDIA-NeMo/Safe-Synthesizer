@@ -511,7 +511,7 @@ Safe Synthesizer decides once, when it loads the data, how each column's values 
 | empty | Every value is missing. |
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
 | decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
-| datetime | Dates or date-times that one format reads and writes back exactly, such as `2024-01-15`. All-digit values such as `20240115` are never dates. |
+| datetime | Dates or date-times that one format reads and writes back exactly, such as `2024-01-15`. Days, months and hours written without a leading zero, such as `1/2/1980`, are written back that way. All-digit values such as `20240115` are never dates. |
 | nested | Lists and dicts, as JSONL and Parquet inputs hold them. The model learns them as JSON arrays and objects, and the synthetic data has lists and dicts again. PII replacement can't replace them. A JSON string in a CSV is text. |
 | text | Anything else, such as ZIP codes like `02054`, names and free text. |
 
