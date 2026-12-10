@@ -458,7 +458,11 @@ class TestProcessDataPiiSeparation:
         mock_preflight,
         fixture_workdir: Workdir,
     ) -> None:
-        """A replaced INTEGER ID is read as text afterward, and replaced dates keep the column's format."""
+        """A replaced INTEGER ID without a mask stays INTEGER, and replaced dates keep the column's format.
+
+        An INTEGER column's pattern is its number format, so the plan gives the ID no mask, and the
+        fake IDs are whole numbers too.
+        """
         rows = 12
         original_df = pd.DataFrame(
             {
@@ -481,11 +485,11 @@ class TestProcessDataPiiSeparation:
 
         assert builder._dataset_profile is not None
         assert builder._training_df is not None
-        assert builder._dataset_profile["patient_id"].value_type == ValueType.TEXT
-        # The original split holds the input's IDs as text too, so evaluation compares text with text.
+        assert builder._dataset_profile["patient_id"].value_type == ValueType.INTEGER
         assert builder._original_training_df is not None
-        assert builder._original_training_df["patient_id"].tolist()[0] == "10000"
-        assert not set(builder._training_df["patient_id"]) & set(original_df["patient_id"])
+        assert builder._original_training_df["patient_id"].tolist()[0] == 10000
+        assert str(builder._training_df["patient_id"].dtype) == "Int64"
+        assert not set(builder._training_df["patient_id"]) & set(builder._original_training_df["patient_id"])
         # A DATETIME column's pattern is its own format, so replacement writes dates the same way.
         assert builder._dataset_profile["dob"].pattern == "%m/%d/%Y"
         assert builder._training_df["dob"].notna().all()
@@ -495,7 +499,7 @@ class TestProcessDataPiiSeparation:
         assert builder._nss_config is not None
         saved = read_saved_profile(fixture_workdir.dataset.training, builder._nss_config.data.columns)
         assert saved is not None
-        assert saved["patient_id"].value_type == ValueType.TEXT
+        assert saved["patient_id"].value_type == ValueType.INTEGER
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")

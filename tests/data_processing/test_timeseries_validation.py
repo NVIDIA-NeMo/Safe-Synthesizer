@@ -294,10 +294,10 @@ def test_validate_start_stop_consistency_different_stops_raises():
         ),
         pytest.param(
             ["2024-01-01", "2024-01-02"],
-            {},
+            {"columns": {"ts": {"value_type": "datetime", "pattern": None}}},
             TimeSeriesParameterValidationError,
             TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-            id="no_format_from_the_profile",
+            id="datetime_column_without_a_pattern",
         ),
         pytest.param(
             ["2024-01-01", "2024-01-02"],
@@ -433,7 +433,6 @@ def test_validate_timeseries_data_does_not_mutate_inputs():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="ts",
-        timestamp_format="%Y-%m-%d",
         group_training_examples_by="grp",
         columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d"}},
         rope_scaling_factor=1,
@@ -615,11 +614,11 @@ def test_validate_timeseries_data_uses_datetime_timestamps_as_they_are():
     """A job keeps the timestamp column as datetimes, so validation reads them without parsing text."""
     timestamps = pd.to_datetime(["2024-01-01 08:30", "2024-01-02 08:30", "2024-01-01 08:30", "2024-01-02 08:30"])
     df = pd.DataFrame({"grp": ["A", "A", "B", "B"], "ts": timestamps, "value": [1, 2, 3, 4]})
-    # The format only says how training writes the timestamps; it isn't used to read them.
+    # The pattern only says how training writes the timestamps; it isn't used to read them.
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="ts",
-        timestamp_format="%Y-%m-%d %H:%M",
+        columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d %H:%M"}},
         group_training_examples_by="grp",
         rope_scaling_factor=1,
     )
@@ -631,9 +630,14 @@ def test_validate_timeseries_data_uses_datetime_timestamps_as_they_are():
     assert sorted(result.data["ts"].unique()) == sorted(timestamps.unique())
 
 
-def test_validate_timeseries_data_needs_a_format_to_write_datetime_timestamps():
+def test_validate_timeseries_data_needs_a_pattern_to_write_datetime_timestamps():
     df = pd.DataFrame({"ts": pd.to_datetime(["2024-01-01", "2024-01-02"]), "value": [1, 2]})
-    config = SafeSynthesizerParameters.from_params(is_timeseries=True, timestamp_column="ts", rope_scaling_factor=1)
+    config = SafeSynthesizerParameters.from_params(
+        is_timeseries=True,
+        timestamp_column="ts",
+        columns={"ts": {"value_type": "datetime", "pattern": None}},
+        rope_scaling_factor=1,
+    )
 
     with pytest.raises(TimeSeriesParameterValidationError) as exc_info:
         validate_timeseries_data(df, config)
@@ -643,14 +647,14 @@ def test_validate_timeseries_data_needs_a_format_to_write_datetime_timestamps():
 
 def test_timestamps_as_text_writes_the_timestamp_column_with_its_format():
     df = pd.DataFrame({"ts": pd.to_datetime(["2024-01-15", "2024-02-01"]), "when": pd.to_datetime(["2024-03-01"] * 2)})
-    config = SafeSynthesizerParameters.from_params(
-        is_timeseries=True, timestamp_column="ts", timestamp_format="%m/%d/%Y", rope_scaling_factor=1
-    )
+    config = SafeSynthesizerParameters.from_params(is_timeseries=True, timestamp_column="ts", rope_scaling_factor=1)
+    # Preprocessing resolves the format from the timestamp column's pattern.
+    config.data.time_series.timestamp_format = "%m/%d/%Y"
 
-    text = timestamps_as_text(df, config.time_series)
+    text = timestamps_as_text(df, config.data.time_series)
 
     assert text["ts"].tolist() == ["01/15/2024", "02/01/2024"]
     # Only the timestamp column; the input is left as it was.
     assert pd.api.types.is_datetime64_any_dtype(text["when"])
     assert pd.api.types.is_datetime64_any_dtype(df["ts"])
-    assert timestamps_as_text(df, SafeSynthesizerParameters().time_series) is df
+    assert timestamps_as_text(df, SafeSynthesizerParameters().data.time_series) is df

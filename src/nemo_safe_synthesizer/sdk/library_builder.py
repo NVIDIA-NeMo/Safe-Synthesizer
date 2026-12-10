@@ -609,7 +609,9 @@ class SafeSynthesizer(ConfigBuilder):
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
-        result = TabularPiiReplacer(config.replace_pii, plan=self._replacement_plan, data_config=config.data).replace(dataframe)
+        result = TabularPiiReplacer(config.replace_pii, plan=self._replacement_plan, data_config=config.data).replace(
+            dataframe
+        )
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
         typed, profile = self._replaced_with_profile(result)
@@ -697,7 +699,7 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         text = datetimes_to_text(df, self._dataset_profile)
         # Time-series validation reads the timestamp column as datetimes; training writes it as text.
-        time_series = self._nss_config.time_series if self._nss_config is not None else None
+        time_series = self._nss_config.data.time_series if self._nss_config is not None else None
         column = time_series.timestamp_column if time_series is not None and time_series.is_timeseries else None
         if column is not None and column in df.columns:
             text[column] = df[column]
@@ -966,7 +968,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_replay_skipped_reason = None
 
         resolver = AutoConfigResolver(
-            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.time_series),
+            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.data.time_series),
             self._nss_config,
         )
         resolved_config = resolver()
@@ -1405,9 +1407,7 @@ def _replaced_columns(result: TransformResult) -> set[str]:
 
 def _plan_patterns(result: TransformResult) -> dict[str, str]:
     """Return the replacement plan's pattern, such as ``PT-######`` or ``%Y-%m-%d``, for each column that has one."""
-    plan = result.resolved_config.inline_plan
-    if plan is None:
-        return {}
+    plan = result.replacement_plan
     return {column.column_name: column.pattern for column in plan.columns_to_replace if column.pattern is not None}
 
 

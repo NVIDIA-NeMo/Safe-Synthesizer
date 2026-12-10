@@ -196,12 +196,6 @@ class TestProcessTimeseriesElapsedSecondsDetection:
                 "is read as text; a timestamp column must be dates",
                 id="text_value_type_is_rejected",
             ),
-            pytest.param(
-                ["2024-01-01 00:00:00", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
-                None,
-                "was not read as dates or times",
-                id="datetime_strings_need_the_profile_format",
-            ),
         ],
     )
     def test_elapsed_seconds_detection_rejects_unsupported_dtypes(self, ts_values, columns, expected_match):
@@ -353,7 +347,6 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="%m/%d/%Y",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "datetime", "pattern": "%m/%d/%Y"}},
@@ -580,7 +573,7 @@ def test_process_writes_datetime_timestamps_as_text(groups):
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        timestamp_format="%m/%d/%Y",
+        columns={"timestamp": {"value_type": "datetime", "pattern": "%m/%d/%Y"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
