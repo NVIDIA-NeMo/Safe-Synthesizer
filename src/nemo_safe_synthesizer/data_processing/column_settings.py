@@ -56,7 +56,7 @@ from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import ParameterError
 from .actions.dates import pattern_has_date
-from .column_classification import MASK_ENTITY_TYPES, RuleClassification, column_mask
+from .column_classification import MASK_ENTITY_TYPES, ColumnClassification, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
@@ -81,13 +81,13 @@ class Classification:
     """What classification decided for the columns whose ``entity_type`` is ``auto``.
 
     ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
-    where it named an entity. Changes in #866.
+    where it ran.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
 
     @classmethod
-    def from_rules(cls, rules: Mapping[str, RuleClassification]) -> Self:
+    def from_rules(cls, rules: Mapping[str, ColumnClassification]) -> Self:
         """Return the classification rule-based classification (``classify_columns``) made, before any LLM."""
         return cls(entity_types={name: item.entity_type for name, item in rules.items()})
 

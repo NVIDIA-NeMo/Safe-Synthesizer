@@ -468,14 +468,12 @@ def can_condition(entity_type: EntityType) -> bool:
     return ENTITY_BY_TYPE[entity_type].can_condition
 
 
-def validate_pattern_eligibility(entity_type: EntityType | None, pattern: str | None) -> None:
+def validate_pattern_eligibility(entity_type: EntityType, pattern: str | None) -> None:
     """Validate context-free eligibility of a classification or plan pattern."""
     if pattern is None:
         return
     if not pattern.strip():
         raise ParameterError("pattern must be non-empty when provided")
-    if entity_type is None:
-        raise ParameterError("unclassified columns cannot include a pattern")
     if ENTITY_BY_TYPE[entity_type].pattern_syntax is None:
         raise ParameterError(f"entity_type {entity_type.value!r} does not allow pattern")
 

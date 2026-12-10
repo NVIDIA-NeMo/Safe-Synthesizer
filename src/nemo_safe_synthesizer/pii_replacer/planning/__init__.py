@@ -15,7 +15,6 @@ from .plan_builder import (
     plan_from_classifications,
 )
 from .resolver import (
-    ColumnProfile,
     PlanCompletion,
     PlanDiscoveryInput,
     PlanEnhancer,
@@ -25,7 +24,6 @@ from .resolver import (
 from .validation import get_protected_columns, validate_plan
 
 __all__ = [
-    "ColumnProfile",
     "DependencyCandidate",
     "LLMPlanEnhancer",
     "PlanCompletion",
