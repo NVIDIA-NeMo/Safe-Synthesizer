@@ -134,8 +134,7 @@ class EntityAction(Enum):
     IDENTIFY_ONLY = auto()
     """Label the column but never write to it.
 
-    Cannot appear on ``columns_to_replace``; may still condition other columns
-    when ``can_condition`` is set.
+    Never replaced; may still condition other columns when ``can_condition`` is set.
     """
 
 
@@ -480,8 +479,7 @@ class ConditioningColumn(NSSBaseModel):
     """An existing column that conditions the replacement of another column.
 
     ``entity_type`` is required for read-only conditioners (``gender``,
-    ``ethnic_background``, ``city``, …) that are not listed under
-    ``columns_to_replace``.
+    ``ethnic_background``, ``city``, …), which the plan doesn't replace.
 
     When the conditioner is itself a replace target (e.g. email depends on
     ``first_name``), ``entity_type`` may be omitted: the plan fills it in from that
@@ -494,8 +492,8 @@ class ConditioningColumn(NSSBaseModel):
         default=None,
         description=(
             "Entity this conditioning column holds. Required for read-only "
-            "conditioners. Optional when this column_name is also in columns_to_replace: "
-            "it is filled in from that entry's entity_type, and an explicit value must match it."
+            "conditioners. Optional when the plan also replaces this column: it is filled in from that "
+            "entry's entity_type, and an explicit value must match it."
         ),
     )
 
@@ -539,9 +537,9 @@ class PiiColumnPlan(NSSBaseModel):
         description=(
             "Columns that condition the replacement of this column. "
             "Only entity types in ALLOWED_DEPENDS_ON may set this. Can omit "
-            "ConditioningColumn.entity_type when the conditioner is listed in "
-            "columns_to_replace. Matrix checks for explicit entity_type run here; "
-            "omitted types and exclusive-group checks are resolved on PiiReplacementPlan."
+            "ConditioningColumn.entity_type when the plan also replaces the conditioner. "
+            "Matrix checks for explicit entity_type run here; omitted types and "
+            "exclusive-group checks are resolved on PiiReplacementPlan."
         ),
     )
 
@@ -551,7 +549,7 @@ class PiiColumnPlan(NSSBaseModel):
         if entity.action is EntityAction.IDENTIFY_ONLY:
             raise ParameterError(
                 f"column {self.column_name!r}: entity_type {self.entity_type.value!r} is "
-                "identify-only (or otherwise not replaceable); omit it from columns_to_replace "
+                "identify-only, so it is never replaced"
             )
         validate_pattern_eligibility(self.entity_type, self.pattern)
         for dependency in self.depends_on:
@@ -726,7 +724,8 @@ class PiiReplacementPlan(Parameters):
                     raise ParameterError(
                         f"column {spec.column_name!r}: depends_on column "
                         f"{dep.column_name!r} has entity_type {dep.entity_type.value!r}, which is "
-                        "a replace target; list it in columns_to_replace"
+                        "one PII replacement replaces; set replace: true on that column in data.columns, "
+                        "or leave it out of depends_on"
                     )
                 else:
                     validate_dependency_relationship(

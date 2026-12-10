@@ -186,7 +186,7 @@ class TimeSeriesDataProcessor(Processor):
                 "time_format is required for TimeSeriesDataProcessor but was None. "
                 "This should have been inferred during training preprocessing. "
                 "Check that process_timeseries_data() was called during training and "
-                "that the inferred timestamp_format was saved to the config."
+                "that the resolved timestamp format was saved with the model's time-series metadata."
             )
         self.time_column: str = time_column
         self.interval_seconds = interval_seconds
