@@ -50,9 +50,8 @@ class TestEvaluationReadsDatetimes:
         )
         assert attribute_inference.score.score is not None
 
-    @pytest.mark.xfail(reason="step 6: PII replacement reads datetimes", strict=True)
     def test_pii_replay_matches_dates_as_detection_found_them(self):
-        # Detection reads dates as text, so replay compares the synthetic datetimes written the same way.
+        # Detection records dates written with the column's pattern, so replay writes the synthetic datetimes the same way.
         training, profile = _typed({"birth_date": BIRTH_DATES})
         synthetic, _ = _typed({"birth_date": BIRTH_DATES[:30] + [f"01/13/18{i % 90 + 10}" for i in range(90)]})
         statistics = {
