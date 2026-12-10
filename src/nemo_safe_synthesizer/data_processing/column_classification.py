@@ -17,16 +17,21 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
    ``other`` otherwise.
 2. Value shapes, from the values alone: at least 90% of a sample of distinct values is an email
    address, an IPv4 or IPv6 address (TEXT columns), or a card number that passes the Luhn check
-   (TEXT or INTEGER). A TEXT column of UUIDs that no two rows share is ``unique_identifier``.
+   (TEXT or INTEGER). A TEXT column of UUIDs or MAC addresses whose values pick out few rows
+   (see IDs below) is ``unique_identifier``.
 3. Column names (``NAME_RULES``): a name such as ``first_name``, ``street_address``, ``city`` or
    ``gender`` gives that entity type, when the value type allows it. Where values could be
    another kind of number, the values must also have the shape: a ``phone`` column holds phone
-   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789``.
-4. Free text: a TEXT column whose values average more than 2 spaces is ``free_text``.
-5. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn`` or
-   ``order_number``, is ``unique_identifier`` when no value is shared: in grouped data, when each
-   value belongs to one group, as a patient's ID repeats across their records. A row counter,
-   such as ``Unnamed: 0``, is never an ID.
+   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789``. A column named just
+   ``name`` is ``full_name`` only when its values look like people's names and are mostly distinct.
+4. Free text: a TEXT column whose values average more than 2 spaces, or one that isn't
+   categorical by its counts, whose distinct values mostly appear once, and whose values average
+   at least 1 space and 15 characters, such as short notes or mixed names and places.
+5. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn``,
+   ``order_number`` or ``patientunitstayid``, is ``unique_identifier`` when its values pick out
+   few rows: at least half the non-empty values are distinct, or, in grouped data, each value
+   belongs to one group, as a patient's ID repeats across their records. A row counter, such as
+   ``Unnamed: 0``, is never an ID.
 6. Otherwise ``other``.
 
 Column names are read as lowercase words, split at separators and camelCase, so ``patientID``
@@ -42,7 +47,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Self
+from typing import Self
 
 import numpy as np
 import pandas as pd
@@ -50,9 +55,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..config.columns import ValueType
 from ..config.replace_pii import EntityType, validate_pattern_eligibility
-
-if TYPE_CHECKING:
-    from .dataset_profile import ColumnProfile, DatasetProfile
+from .dataset_profile import ColumnProfile, DatasetProfile, counts_make_categorical
 
 __all__ = [
     "FREE_TEXT_MIN_MEAN_SPACES",
@@ -66,6 +69,12 @@ __all__ = [
 FREE_TEXT_MIN_MEAN_SPACES = 2
 """A TEXT column whose values average more spaces than this is free text."""
 
+FREE_TEXT_MIN_LENGTH = 15
+"""Average characters per value of a free-text column that averages fewer spaces."""
+
+ID_MIN_DISTINCT_SHARE = 0.5
+"""Share of an ungrouped ID column's non-empty values that must be distinct."""
+
 SHAPE_SAMPLE_SIZE = 1000
 """Distinct values the shape rules check."""
 
@@ -73,7 +82,26 @@ SHAPE_MIN_SHARE = 0.9
 """Share of the sampled values that must have a shape for the column to get its entity type."""
 
 ID_NAME_WORDS = frozenset({"code", "csn", "guid", "id", "identifier", "key", "mrn", "nbr", "number", "ref", "uuid"})
-"""Words in a column name that make it an ID, when its values are also unique."""
+"""Words in a column name that make it an ID, when its values also pick out few rows."""
+
+NOT_ID_WORDS = frozenset(
+    {
+        "afraid", "android", "avoid", "braid", "candid", "covid", "druid", "fluid", "frigid", "horrid",
+        "humid", "hybrid", "insipid", "intrepid", "invalid", "liquid", "livid", "lucid", "morbid", "orchid",
+        "postpaid", "prepaid", "pyramid", "rabid", "rapid", "rigid", "solid", "splendid", "squid", "stupid",
+        "tepid", "timid", "torrid", "unpaid", "valid", "vivid",
+    }
+)  # fmt: skip
+"""Words that end in ``id`` but don't name an ID, unlike run-together names such as ``customerid``."""
+
+ORGANIZATION_WORDS = frozenset(
+    {
+        "associates", "bank", "center", "centre", "clinic", "co", "company", "corp", "corporation",
+        "foundation", "group", "hospital", "inc", "institute", "llc", "ltd", "partners", "services",
+        "store", "university",
+    }
+)  # fmt: skip
+"""Words that make a value an organization's name rather than a person's."""
 
 BIRTH_NAME_WORDS = frozenset({"birth", "birthdate", "birthday", "dob"})
 """Words in a DATETIME column's name that make it a date of birth."""
@@ -84,6 +112,8 @@ _IPV6_RE = re.compile(r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}")
 _HEX_LETTER_RE = re.compile(r"[A-Fa-f]")
 _CARD_RE = re.compile(r"(?:\d[ -]?){12,18}\d")
 _NON_DIGIT_RE = re.compile(r"\D")
+_MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")
+_PERSON_NAME_RE = re.compile(r"[A-Z][A-Za-z'.\-]*(?: [A-Z][A-Za-z'.\-]*){1,3}")
 _UUID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 _PHONE_RE = re.compile(r"\+?[\d\s\-.()]+")
 _SSN_RE = re.compile(r"\d{3}-?\d{2}-?\d{4}")
@@ -171,17 +201,44 @@ def _classify(
     sample = _sample(values)
     if shape := _shape(sample, value_type):
         return shape, None
-    if value_type == ValueType.TEXT and _share(sample, _is_uuid) and _is_unique(df, column, group=group):
+    if (
+        value_type == ValueType.TEXT
+        and (_share(sample, _is_uuid) or _share(sample, _is_mac_address))
+        and _picks_out_few_rows(df, column, group=group)
+    ):
         return EntityType.UNIQUE_IDENTIFIER, None
     for rule in NAME_RULES:
         if value_type in rule.value_types and rule.matches_name(name, words):
-            if rule.shape is None or _share(sample, rule.shape):
+            if (rule.shape is None or _share(sample, rule.shape)) and (
+                not rule.mostly_distinct or _picks_out_few_rows(df, column, group=None)
+            ):
                 return rule.entity_type, None
-    if value_type == ValueType.TEXT and _mean_spaces(values, column) > FREE_TEXT_MIN_MEAN_SPACES:
+    if value_type == ValueType.TEXT and _is_free_text(values, column):
         return EntityType.FREE_TEXT, None
-    if words & ID_NAME_WORDS and not is_row_counter and _is_unique(df, column, group=group):
+    if _has_id_name(words) and not is_row_counter and _picks_out_few_rows(df, column, group=group):
         return EntityType.UNIQUE_IDENTIFIER, None
     return EntityType.OTHER, None
+
+
+def _has_id_name(words: frozenset[str]) -> bool:
+    """Return whether a column name says ID: a word such as ``id`` or ``mrn``, or a run-together word such as ``uniquepid``."""
+    return bool(words & ID_NAME_WORDS) or any(
+        len(word) >= 5 and word.endswith("id") and word not in NOT_ID_WORDS for word in words
+    )
+
+
+def _is_free_text(values: pd.Series, column: ColumnProfile) -> bool:
+    """Return whether a TEXT column holds free text; see rule 4 in this module's docstring."""
+    mean_spaces = _mean_spaces(values, column)
+    if mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
+        return True
+    stats = column.stats
+    if stats is None or mean_spaces < 1 or counts_make_categorical(column):
+        return False
+    if stats.singleton_count < 0.5 * stats.unique_count:
+        return False
+    present = values.dropna().astype(str)
+    return bool(len(present)) and float(present.str.len().mean()) >= FREE_TEXT_MIN_LENGTH
 
 
 def _name_words(name: str) -> tuple[str, ...]:
@@ -220,7 +277,7 @@ def _is_ipv4(value: str) -> bool:
 
 def _is_ipv6(value: str) -> bool:
     """Return whether ``value`` is an IPv6 address; a time such as ``12:30:00`` is not."""
-    if _IPV6_RE.fullmatch(value) is None:
+    if _IPV6_RE.fullmatch(value) is None or _is_mac_address(value):
         return False
     return "::" in value or value.count(":") >= 3 or _HEX_LETTER_RE.search(value) is not None
 
@@ -235,6 +292,18 @@ def _is_card_number(value: str) -> bool:
 
 def _is_uuid(value: str) -> bool:
     return _UUID_RE.fullmatch(value) is not None
+
+
+def _is_mac_address(value: str) -> bool:
+    """Return whether ``value`` is six pairs of hex digits joined by colons or dashes, such as ``00:1B:44:11:3A:B7``."""
+    return _MAC_RE.fullmatch(value) is not None
+
+
+def _is_person_name(value: str) -> bool:
+    """Return whether ``value`` is 2 to 4 capitalized words of letters, such as ``Ann Lee``, and no organization word."""
+    if _PERSON_NAME_RE.fullmatch(value) is None:
+        return False
+    return not any(word.strip(".").lower() in ORGANIZATION_WORDS for word in value.split())
 
 
 def _is_phone_number(value: str) -> bool:
@@ -289,7 +358,8 @@ class NameRule:
 
     The name matches when it has a word in ``words``, equals one of ``names``, or contains one of
     ``contains``, and contains none of ``excludes``. With ``shape``, at least ``SHAPE_MIN_SHARE``
-    of the sampled values must also have that shape.
+    of the sampled values must also have that shape. With ``mostly_distinct``, at least half the
+    non-empty values must be distinct, as for a column of people's names.
     """
 
     entity_type: EntityType
@@ -299,6 +369,7 @@ class NameRule:
     contains: tuple[str, ...] = ()
     excludes: tuple[str, ...] = ()
     shape: Callable[[str], bool] | None = None
+    mostly_distinct: bool = False
 
     def matches_name(self, name: str, words: frozenset[str]) -> bool:
         """Return whether a column name, as ``_``-joined lowercase words and as a set of them, matches."""
@@ -319,6 +390,9 @@ NAME_RULES: tuple[NameRule, ...] = (
         contains=("last_name", "lastname", "surname", "family_name"),
     ),
     NameRule(EntityType.FULL_NAME, _TEXT, contains=("full_name", "fullname")),
+    NameRule(
+        EntityType.FULL_NAME, _TEXT, names=frozenset({"name", "names"}), shape=_is_person_name, mostly_distinct=True
+    ),
     NameRule(
         EntityType.STREET_ADDRESS,
         _TEXT,
@@ -369,9 +443,14 @@ def _mean_spaces(values: pd.Series, column: ColumnProfile) -> float:
     return float(present.str.count(" ").mean()) if len(present) else 0.0
 
 
-def _is_unique(df: pd.DataFrame, column: ColumnProfile, *, group: str | None) -> bool:
-    """Return whether no value is shared: by two rows, or with a group column, by two groups."""
-    values = df[column.name]
+def _picks_out_few_rows(df: pd.DataFrame, column: ColumnProfile, *, group: str | None) -> bool:
+    """Return whether a column's values pick out few rows, as an ID's do.
+
+    Without a group column: at least ``ID_MIN_DISTINCT_SHARE`` of the non-empty values are
+    distinct, so an ID may repeat, as a patient's ID does across visits, but a code shared by many
+    rows, such as a ward or product number, doesn't count. With a group column: each value belongs
+    to one group.
+    """
     if group is not None:
         if column.name == group:
             return True
@@ -380,9 +459,11 @@ def _is_unique(df: pd.DataFrame, column: ColumnProfile, *, group: str | None) ->
             return False
         return bool(pairs.groupby(column.name, sort=False)[group].nunique(dropna=False).max() <= 1)
     if column.stats is not None:
-        return column.stats.non_null_count > 0 and column.stats.unique_count == column.stats.non_null_count
-    present = values.dropna()
-    return len(present) > 0 and present.is_unique
+        non_null, distinct = column.stats.non_null_count, column.stats.unique_count
+    else:
+        present = df[column.name].dropna()
+        non_null, distinct = len(present), int(present.nunique())
+    return non_null > 0 and distinct >= ID_MIN_DISTINCT_SHARE * non_null
 
 
 def row_counter_columns(df: pd.DataFrame, *, group_column: str | None = None) -> frozenset[str]:
