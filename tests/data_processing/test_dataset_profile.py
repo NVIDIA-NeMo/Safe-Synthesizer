@@ -451,40 +451,68 @@ class TestReplacedColumns:
     def _with_dob(self, dob: list[str]) -> pd.DataFrame:
         return pd.DataFrame({"patient_id": ["10001", "10002", "10003"], "dob": dob, "visits": ["1", "2", "3"]})
 
+    @pytest.mark.parametrize("fakes", [["94333", "99685", "12345"], ["04333", "99685", "12345"]])
+    @pytest.mark.parametrize(
+        ("plan_pattern", "value_type"),
+        [
+            ("#####", ValueType.INTEGER),
+            ("1####", ValueType.INTEGER),
+            (None, ValueType.INTEGER),
+            ("PT-#####", ValueType.TEXT),
+        ],
+    )
+    def test_the_plan_pattern_decides_a_replaced_integer_column(
+        self, fakes: list[str], plan_pattern: str | None, value_type: ValueType
+    ) -> None:
+        # The mask decides, never the fake values drawn: a leading zero doesn't change the outcome.
+        original, profile = self._profile()
+        replaced = pd.DataFrame({"patient_id": fakes, "dob": ["11/18/1982"] * 3, "visits": ["1", "2", "3"]})
+        patterns = {} if plan_pattern is None else {"patient_id": plan_pattern}
+        df, new_profile = retype_replaced_columns(replaced, original, profile, {"patient_id"}, plan_patterns=patterns)
+        assert new_profile["patient_id"].value_type == value_type
+        expected = [int(fake) for fake in fakes] if value_type == ValueType.INTEGER else fakes
+        assert df["patient_id"].tolist() == expected
+
     def test_dates_in_the_plans_format_take_that_format(self) -> None:
         original, profile = self._profile()
         replaced = self._with_dob(["1982-11-18", "1990-01-30", "1975-12-25"])
         df, new_profile = retype_replaced_columns(
-            replaced, original, profile, {"dob"}, date_patterns={"dob": "%Y-%m-%d"}
+            replaced, original, profile, {"dob"}, plan_patterns={"dob": "%Y-%m-%d"}
         )
-        assert new_profile["dob"].pattern == "%Y-%m-%d"
+        assert (new_profile["dob"].value_type, new_profile["dob"].pattern) == (ValueType.DATETIME, "%Y-%m-%d")
         assert df["dob"].notna().all()
         assert format_for_output(df, new_profile)["dob"].tolist()[0] == "1982-11-18"
 
-    def test_dates_in_the_saved_format_keep_it_even_when_ambiguous(self) -> None:
-        # Days of 12 or less would leave day and month order open if the values were read afresh.
+    def test_dates_with_no_plan_format_stay_dates_in_iso_form(self) -> None:
+        # Without a plan format, replacement writes ISO 8601 dates.
         original, profile = self._profile()
         df, new_profile = retype_replaced_columns(
-            self._with_dob(["01/02/1975", "03/04/1990", "05/06/1964"]), original, profile, {"dob"}
+            self._with_dob(["1982-11-18", "1990-01-30", "1975-12-25"]), original, profile, {"dob"}
         )
-        assert (new_profile["dob"].value_type, new_profile["dob"].pattern) == (ValueType.DATETIME, "%m/%d/%Y")
+        assert (new_profile["dob"].value_type, new_profile["dob"].pattern) == (ValueType.DATETIME, "%Y-%m-%d")
         assert df["dob"].notna().all()
 
-    def test_dates_neither_format_fits_become_text(self) -> None:
+    def test_a_non_date_pattern_makes_a_date_column_text(self) -> None:
         original, profile = self._profile()
         _, new_profile = retype_replaced_columns(
-            self._with_dob(["1982-11-18", "1990-01-30", "1975-12-25"]), original, profile, {"dob"}
+            self._with_dob(["D-1", "D-2", "D-3"]), original, profile, {"dob"}, plan_patterns={"dob": "D-#"}
         )
         assert new_profile["dob"].value_type == ValueType.TEXT
 
-    @pytest.mark.parametrize("fakes", [["94333", "99685", "12345"], ["04333", "99685", "12345"]])
-    def test_replaced_integer_column_is_always_text(self, fakes: list[str]) -> None:
-        # Whether a fake ID has a leading zero doesn't change the outcome.
+    def test_values_the_kept_type_cant_hold_fall_back_to_text(self) -> None:
         original, profile = self._profile()
-        replaced = pd.DataFrame({"patient_id": fakes, "dob": ["11/18/1982"] * 3, "visits": ["1", "2", "3"]})
+        replaced = pd.DataFrame({"patient_id": ["ab", "cd", "ef"], "dob": ["11/18/1982"] * 3, "visits": ["1"] * 3})
         df, new_profile = retype_replaced_columns(replaced, original, profile, {"patient_id"})
         assert new_profile["patient_id"].value_type == ValueType.TEXT
-        assert df["patient_id"].tolist() == fakes
+        assert df["patient_id"].tolist() == ["ab", "cd", "ef"]
+
+    def test_a_typed_column_that_becomes_text_keeps_its_fake_values_on_output(self) -> None:
+        original, profile = read_columns(pd.DataFrame({"id": [104523, 220931]}), from_text=False)
+        df, new_profile = retype_replaced_columns(
+            pd.DataFrame({"id": ["045123", "PT-1"]}), original, profile, {"id"}, plan_patterns={"id": "PT-#"}
+        )
+        assert new_profile["id"].input_dtype is None
+        assert restore_input_dtypes(df, new_profile)["id"].tolist() == ["045123", "PT-1"]
 
 
 @pytest.mark.unit

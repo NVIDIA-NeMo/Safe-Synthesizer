@@ -529,9 +529,11 @@ column whose dates have different UTC offsets is kept as text. In a column with 
 generated date with another offset is written with the column's, so `09:00Z` becomes
 `14:00+05:00`.
 
-A column that PII replacement rewrites becomes text, such as `PT-456503` replacing integer IDs,
-and evaluation compares the original column as text too. A date column stays a date column when
-its new dates are written in its own format or in the replacement plan's date format.
+A column that PII replacement rewrites keeps its type unless the replacement plan's pattern
+writes values that type can't hold. An integer column with no pattern or a mask of only digits,
+such as `######`, stays an integer column. A date column stays a date column, written in the
+plan's date format, or as `2024-01-15` when the plan has none. A pattern such as `PT-######`
+makes an integer column text, and evaluation then compares the original column as text too.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
 only its text columns are read with the rules above. Booleans are labels: a CSV's `yes`/`no`

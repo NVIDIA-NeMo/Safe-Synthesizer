@@ -27,8 +27,8 @@ date are ignored. The first rule that matches wins:
 - ``DATETIME``: one strftime format reads every value and prints it back exactly, and every value
   has the same UTC offset, or none. Stored as pandas ``datetime64``, with the format saved as the
   column's pattern. ``datetimes_to_text`` writes the values back exactly as they appeared, for the
-  steps that read text: PII replacement, preflight, training and output. All-digit values such
-  as ``20240115`` never match.
+  steps that read text: training, the token checks that measure training's text, and output.
+  All-digit values such as ``20240115`` never match.
 - ``TEXT``: anything else.
 
 Booleans are two labels, so they are TEXT: a CSV's ``yes``/``no`` or ``true``/``false`` stay as
@@ -534,29 +534,33 @@ def retype_replaced_columns(
     profile: DatasetProfile,
     replaced: Collection[str],
     *,
-    date_patterns: Mapping[str, str] | None = None,
+    plan_patterns: Mapping[str, str] | None = None,
 ) -> tuple[pd.DataFrame, DatasetProfile]:
     """Convert PII-replaced records to their profile's value types, deciding the replaced columns' value types by rule.
 
-    Replacement can write a column's values another way than the input did, such as ``PT-456503``
-    in an INTEGER column or dates in another format. The replaced columns' value types follow fixed
-    rules, so they never depend on which fake values were drawn:
+    A replaced column keeps its value type unless the replacement plan's pattern writes values that
+    type can't hold, such as ``PT-456503`` in an INTEGER column:
 
-    - A DATETIME column stays DATETIME when every new value reads and prints back with its saved
-      pattern, or else with its ``date_patterns`` entry, the replacement plan's date format.
-    - Every other replaced column becomes TEXT, as does a DATETIME column neither pattern fits.
+    - INTEGER stays with no pattern or a mask of only digits, such as ``######``.
+    - DECIMAL stays with no pattern or a mask of digits with one decimal point, such as ``##.##``.
+    - DATETIME stays and takes the pattern's date format, such as ``%m/%d/%Y``, or with no pattern
+      ``%Y-%m-%d``, the ISO 8601 form replacement then writes.
+    - TEXT and EMPTY stay as they are.
+
+    The pattern decides, not the fake values drawn. Only if replacement still wrote a value the kept
+    type can't read does the column become TEXT, with a warning, so no value is lost. A column that
+    becomes TEXT drops its input dtype, so output writes the fake values as replacement wrote them.
 
     A replaced column's counts still describe the input. Every other column is taken from
     ``original`` as it is, never parsed back from text. When a column becomes TEXT, write the
     input's values of it with ``column_as_text`` so both sides of evaluation hold text.
 
     Args:
-        df: The records PII replacement returned, with dates as text.
-        original: The records given to replacement, in the profile's value types, before their dates
-            were written as text; the same rows as ``df``.
+        df: The records PII replacement returned.
+        original: The records given to replacement, in the profile's value types; the same rows as ``df``.
         profile: The dataset profile ``read_columns`` made from the input.
         replaced: Names of the columns replacement changed.
-        date_patterns: The replacement plan's strftime pattern for each column it writes dates in.
+        plan_patterns: The replacement plan's pattern for each column that has one.
 
     Returns:
         The converted records and the profile with the replaced columns' new value types and patterns.
@@ -567,9 +571,18 @@ def retype_replaced_columns(
         if column.name in replaced and column.name in df.columns:
             values = df[column.name].set_axis(original.index)
             text = values.where(values.isna(), values.astype(str))
-            plan_pattern = (date_patterns or {}).get(column.name)
-            new_column = column.model_copy(update=_replaced_column_update(text, column, plan_pattern))
+            new_column = column.model_copy(
+                update=_replaced_column_update(column, (plan_patterns or {}).get(column.name))
+            )
             converted = _convert(text, new_column)
+            if new_column.value_type != ValueType.TEXT and not _holds_every_value(converted, text, new_column):
+                logger.user.warning(
+                    f"PII replacement wrote values column {column.name!r} can't hold as "
+                    f"{new_column.value_type.value}; reading it as text",
+                    extra={"column": column.name, "value_type": new_column.value_type.value},
+                )
+                new_column = column.model_copy(update=_AS_TEXT)
+                converted = _convert(text, new_column)
             if isinstance(getattr(converted.dtype, "tz", None), datetime.tzinfo) and converted.notna().any():
                 new_column.utc_offset = _offset_text(converted.dropna().iloc[0].utcoffset())
             if (new_column.value_type, new_column.pattern) != (column.value_type, column.pattern):
@@ -588,16 +601,39 @@ def retype_replaced_columns(
     return result, profile.model_copy(update={"columns": columns})
 
 
-def _replaced_column_update(text: pd.Series, column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
+# The format PII replacement writes a date in when the plan gives the column none.
+_REPLACEMENT_DATE_FORMAT = "%Y-%m-%d"
+_AS_TEXT: dict[str, object] = {"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None, "input_dtype": None}
+
+
+def _replaced_column_update(column: ColumnProfile, plan_pattern: str | None) -> dict[str, object]:
     """Return the profile fields that change for a replaced column; see ``retype_replaced_columns``."""
-    if column.value_type in (ValueType.EMPTY, ValueType.TEXT):
-        return {}
-    if column.value_type == ValueType.DATETIME:
-        distinct = pd.Series(text.dropna().unique(), dtype=object)
-        for pattern in (column.pattern, plan_pattern):
-            if pattern is not None and (distinct.empty or _round_trips(distinct, pattern)):
-                return {"pattern": pattern}
-    return {"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None}
+    match column.value_type:
+        case ValueType.EMPTY | ValueType.TEXT:
+            return {}
+        case ValueType.INTEGER if plan_pattern is None or _is_mask_of(plan_pattern, ""):
+            return {}
+        case ValueType.DECIMAL if plan_pattern is None or (
+            _is_mask_of(plan_pattern, ".") and plan_pattern.count(".") <= 1
+        ):
+            return {}
+        case ValueType.DATETIME if plan_pattern is None or "%" in plan_pattern:
+            return {"pattern": plan_pattern or _REPLACEMENT_DATE_FORMAT, "utc_offset": None}
+    return _AS_TEXT
+
+
+def _is_mask_of(pattern: str, extra: str) -> bool:
+    """Return whether a character mask writes only digits and the ``extra`` characters, such as ``######``."""
+    return bool(pattern) and all(character == "#" or character.isdigit() or character in extra for character in pattern)
+
+
+def _holds_every_value(converted: pd.Series, text: pd.Series, column: ColumnProfile) -> bool:
+    """Return whether a replaced column converted to its kept value type still holds every value replacement wrote."""
+    if converted.isna().sum() > text.isna().sum():
+        return False
+    if column.value_type == ValueType.INTEGER:
+        return pd.api.types.is_integer_dtype(converted)
+    return True
 
 
 def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
@@ -655,8 +691,8 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
 def datetimes_to_text(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Return ``df`` with every DATETIME column written as text with its pattern.
 
-    DATETIME columns are stored as ``datetime64``, but PII replacement, preflight, training and
-    the output read dates as text, and pandas would otherwise write them as ``2024-01-15 00:00:00``,
+    DATETIME columns are stored as ``datetime64``, but training, the token checks that measure
+    training's text, and the output read dates as text, and pandas would otherwise write them as ``2024-01-15 00:00:00``,
     or as milliseconds since 1970 in JSON. A text input's pattern was checked at load to print
     every value back exactly, so the text is what the input held. Other columns, and DATETIME
     columns with no pattern, are returned as they are.
