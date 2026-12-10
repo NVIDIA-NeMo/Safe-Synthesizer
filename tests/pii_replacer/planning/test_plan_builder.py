@@ -9,9 +9,9 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiColumnPlan,
     PiiReplacementPlan,
 )
+from nemo_safe_synthesizer.data_processing.column_classification import ColumnClassification
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.planning import (
-    ColumnClassification,
     DependencyCandidate,
     apply_dependencies,
     derive_dependency_candidates,

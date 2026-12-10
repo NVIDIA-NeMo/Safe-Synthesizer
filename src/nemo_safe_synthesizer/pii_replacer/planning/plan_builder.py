@@ -7,44 +7,24 @@ from __future__ import annotations
 
 from collections.abc import Sequence, Set
 from dataclasses import dataclass
-from typing import Self
-
-from pydantic import BaseModel, ConfigDict, model_validator
 
 from ...config.replace_pii import (
     ALLOWED_DEPENDS_ON,
     ConditioningColumn,
-    EntityType,
     PiiColumnPlan,
     PiiReplacementPlan,
     is_columns_to_replace_type,
     validate_dependency_relationship,
-    validate_pattern_eligibility,
 )
+from ...data_processing.column_classification import ColumnClassification
 from ...errors import ParameterError
 
 __all__ = [
-    "ColumnClassification",
     "DependencyCandidate",
     "apply_dependencies",
     "derive_dependency_candidates",
     "plan_from_classifications",
 ]
-
-
-class ColumnClassification(BaseModel):
-    """Semantic classification produced by a heuristic or LLM planner."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    column_name: str
-    entity_type: EntityType | None
-    pattern: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_pattern_eligibility(self) -> Self:
-        validate_pattern_eligibility(self.entity_type, self.pattern)
-        return self
 
 
 @dataclass(frozen=True, slots=True)

@@ -13,7 +13,9 @@ import pytest
 from nemo_safe_synthesizer.artifacts.base.fields import FieldType
 from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.column_classification import classify_columns
 from nemo_safe_synthesizer.data_processing.column_settings import (
+    Classification,
     check_column_names,
     columns_to_read_as_text,
     resolve_column_settings,
@@ -52,8 +54,10 @@ def _finalize(
     df, profile = read_columns(text, from_text=True)
     user = _settings(settings)
     check_column_names(user, profile_names(profile))
-    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user))
-    _, decided = resolve_column_settings(profile, user)
+    rules = classify_columns(df, profile)  # resolve_column_settings ignores rule answers for fields the user set
+    classification = Classification.from_rules(rules)
+    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user, classification))
+    _, decided = resolve_column_settings(profile, user, classification=classification)
     return decided
 
 
@@ -140,11 +144,11 @@ class TestCategorical:
 
     def test_user_override_wins(self):
         profile = _finalize(
-            {"color": ["red", "green"] * 50, "code": [f"c{i}" for i in range(100)]},
-            settings={"color": {"categorical": False}, "code": {"categorical": True}},
+            {"color": ["red", "green"] * 50, "label": [f"c{i}" for i in range(100)]},
+            settings={"color": {"categorical": False}, "label": {"categorical": True}},
         )
         assert not profile["color"].categorical
-        assert profile["code"].categorical
+        assert profile["label"].categorical
 
     def test_input_category_column_is_categorical(self):
         df = pd.DataFrame({"code": pd.Series([f"c{i}" for i in range(100)], dtype="category")})
@@ -186,8 +190,8 @@ class TestCategorical:
             _finalize({"color": ["red"] * 10}, settings={"colour": {"categorical": True}})
 
     def test_enum_values_make_a_column_categorical(self):
-        profile = _finalize({"code": [f"c{i}" for i in range(100)]}, settings={"code": {"enum_values": ["c1"]}})
-        assert profile["code"].categorical
+        profile = _finalize({"label": [f"c{i}" for i in range(100)]}, settings={"label": {"enum_values": ["c1"]}})
+        assert profile["label"].categorical
 
 
 @pytest.mark.unit
