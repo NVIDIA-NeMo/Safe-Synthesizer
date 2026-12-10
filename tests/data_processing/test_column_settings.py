@@ -88,6 +88,11 @@ class TestValueTypeOverrides:
         assert profile["visit"].value_type == ValueType.DATETIME
         assert profile["visit"].pattern == "%d/%m/%Y"
 
+    def test_an_unpadded_strftime_pattern_reads_dates_without_leading_zeros(self):
+        _, profile = _read({"visit": ["1/2/2024", "12/25/2024"]}, {"visit": {"pattern": "%-m/%-d/%Y"}})
+        assert profile["visit"].value_type == ValueType.DATETIME
+        assert profile["visit"].pattern == "%-m/%-d/%Y"
+
     def test_a_pattern_that_reads_no_dates_is_a_config_error(self):
         with pytest.raises(ParameterError, match="doesn't read every value of the column as a date"):
             _read({"visit": ["2024-01-02", "soon"]}, {"visit": {"pattern": "%Y-%m-%d"}})

@@ -62,6 +62,23 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
     assert time_series.stop_timestamp == str(pd.Timestamp("2024-04-04"))
 
 
+def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
+    """Text timestamps written without leading zeros are read with the column's pattern and written back the same way."""
+    df = pd.DataFrame({"group_id": ["A", "A"], "ts": ["1/2/2024", "1/3/2024"], "value": [1, 2]})
+    config = SafeSynthesizerParameters.from_params(
+        group_training_examples_by="group_id",
+        is_timeseries=True,
+        timestamp_column="ts",
+        columns={"ts": {"value_type": "datetime", "pattern": "%-m/%-d/%Y"}},
+        rope_scaling_factor=1,
+    )
+
+    result, result_config, _ = process_timeseries_data(df.copy(), config)
+
+    assert result_config.data.time_series.timestamp_format == "%-m/%-d/%Y"
+    assert result["ts"].tolist() == ["1/2/2024", "1/3/2024"]
+
+
 def test_process_timeseries_data_takes_range_bounds_the_user_moved():
     """A max_value that widens the range sets where generation stops; a bound equal to the data's is kept as read."""
     df = pd.DataFrame({"group_id": ["A", "A", "B", "B"], "ts": [0, 60, 0, 60], "value": [1, 2, 3, 4]})
@@ -561,8 +578,15 @@ def test_process_sequence_resolves_control_column_collisions():
         pytest.param(["A", "A", "A", "B"], id="flexible"),
     ],
 )
-def test_process_writes_datetime_timestamps_as_text(groups):
-    """A job hands training the timestamp column as datetimes; training writes them with the format."""
+@pytest.mark.parametrize(
+    ("pattern", "first", "last"),
+    [
+        pytest.param("%m/%d/%Y", "01/01/2024", "01/02/2024", id="padded"),
+        pytest.param("%-m/%-d/%Y", "1/1/2024", "1/2/2024", id="unpadded"),
+    ],
+)
+def test_process_writes_datetime_timestamps_as_text(groups, pattern, first, last):
+    """A job hands training the timestamp column as datetimes; training writes them with the column's own pattern."""
     data = pd.DataFrame(
         {
             "group": groups,
@@ -573,7 +597,7 @@ def test_process_writes_datetime_timestamps_as_text(groups):
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="timestamp",
-        columns={"timestamp": {"value_type": "datetime", "pattern": "%m/%d/%Y"}},
+        columns={"timestamp": {"value_type": "datetime", "pattern": pattern}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
@@ -581,5 +605,5 @@ def test_process_writes_datetime_timestamps_as_text(groups):
     result, _, _ = process_timeseries_data(data, config)
 
     group_a = result[result["group"] == "A"]["timestamp"].tolist()
-    assert group_a[0] == "01/01/2024"
-    assert group_a[-1] == "01/02/2024"
+    assert group_a[0] == first
+    assert group_a[-1] == last
