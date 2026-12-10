@@ -143,6 +143,24 @@ class TestResolve:
         assert settings["age"].value_type == ValueType.INTEGER
         assert settings["age"].max_value == 120
 
+    @pytest.mark.parametrize("bound", ["01/31/2024", "2024-01-31"])
+    def test_a_date_bound_reads_in_the_pattern_or_as_iso(self, bound: str):
+        dates = [f"01/{day:02d}/2024" for day in range(1, 21)]
+        _, settings, _ = _resolve({"visit": dates}, {"visit": {"max_value": bound}})
+        assert settings["visit"].max_value == bound
+
+    def test_a_date_bound_neither_form_reads_is_a_config_error(self):
+        dates = [f"01/{day:02d}/2024" for day in range(1, 21)]
+        with pytest.raises(
+            ParameterError, match=r"visit\.max_value 'end of January' is not a date written in the column"
+        ):
+            _resolve({"visit": dates}, {"visit": {"max_value": "end of January"}})
+
+    def test_a_date_min_later_than_max_is_a_config_error(self):
+        dates = [f"01/{day:02d}/2024" for day in range(1, 21)]
+        with pytest.raises(ParameterError, match="min_value is later than max_value"):
+            _resolve({"visit": dates}, {"visit": {"min_value": "2024-02-01", "max_value": "01/31/2024"}})
+
     def test_an_inferred_entity_type_the_value_type_forbids_becomes_other(self, caplog: pytest.LogCaptureFixture):
         classification = Classification(entity_types={"age": EntityType.FIRST_NAME})
         with caplog.at_level(logging.WARNING):

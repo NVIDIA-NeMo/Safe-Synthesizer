@@ -376,7 +376,7 @@ def _check_datetime_bounds(column: object, parsed: datetime, pattern: str, bound
     for bound, is_min in zip(bounds, (True, False)):
         if bound is None:
             continue
-        limit = _parse_bound(str(bound), pattern)
+        limit = parse_date_bound(str(bound), pattern)
         if limit is None:
             continue
         if (is_min and value < limit) or (not is_min and value > limit):
@@ -385,9 +385,12 @@ def _check_datetime_bounds(column: object, parsed: datetime, pattern: str, bound
     return None
 
 
-def _parse_bound(text: str, pattern: str) -> datetime | None:
-    """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601."""
-    for parse in (lambda: datetime.strptime(text, pattern.replace("%!z", "%z")), lambda: datetime.fromisoformat(text)):
+def parse_date_bound(text: str, pattern: str | None) -> datetime | None:
+    """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601; None if neither reads it."""
+    parsers = [lambda: datetime.fromisoformat(text)]
+    if pattern is not None:
+        parsers.insert(0, lambda: datetime.strptime(text, pattern.replace("%!z", "%z")))
+    for parse in parsers:
         try:
             return parse().replace(tzinfo=None)
         except ValueError:
