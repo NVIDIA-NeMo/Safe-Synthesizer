@@ -5,10 +5,13 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from ...artifacts.base.fields import FieldType
 from ...evaluation.components.column_distribution import ColumnDistribution
 from ...evaluation.components.component import Component
 from ...evaluation.components.composite_score import CompositeScore
+from ...evaluation.components.correlation import Correlation
+from ...evaluation.components.deep_structure import DeepStructure
+from ...evaluation.components.text_semantic_similarity import TextSemanticSimilarity
+from ...evaluation.components.text_structure_similarity import TextStructureSimilarity
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...observability import get_logger
 
@@ -20,8 +23,9 @@ class SQSScore(CompositeScore):
 
     Combines column distribution stability, correlation stability, deep
     structure stability, text semantic similarity, and text structure
-    similarity into a single 0--10 score weighted by the number of
-    tabular vs. text columns.
+    similarity into a single 0--10 score. The tabular and text parts are
+    weighted by how many columns each part scored, so columns no metric
+    scores, such as IDs and names, add weight to neither.
     """
 
     name: str = Field(default="Synthetic Quality Score")
@@ -35,19 +39,19 @@ class SQSScore(CompositeScore):
         if components is None or len(components) == 0:
             return SQSScore(name=name, score=EvaluationScore())
 
-        # We need to recover the number of text and tabular fields to get proper weighted sum below.
-        text_cols = 0
-        tabular_cols = 0
+        # Each part counts the columns any of its metrics scored.
+        tabular_columns: set[str] = set()
+        text_columns: set[str] = set()
         for c in components:
-            # Look through the list of components for this one, it has all the field info.
-            # If it is absent, something is really wrong -- we get that field info before even trying to make any components.
-            # So if we don't have this, it's not worth trying to get consolation field counts from other components.
-            if isinstance(c, ColumnDistribution):
-                text_cols = len([f for f in c.evaluation_fields if f.training_field_features.type == FieldType.TEXT])
-                tabular_cols = len(c.evaluation_fields) - text_cols
+            if isinstance(c, (ColumnDistribution, Correlation, DeepStructure)):
+                tabular_columns.update(c.scored_columns)
+            elif isinstance(c, (TextSemanticSimilarity, TextStructureSimilarity)):
+                text_columns.update(c.scored_columns)
+        tabular_cols = len(tabular_columns)
+        text_cols = len(text_columns)
 
         if tabular_cols + text_cols == 0:
-            logger.warning("Failed to detect text/tabular columns for SQS.")
+            logger.warning("No column was scored by a quality metric, so there is no SQS.")
             return SQSScore(name="Synthetic Quality Score", score=EvaluationScore())
 
         # Make it easier to pick out components by name
@@ -78,8 +82,8 @@ class SQSScore(CompositeScore):
 
         The tabular SQS is a weighted combination of correlation, distribution,
         and PCA stability.  The text SQS blends semantic and structural
-        similarity.  The final score weights tabular and text SQS by their
-        respective column counts.
+        similarity.  The final score weights tabular and text SQS by the
+        number of columns each part scored.
 
         Args:
             field_correlation_stability: Correlation stability sub-score (0--10).
@@ -87,8 +91,8 @@ class SQSScore(CompositeScore):
             field_distribution_stability: Distribution stability sub-score (0--10).
             text_semantic_similarity: Semantic similarity sub-score (0--10).
             text_structure_similarity: Structural similarity sub-score (0--10).
-            tabular_cols: Number of tabular columns in the dataset.
-            text_cols: Number of text columns in the dataset.
+            tabular_cols: Number of columns the tabular metrics scored.
+            text_cols: Number of columns the text metrics scored.
 
         Returns:
             A finalized ``EvaluationScore`` for the overall SQS.

@@ -22,7 +22,6 @@ from tenacity import (
     wait_exponential,
 )
 
-from ...artifacts.base.fields import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.components.component import Component
@@ -112,9 +111,7 @@ class TextSemanticSimilarity(Component):
         )  # MIN_RECORDS_FOR_TEXT_AND_PRIVACY_METRICS ?
 
         text_semantic_similarity_dict = dict()
-        text_fields = [
-            f.name for f in evaluation_datasets.evaluation_fields if f.training_field_features.type == FieldType.TEXT
-        ]
+        text_fields = evaluation_datasets.get_text_columns()
 
         for field in text_fields:
             training = evaluation_datasets.training[field]
@@ -219,6 +216,11 @@ class TextSemanticSimilarity(Component):
             score = score_numerator / score_denominator
             return TextSemanticSimilarity(
                 score=EvaluationScore.finalize_grade(score, score),
+                scored_columns=[
+                    str(field)
+                    for field, datum in text_semantic_similarity_dict.items()
+                    if datum.text_semantic_similarity.score is not None
+                ],
                 text_semantic_similarity_dict=text_semantic_similarity_dict,
             )
 
