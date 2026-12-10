@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The dataset profile: each column's value type, read from raw text at load so no value is lost.
+"""The dataset profile: each column's value type, read from raw text at load so no value is lost, and its flags.
 
 Columns are classified once, at load, and every later step reads the saved ``DatasetProfile``
 instead of guessing again. Four steps fill in each ``ColumnProfile``; code and docs refer to
@@ -12,8 +12,6 @@ them by these names:
 - Rule-based classification: sets ``entity_type`` from rules on the values and the column name.
 - LLM classification: the PII planner revises ``entity_type``.
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
-
-Only value type detection runs so far; the other fields keep their defaults.
 
 Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
 (``CsvSource.read_text``), and each column is converted on its own. Spaces around a number or
@@ -160,9 +158,9 @@ class ColumnProfile(BaseModel):
     """One column's profile. Holds no data values, so it is safe to save in the workdir.
 
     Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
-    ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column
-    flags, which set ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``, don't
-    run yet, so those fields keep their defaults.
+    ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column flags set
+    ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``; until they run, those fields keep
+    their defaults.
     """
 
     name: str = Field(description="Column name.")
