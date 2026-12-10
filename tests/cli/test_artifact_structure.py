@@ -358,7 +358,6 @@ class TestWorkdir:
         assert ds.training == ds.path / "training.parquet"
         assert ds.test == ds.path / "test.parquet"
         assert ds.transformed_training == ds.path / "transformed_training.parquet"
-        assert ds.dataset_profile == ds.path / "dataset_profile.json"
 
     # =========================================================================
     # Convenience aliases

@@ -31,7 +31,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, ValueType
+from nemo_safe_synthesizer.data_processing.dataset_profile import ValueType, read_saved_profile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.results import GenerateJobResults
 from nemo_safe_synthesizer.generation.utils import GenerationStatus
@@ -323,7 +323,7 @@ class TestProcessDataPiiSeparation:
         assert training_path.exists()
         saved_training = pd.read_parquet(training_path)
         pd.testing.assert_frame_equal(saved_training, train_split)
-        assert fixture_workdir.dataset.dataset_profile.exists()
+        assert read_saved_profile(training_path) is not None
 
         assert not fixture_workdir.dataset.transformed_training.exists()
 
@@ -454,8 +454,10 @@ class TestProcessDataPiiSeparation:
         assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
         assert builder._training_df["dob"].notna().all()
         # Counts still describe the input, and the saved profile has the new value types.
-        assert builder._dataset_profile["patient_id"].stats.unique_count == rows
-        saved = DatasetProfile.load(fixture_workdir.dataset.dataset_profile)
+        stats = builder._dataset_profile["patient_id"].stats
+        assert stats is not None and stats.unique_count == rows
+        saved = read_saved_profile(fixture_workdir.dataset.training)
+        assert saved is not None
         assert saved["patient_id"].value_type == ValueType.TEXT
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)

@@ -181,7 +181,7 @@ class ConstantColumnCheck(DataFrameCheck):
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
         _, profile = build_profile(ctx.data, ctx.dataset_profile)
         for column in profile.columns:
-            if column.stats.unique_count == 1:
+            if column.stats is not None and column.stats.unique_count == 1:
                 collector.warning(
                     "constant_column",
                     f"Column '{column.name}' has only 1 unique value — consider dropping it or verifying the data.",

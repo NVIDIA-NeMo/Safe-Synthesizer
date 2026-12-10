@@ -10,12 +10,14 @@ these helpers inside the functions that use them.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from ..observability import get_logger
 
@@ -29,16 +31,26 @@ logger = get_logger(__name__)
 _PARQUET_ERRORS = (pa.ArrowException, UnicodeError, OverflowError)
 
 
-def write_parquet(dataframe: pd.DataFrame, path: Path) -> None:
+def write_parquet(dataframe: pd.DataFrame, path: Path, *, metadata: Mapping[bytes, bytes] | None = None) -> None:
     """Write ``dataframe`` to a Parquet file, keeping each column's type.
 
     A column Parquet can't hold as it is, such as one that mixes numbers and text, is written
-    as text instead.
+    as text instead. ``metadata`` entries are added to the file's schema metadata, next to the
+    pandas entry that keeps nullable, category and time-zone types; read them back with
+    ``read_parquet_metadata``.
     """
     try:
-        dataframe.to_parquet(path, index=False)
+        table = pa.Table.from_pandas(dataframe, preserve_index=False)
     except _PARQUET_ERRORS:
-        _with_text_object_columns(dataframe, path).to_parquet(path, index=False)
+        table = pa.Table.from_pandas(_with_text_object_columns(dataframe, path), preserve_index=False)
+    if metadata:
+        table = table.replace_schema_metadata({**(table.schema.metadata or {}), **metadata})
+    pq.write_table(table, path)
+
+
+def read_parquet_metadata(path: Path, key: bytes) -> bytes | None:
+    """Return one entry of a Parquet file's schema metadata, reading only the file footer, or None."""
+    return (pq.read_schema(path).metadata or {}).get(key)
 
 
 def read_parquet(source: Path) -> pd.DataFrame:
