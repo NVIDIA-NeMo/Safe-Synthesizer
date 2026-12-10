@@ -859,6 +859,7 @@ class SafeSynthesizer(ConfigBuilder):
             ModelMetadata.stub(self._nss_config),
             stages=frozenset({PreflightStage.CONFIG, PreflightStage.DATAFRAME}),
             inference=self._inference,
+            dataset_profile=self._dataset_profile,
         )
         self.preflight_report = preflight
         if preflight.errors:
@@ -949,6 +950,7 @@ class SafeSynthesizer(ConfigBuilder):
             self._nss_config,
             metadata_for_preflight,
             inference=self._inference,
+            dataset_profile=self._dataset_profile,
         )
         self.preflight_report = preflight
         for issue in preflight.warnings:

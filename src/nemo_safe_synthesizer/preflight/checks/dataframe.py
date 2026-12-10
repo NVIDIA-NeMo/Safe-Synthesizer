@@ -166,19 +166,25 @@ class PseudoColumnCheck(DataFrameCheck):
 
 
 class ConstantColumnCheck(DataFrameCheck):
-    """Warn about columns with a single unique value."""
+    """Warn about columns with a single unique value.
+
+    Reads each column's distinct-value count from the dataset profile, which counts the full
+    input at load. Without a profile, as outside a job, the check finds nothing.
+    """
 
     name = "columns.constant"
     label = "Constant columns"
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
-        data = ctx.data
-        for col in data.columns:
-            if data[col].dropna().nunique() == 1:
+        if ctx.dataset_profile is None:
+            return
+        names = set(ctx.data.columns)
+        for column in ctx.dataset_profile.columns:
+            if column.name in names and column.stats.unique_count == 1:
                 collector.warning(
                     "constant_column",
-                    f"Column '{col}' has only 1 unique value — consider dropping it or verifying the data.",
+                    f"Column '{column.name}' has only 1 unique value — consider dropping it or verifying the data.",
                 )
 
 

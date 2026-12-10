@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.preflight import PreflightContext
 
@@ -18,6 +19,7 @@ def make_ctx(
     config: SafeSynthesizerParameters | None = None,
     data: pd.DataFrame | None = None,
     metadata: object | None = None,
+    dataset_profile: DatasetProfile | None = None,
 ) -> PreflightContext:
     """Build a ``PreflightContext`` with sensible defaults for tests.
 
@@ -30,6 +32,7 @@ def make_ctx(
         data=pd.DataFrame() if data is None else data,
         config=SafeSynthesizerParameters() if config is None else config,
         metadata=MagicMock(spec=ModelMetadata) if metadata is None else metadata,  # ty: ignore[invalid-argument-type] -- MagicMock stands in for ModelMetadata in tests
+        dataset_profile=dataset_profile,
     )
 
 
