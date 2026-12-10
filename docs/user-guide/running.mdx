@@ -536,6 +536,44 @@ such as `######`, stays an integer column. A date column stays a date column, wr
 plan's date format, or as `2024-01-15` when the plan has none. A pattern such as `PT-######`
 makes an integer column text, and evaluation then compares the original column as text too.
 
+#### Currency and formatted numbers
+
+A column whose values all share one number format is read as numbers, and the synthetic data is
+written back in that format. The format is saved as a Unicode (LDML) number pattern, the
+syntax spreadsheet number formats also use:
+
+| Input values | Type | Pattern | Stored as |
+| ------------ | ---- | ------- | --------- |
+| `$1,234.50`, `$5` | decimal | `$#,##0.00` | 1234.5, 5.0 (written back `$5.00`) |
+| `$1,234,567`, `$5` | integer | `$#,##0` | 1234567, 5 |
+| `USD 1,234.50` | decimal | `'USD '#,##0.00` | 1234.5 |
+| `12.5%`, `5.0%` | decimal | `0.0%` | 0.125, 0.05 |
+| `(5.00)`, `1,234.00` | decimal | `#,##0.00;(#,##0.00)` | -5.0, 1234.0 |
+| `1.5E3`, `2.0E-1` | decimal | `0.0E0` | 1500.0, 0.2 |
+| `1.23E+05`, `4.50E-03` | decimal | `0.00E+00` | 123000.0, 0.0045 |
+| `1.5e3`, `2.25e-1` | decimal | `0.00e0` | 1500.0, 0.225 |
+
+The text before or after the number may only be a currency sign such as `$` or `€`, a currency
+code such as `USD`, or `%`, so codes such as `Q1` or `Room 5` stay text. Every value must be
+written back exactly by the pattern, apart from added trailing zeros. A lowercase `e`, as in
+`0.00e0`, is not part of the Unicode pattern syntax; it writes the exponent with a lowercase `e`,
+as Excel's `0.00e+00` format does. Every number must also fit in a 64-bit float: at most 15
+significant digits, and no larger than about `1.8E308` or smaller than `1E-307`, apart from zero.
+
+The pattern says where separators go; `data.locale` decides which characters they are. With no
+locale, `,` separates thousands and `.` starts the decimals, and a column that reads as other
+numbers the German way, such as `1,234` (1234 in English, 1.234 in German), stays text. With
+`data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5, and they are written back the same way.
+So a locale also changes how numbers written with `.` decimals are read: with `de_DE`, `1.5`
+stays text and `12.345` is read as 12345. If your file writes numbers the English way, such as
+a pandas or database export, leave `data.locale` unset or pick a locale that uses `.` for decimals.
+The locale doesn't change Parquet date and decimal columns, which are always written with `.`
+decimals, so `de_DE` still reads a Parquet decimal `1.234` as 1.234.
+
+A formatted number column that PII replacement rewrites follows the rule for replaced columns
+above. When it stays a number column, the fake values are written in its format, such as
+`$4,321.50`.
+
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
 only its text columns are read with the rules above. Booleans are labels: a CSV's `yes`/`no`
 or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and

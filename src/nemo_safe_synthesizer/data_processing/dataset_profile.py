@@ -24,6 +24,8 @@ date are ignored. The first rule that matches wins:
 - ``DECIMAL``: every value is a plain decimal number with at most 15 significant digits. Stored as
   pandas ``Float64``; the most decimal places any value has is saved as the column's pattern, such
   as ``0.00``, so only added trailing zeros can change on output.
+  Skipped when ``locale`` writes decimals with another symbol, as ``de_DE`` writes ``1,5``, so
+  that there ``1.234`` is 1234.
 - ``DATETIME``: one strftime format reads every value and prints it back exactly, and every value
   has the same UTC offset, or none. Stored as pandas ``datetime64``, with the format saved as the
   column's pattern. ``datetimes_to_text`` writes the values back exactly as they appeared, for the
@@ -31,6 +33,10 @@ date are ignored. The first rule that matches wins:
   A month, day or hour written without a leading zero, as in ``1/2/1980``, gets an unpadded
   directive such as ``%-m``, which ``strftime_extra`` writes. All-digit values such as
   ``20240115`` never match.
+- ``INTEGER`` or ``DECIMAL`` again: every value is a formatted number, such as ``$1,234.50``,
+  ``12%`` or ``(5.00)``, that one Unicode (LDML) number pattern writes back exactly (see
+  ``number_patterns``). The pattern, such as ``$#,##0.00``, is saved; whole numbers written with
+  no decimals are INTEGER, and percentages are stored as fractions, so ``12%`` is 0.12.
 - ``TEXT``: anything else.
 
 Booleans are two labels, so they are TEXT: a CSV's ``yes``/``no`` or ``true``/``false`` stay as
@@ -69,6 +75,7 @@ import numpy as np
 import pandas as pd
 from babel import Locale
 from babel.dates import get_date_format
+from babel.numbers import get_decimal_symbol
 from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
 from pydantic import BaseModel, Field
 
@@ -77,7 +84,7 @@ from ..config.replace_pii import EntityType
 from ..errors import DataError
 from ..observability import get_logger
 from .actions.dates import padded_format, strftime_extra, strptime_pattern
-from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
+from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, detect_number_pattern, format_numbers
 from .record_utils import read_parquet_metadata
 
 __all__ = [
@@ -196,6 +203,7 @@ class ColumnProfile(BaseModel):
             "How values are written: a strftime format for DATETIME, such as '%m/%d/%Y', or '%-m/%-d/%Y' for "
             "1/2/1980 with no leading zeros, and a number pattern "
             "for DECIMAL, such as '0.00' for two decimal places. None when the values carry their own format."
+            " Formatted numbers, INTEGER or DECIMAL, have a Unicode (LDML) number pattern, such as '$#,##0.00'."
         ),
     )
     utc_offset: str | None = Field(
@@ -410,6 +418,8 @@ def read_columns(
         from_text: Whether ``df`` holds the raw text of a CSV.
         locale: The dataset's locale, such as ``"en_US"``. Decides whether ``01/02/2024`` is
             day first or month first; with no locale, such a column stays TEXT.
+            It also picks the decimal and thousands separators numbers use; with no locale,
+            ``.`` and ``,``.
         missing_values: Cell texts that count as missing in a text input, saved in the profile.
             Defaults to ``missing_text_values()``.
         consume: Remove each column from ``df`` as soon as it is converted, so its text is freed
@@ -610,16 +620,18 @@ def _holds_every_value(converted: pd.Series, text: pd.Series, column: ColumnProf
     return True
 
 
-def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
+def column_as_text(values: pd.Series, column: ColumnProfile, locale: str | None = None) -> pd.Series:
     """Return one column's values as text written the way the input wrote them; missing values stay missing.
 
     Dates and decimals use the column's pattern, such as ``"01/15/2024"`` and ``"12.50"``.
+    Formatted numbers do too, such as ``"$1,234.50"``, written with the separators of ``locale``,
+    the dataset's locale, as for ``format_for_output``.
     """
     match column.value_type:
         case ValueType.DATETIME:
             values = column.format_datetimes(values)
         case ValueType.INTEGER | ValueType.DECIMAL:
-            values = _write_numbers(values, column, None)
+            values = _write_numbers(values, column, _number_locale(column, babel_locale(locale)))
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
 
@@ -643,7 +655,7 @@ def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
     return column.value_type == ValueType.NESTED
 
 
-def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+def format_for_output(df: pd.DataFrame, profile: DatasetProfile, locale: str | None = None) -> pd.DataFrame:
     """Write INTEGER, DECIMAL and DATETIME columns that have a pattern with it, for a text output such as CSV.
 
     ``12.5`` in a column whose pattern is ``0.00`` is written ``"12.50"``, and a datetime in a
@@ -651,7 +663,12 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     JSON text, whether they hold lists and dicts or JSON text already. Other columns are returned
     unchanged: INTEGER columns are ``Int64`` and print with no ``.0``, and TEXT columns hold the
     text written in the input.
+
+    ``locale``, the dataset's ``data.locale``, picks the decimal and thousands separators, so
+    ``1234.5`` in a column whose pattern is ``$#,##0.00`` is written ``"$1,234.50"``, or
+    ``"$1.234,50"`` with ``de_DE``. With no locale, ``,`` and ``.`` are used.
     """
+    parsed_locale = babel_locale(locale)
     result = datetimes_to_text(df, profile)
     for name in df.columns:
         column = profile.get(str(name))
@@ -660,7 +677,7 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
             and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
             and column.pattern is not None
         ):
-            result[name] = _write_numbers(df[name], column, None)
+            result[name] = _write_numbers(df[name], column, parsed_locale)
         elif column is not None and column.value_type == ValueType.NESTED:
             result[name] = _to_nested_text(df[name])
     return result
@@ -683,7 +700,7 @@ def datetimes_to_text(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     return result
 
 
-def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile, locale: str | None = None) -> pd.DataFrame:
     """Turn each column back into the pandas dtype it had in a DataFrame or Parquet input.
 
     A ``category`` input column becomes ``category`` again, with its categories taken from the
@@ -691,21 +708,25 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFr
     input column read as numbers is written back as text with its pattern. Other
     columns get their input dtype back when it holds every value, so an ``int64`` column with a
     blank stays ``Int64``. CSV inputs have no input dtypes, so their columns are returned unchanged.
+    ``locale`` is the dataset's locale, as for ``format_for_output``.
     """
+    parsed_locale = babel_locale(locale)
     result = df.copy(deep=False)
     for name in df.columns:
         column = profile.get(str(name))
         if column is not None and column.input_dtype is not None:
-            result[name] = _restore_input_dtype(df[name], column, column.input_dtype)
+            result[name] = _restore_input_dtype(df[name], column, column.input_dtype, parsed_locale)
     return result
 
 
-def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
+def _restore_input_dtype(
+    series: pd.Series, column: ColumnProfile, input_dtype: str, locale: Locale | None
+) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
     if input_dtype in _BOOL_DTYPES:
         return _to_input_booleans(series, input_dtype)
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
-        series = _write_numbers(series, column, None)
+        series = _write_numbers(series, column, _number_locale(column, locale))
     elif column.from_text and column.value_type == ValueType.DATETIME:
         series = column.format_datetimes(series)
     elif column.value_type == ValueType.NESTED:
@@ -759,8 +780,18 @@ def _read_text_column(
     present = text[~is_missing].astype(str)
     # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
     value_type, pattern = _classify_text(present.str.strip(), locale=locale)
+    numbers = None
+    if value_type == ValueType.TEXT:
+        # The last rule before TEXT: formatted numbers such as $1,234.50 that one LDML pattern writes back.
+        numbers = detect_number_pattern(present.str.strip().unique(), locale)
+        if numbers is not None:
+            value_type = ValueType.INTEGER if numbers.is_integer else ValueType.DECIMAL
+            pattern = numbers.pattern
     column = ColumnProfile(name=name, value_type=value_type, pattern=pattern, stats=_empty_stats())
     source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
+    if numbers is not None:
+        # Formatted numbers are swapped for the numbers they stand for before converting.
+        source = source.map(numbers.numbers)
     values = _convert(source.where(~is_missing), column)
     if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
         # A column with mixed offsets is kept as TEXT, so a DATETIME column has one offset.
@@ -1003,11 +1034,21 @@ def _classify_text(present: pd.Series, *, locale: Locale | None) -> tuple[ValueT
     probe = distinct.iloc[:RULE_PROBE_SIZE]
     if _is_integer_text(probe) and _is_integer_text(distinct):
         return ValueType.INTEGER, None
-    if _decimal_places(probe) is not None and (places := _decimal_places(distinct)) is not None:
+    # In a locale that writes decimals another way, as de_DE writes 1,5, 1.234 is the formatted number 1234.
+    if (
+        _uses_decimal_point(locale)
+        and _decimal_places(probe) is not None
+        and (places := _decimal_places(distinct)) is not None
+    ):
         return ValueType.DECIMAL, "0" if places == 0 else "0." + "0" * places
     if (date_format := _datetime_format(distinct, locale=locale)) is not None:
         return ValueType.DATETIME, date_format
     return ValueType.TEXT, None
+
+
+def _uses_decimal_point(locale: Locale | None) -> bool:
+    """Return whether the locale writes decimals with ``.``, as English does; True with no locale."""
+    return locale is None or get_decimal_symbol(locale) == "."
 
 
 def _is_integer_text(distinct: pd.Series) -> bool:
@@ -1277,6 +1318,14 @@ def _to_integers(values: pd.Series) -> pd.Series:
             logger.runtime.warning("Values in an INTEGER column aren't 64-bit whole numbers; keeping them as written")
             return values
     return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
+
+
+def _number_locale(column: ColumnProfile, locale: Locale | None) -> Locale | None:
+    """Return the locale a column's numbers are written in: none for Parquet dates and Decimals.
+
+    Their text, such as ``12.50``, is Python's own, read with no locale, so it is written the same way.
+    """
+    return None if column.input_dtype in (_DATE_KIND, _DECIMAL_KIND) else locale
 
 
 def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
