@@ -53,7 +53,7 @@ class DeepStructure(Component):
         if not tabular_columns:
             return DeepStructure(score=EvaluationScore(notes="No columns detected for PCA."))
 
-        training_pca, synthetic_pca = DeepStructure._calculate_pca(
+        training_pca, synthetic_pca, scored_columns = DeepStructure._calculate_pca(
             evaluation_datasets.training.reindex(columns=tabular_columns),
             evaluation_datasets.synthetic.reindex(columns=tabular_columns),
             categorical_columns=evaluation_datasets.get_nominal_columns(),
@@ -65,7 +65,10 @@ class DeepStructure(Component):
         )
 
         return DeepStructure(
-            score=principal_component_stability, training_pca=training_pca, synthetic_pca=synthetic_pca
+            score=principal_component_stability,
+            scored_columns=scored_columns if principal_component_stability.score is not None else [],
+            training_pca=training_pca,
+            synthetic_pca=synthetic_pca,
         )
 
     @staticmethod
@@ -82,11 +85,6 @@ class DeepStructure(Component):
         """
         df_num = df.reindex(columns=numeric_columns)
         int64_dtypes = df_num.columns[df_num.dtypes == pd.Int64Dtype()]
-        # Check that all columns are numeric, especially needed for the synthetic_df
-        # which may have different column types than the training_df
-        for col in numeric_columns:
-            if not pd.api.types.is_numeric_dtype(df_num[col]):
-                raise ValueError(f"Column {col} is not numeric.")
         if len(numeric_columns) == 0:
             return None
         if len(int64_dtypes) > 0:
@@ -139,7 +137,7 @@ class DeepStructure(Component):
         """Preprocess dataframes for joined PCA.
 
         Frequency-encodes the categorical columns and fills missing values in the others, which
-        are numeric. Callers pass only the columns the profile marks categorical or numeric:
+        hold numbers. Callers pass only ``EvaluationDatasets.get_tabular_columns``:
         unique text or ID columns would distort the results now that the count encoding is
         projected onto the synthetic set. Encoded separately, every row of such a column got 1 in
         both sets and added nothing; encoded jointly, the training column is all 1s and the
@@ -158,14 +156,9 @@ class DeepStructure(Component):
         # Columns of all blanks were dropped before this; keep the training column order.
         categorical = set(categorical_columns)
         categorical_columns = [name for name in training_df.columns if name in categorical]
-        # A numeric column whose synthetic copy holds non-numbers can't be projected, so it is left out.
+        # A column left with only blanks in one subsample was dropped from it.
         numeric_columns = [
-            name
-            for name in training_df.columns
-            if name not in categorical
-            and name in synthetic_df.columns
-            and pd.api.types.is_numeric_dtype(training_df[name])
-            and pd.api.types.is_numeric_dtype(synthetic_df[name])
+            name for name in training_df.columns if name not in categorical and name in synthetic_df.columns
         ]
         # TODO: use embeddings to represent text columns
 
@@ -186,10 +179,10 @@ class DeepStructure(Component):
     @staticmethod
     def _calculate_pca(
         training_df: pd.DataFrame, synthetic_df: pd.DataFrame, categorical_columns: Collection[str]
-    ) -> tuple:
+    ) -> tuple[pd.DataFrame | None, pd.DataFrame | None, list[str]]:
         """Compute PCA projections for training and synthetic dataframes.
 
-        Subsamples, preprocesses, and runs joined PCA. Returns ``(None, None)``
+        Subsamples, preprocesses, and runs joined PCA. Returns ``(None, None, [])``
         if data is insufficient (fewer than 2 rows or 2 columns after prep).
 
         Args:
@@ -199,7 +192,8 @@ class DeepStructure(Component):
                 column is numeric.
 
         Returns:
-            Tuple of (training PCA dataframe, synthetic PCA dataframe).
+            Tuple of (training PCA dataframe, synthetic PCA dataframe, columns projected), with the
+            columns in training column order.
         """
         training_pca = None
         synthetic_pca = None
@@ -239,14 +233,15 @@ class DeepStructure(Component):
                 logger.warning(
                     "Need at least 2x2 matrix to calculate PCA values. Not enough non-missing rows or numeric columns after pre-processing."
                 )
-                return None, None
-            else:
-                training_pca, synthetic_pca = stats.compute_joined_pcas(
-                    training_subsample_prepped, synthetic_subsample_prepped
-                )
+                return None, None, []
+            training_pca, synthetic_pca = stats.compute_joined_pcas(
+                training_subsample_prepped, synthetic_subsample_prepped
+            )
+            projected = {str(name) for name in training_subsample_prepped.columns}
+            return training_pca, synthetic_pca, [str(name) for name in training_df.columns if str(name) in projected]
         except Exception:
             logger.exception("Failed to calculate PCA.")
-        return training_pca, synthetic_pca
+        return None, None, []
 
     @staticmethod
     def get_principal_component_stability(

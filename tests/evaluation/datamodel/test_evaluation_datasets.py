@@ -151,3 +151,13 @@ def test_get_columns_of_type(fixture_training_df):
     )
     assert set(dataset.get_nominal_columns()) == set(["num_cat", "num_cat_Int64", "small_cat", "boolean"])
     assert dataset.get_text_columns() == ["text"]
+
+
+def test_tabular_columns_leave_out_numbers_whose_synthetic_copy_holds_text():
+    training = pd.DataFrame({"age": range(40), "income": [float(i) * 1.5 for i in range(40)]})
+    synthetic = training.assign(income=["unknown"] * 40)
+
+    dataset = EvaluationDatasets.from_dataframes(training, synthetic, enable_sampling=False)
+
+    assert dataset.get_numeric_columns() == ["age"]
+    assert dataset.get_tabular_columns() == ["age"]

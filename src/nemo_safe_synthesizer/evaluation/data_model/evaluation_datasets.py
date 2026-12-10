@@ -7,6 +7,7 @@ import random
 from typing import Self
 
 import pandas as pd
+from pandas.api.types import is_numeric_dtype
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...artifacts.analyzers.field_features import field_type
@@ -76,8 +77,28 @@ class EvaluationDatasets(BaseModel):
         return [f.name for f in self.evaluation_fields if f.training_field_features.type in types]
 
     def get_tabular_columns(self) -> list[str]:
-        """Return columns that are categorical or numeric."""
-        return self.get_columns_of_type({FieldType.CATEGORICAL, FieldType.NUMERIC})
+        """Return the columns the tabular metrics score: categorical columns and ``get_numeric_columns``."""
+        numeric = set(self.get_numeric_columns())
+        return [
+            f.name
+            for f in self.evaluation_fields
+            if f.training_field_features.type == FieldType.CATEGORICAL or f.name in numeric
+        ]
+
+    def get_numeric_columns(self) -> list[str]:
+        """Return the ``NUMERIC`` columns whose training and synthetic copies both hold numbers.
+
+        A copy holds other values only in DataFrames passed in directly, such as numbers written as
+        text or generated values that aren't numbers. No metric can compare such a column as numbers,
+        so the tabular metrics leave it out.
+        """
+        return [
+            f.name
+            for f in self.evaluation_fields
+            if f.training_field_features.type == FieldType.NUMERIC
+            and is_numeric_dtype(self.training[f.name])
+            and is_numeric_dtype(self.synthetic[f.name])
+        ]
 
     def get_nominal_columns(self) -> list[str]:
         """Return categorical columns."""

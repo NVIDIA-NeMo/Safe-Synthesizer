@@ -67,6 +67,11 @@ class Correlation(Component):
             synthetic_correlation=synthetic_correlation,
             correlation_difference=correlation_difference,
             score=evaluation_score,
+            scored_columns=(
+                [str(column) for column in training_correlation.columns]
+                if training_correlation is not None and evaluation_score.score is not None
+                else []
+            ),
         )
 
     @staticmethod
