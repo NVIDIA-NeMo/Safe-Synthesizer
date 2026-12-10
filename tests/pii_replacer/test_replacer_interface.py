@@ -144,12 +144,19 @@ class TestTabularPiiReplacerInterface:
         assert str(ids.dtype) == "Float64"
         assert all(0 <= value < 10 and round(value, 2) == value for value in ids)
 
-    def test_birth_dates_are_read_and_written_with_the_column_pattern(self) -> None:
+    @pytest.mark.parametrize(
+        ("pattern", "dates"),
+        [
+            pytest.param("%m/%d/%Y", ["02/14/1990", "11/30/1975"], id="padded"),
+            pytest.param("%-m/%-d/%Y", ["2/4/1990", "11/3/1975"], id="unpadded"),
+        ],
+    )
+    def test_birth_dates_are_read_and_written_with_the_column_pattern(self, pattern: str, dates: list[str]) -> None:
         # A DATETIME column holds datetimes; replacement reads them in the column's pattern, writes the
         # replacements in it, which read back as datetimes, and records the detected values as the input wrote them.
-        dates = ["02/14/1990", "11/30/1975", None]
-        dataframe = pd.DataFrame({"dob": pd.to_datetime(pd.Series(dates), format="%m/%d/%Y")})
-        plan = _plan(PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%m/%d/%Y"))
+        values = pd.Series([*dates, None])
+        dataframe = pd.DataFrame({"dob": pd.to_datetime(values, format=pattern.replace("-", ""))})
+        plan = _plan(PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern=pattern))
 
         result = _replacer(plan, dataframe).replace(dataframe)
 
@@ -157,7 +164,7 @@ class TestTabularPiiReplacerInterface:
         assert pd.api.types.is_datetime64_any_dtype(replaced) and replaced[:2].notna().all()
         assert replaced[:2].tolist() != dataframe["dob"][:2].tolist()
         assert pd.isna(replaced[2])
-        assert result.column_statistics["dob"].detected_entity_values == {"date_of_birth": {"02/14/1990", "11/30/1975"}}
+        assert result.column_statistics["dob"].detected_entity_values == {"date_of_birth": set(dates)}
 
     def test_a_pattern_covering_some_values_still_writes_every_value_in_it(self) -> None:
         # Coverage is checked when the columns are resolved; replacement writes every value in the pattern.
