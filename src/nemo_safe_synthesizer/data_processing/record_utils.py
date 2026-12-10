@@ -351,9 +351,11 @@ def _check_datetime_patterns(
     """Return an error if a DATETIME value doesn't parse with its column's pattern, such as February 30.
 
     ``patterns`` maps column names to patterns in the form ``strptime`` reads, as ``create_processor``
-    stores them in the validation schema under ``DATETIME_PATTERNS_KEY``. ``bounds`` maps column names
-    to their earliest and latest allowed dates, as stored under ``DATETIME_BOUNDS_KEY``; a date outside
-    them is an error. The message names the column and pattern but not the value, so logs carry no data.
+    stores them in the validation schema under ``DATETIME_PATTERNS_KEY``. The message names the
+    column and pattern but not the value, so logs carry no data.
+
+    ``bounds`` maps column names to their earliest and latest allowed dates, as stored under
+    ``DATETIME_BOUNDS_KEY``; a date outside them is an error.
     """
     limits = bounds or {}
     for column, pattern in patterns.items():
