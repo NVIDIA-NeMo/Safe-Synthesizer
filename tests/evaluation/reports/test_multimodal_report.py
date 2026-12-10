@@ -511,7 +511,7 @@ def test_pii_card_says_why_replay_was_not_run() -> None:
     assert "No PII was found" not in html
 
 
-def test_pii_card_keeps_the_detection_failure_with_configured_replay_columns(
+def test_pii_card_keeps_the_detection_failure_when_replay_compares_whole_values(
     fixture_training_df, fixture_synthetic_df
 ) -> None:
     config = SafeSynthesizerParameters(
@@ -531,7 +531,7 @@ def test_pii_card_keeps_the_detection_failure_with_configured_replay_columns(
     pii = _context(report)["pii_replacement"]
     assert pii["groups"]
     assert pii["replay_note"] == (
-        "Only the columns in evaluation.pii_replay_columns were checked: PII could not be detected (no GPU)."
+        "PII detection didn't run, so replay compared whole values: PII could not be detected (no GPU)."
     )
 
 
