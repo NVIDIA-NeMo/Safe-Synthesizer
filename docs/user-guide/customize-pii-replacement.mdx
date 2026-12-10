@@ -108,8 +108,10 @@ out is inferred.
   ```
 
 - **Run without an LLM.** Set `column_classification.use_llm: false`. Only
-  rule-based classification runs, and it finds few kinds of PII so far, so set
-  the `entity_type` of every PII column yourself:
+  rule-based classification runs. It finds emails, IP addresses, card numbers,
+  IDs, dates of birth and free text (see
+  [Column Classification](/user-guide/configuration#column-classification)), so set the
+  `entity_type` of other PII columns, such as names, yourself:
 
   ```yaml
   column_classification:
