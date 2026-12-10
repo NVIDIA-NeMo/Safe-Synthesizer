@@ -54,6 +54,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from babel import Locale
+from babel.dates import get_date_format
 from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-import] -- missing from pandas-stubs
 from pydantic import BaseModel, Field
 
@@ -61,6 +63,7 @@ from ..config.replace_pii import EntityType
 from ..errors import DataError
 from ..observability import get_logger
 from .actions.dates import strftime_extra
+from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
 
 __all__ = [
     "DEFAULT_MISSING_TEXT",
@@ -81,9 +84,6 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
-
-MAX_DECIMAL_SIGNIFICANT_DIGITS = 15
-"""Most significant digits a ``DECIMAL`` value may have; ``Float64`` holds 15 exactly."""
 
 RULE_PROBE_SIZE = 1000
 """Distinct values the INTEGER and DECIMAL rules check first; the whole column is checked only if these pass."""
@@ -109,9 +109,6 @@ _INT64_MIN, _INT64_MAX = np.iinfo(np.int64).min, np.iinfo(np.int64).max
 _DAY_DIRECTIVES = ("%d",)
 _MONTH_DIRECTIVES = ("%m", "%b", "%B")
 _YEAR_DIRECTIVES = ("%Y", "%y")
-# CLDR regions whose short date format puts the month before the day; every other region puts the
-# day first. Used only to break a day-first versus month-first tie, as for 01/02/2024.
-_MONTH_FIRST_REGIONS = frozenset({"US", "PH", "AS", "GU", "MP", "PR", "UM", "VI", "FM", "MH", "PW"})
 _TEXT_DTYPES = ("object", "string", "str")
 # A day inside pandas' nanosecond datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
 _NANOSECOND_MIN = pd.Timestamp("1677-09-22")
@@ -219,14 +216,6 @@ class ColumnProfile(BaseModel):
         description="Whether the value type was decided from the text of the cells, rather than taken from the input.",
     )
     stats: ColumnStats = Field(description="Counts of the column's values.")
-
-    @property
-    def decimal_places(self) -> int | None:
-        """Decimal places of a DECIMAL column's pattern, or None when no pattern was saved."""
-        if self.value_type != ValueType.DECIMAL or self.pattern is None:
-            return None
-        _, _, decimals = self.pattern.partition(".")
-        return len(decimals)
 
     def parse_datetimes(self, values: pd.Series) -> pd.Series:
         """Parse a DATETIME column's text with its pattern into pandas datetimes.
@@ -405,6 +394,7 @@ def read_columns(
     if duplicates := sorted({str(name) for name in df.columns[df.columns.duplicated()]}):
         raise DataError(f"Column names must be unique; these appear more than once: {', '.join(duplicates)}")
     missing = missing_values if missing_values is not None else missing_text_values()
+    parsed_locale = babel_locale(locale)
     converted: dict[str, pd.Series] = {}
     types: list[ColumnProfile] = []
     index = df.index
@@ -419,10 +409,10 @@ def read_columns(
         series = pending.pop(name)
         if from_text:
             values, column = _read_text_column(
-                series, name=str(name), missing=missing.for_column(str(name)), locale=locale
+                series, name=str(name), missing=missing.for_column(str(name)), locale=parsed_locale
             )
         else:
-            values, column = _read_typed_column(series, name=str(name), locale=locale)
+            values, column = _read_typed_column(series, name=str(name), locale=parsed_locale)
         converted[name] = values
         types.append(column)
         del series
@@ -535,7 +525,7 @@ def column_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
         case ValueType.DATETIME:
             values = column.format_datetimes(values)
         case ValueType.INTEGER | ValueType.DECIMAL:
-            values = _numbers_to_text(values, column)
+            values = _write_numbers(values, column, None)
     text = values.astype(object)
     return text.where(text.isna(), text.astype(str)).where(text.notna(), np.nan)
 
@@ -559,7 +549,7 @@ def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
 
 
 def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
-    """Write DECIMAL and DATETIME columns with their patterns, for a text output such as CSV.
+    """Write INTEGER, DECIMAL and DATETIME columns that have a pattern with it, for a text output such as CSV.
 
     ``12.5`` in a column whose pattern is ``0.00`` is written ``"12.50"``, and a datetime in a
     column whose pattern is ``%m/%d/%Y`` is written ``"01/15/2024"``. Other columns are returned
@@ -569,8 +559,12 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     result = datetimes_to_text(df, profile)
     for name in df.columns:
         column = profile.get(str(name))
-        if column is not None and column.decimal_places is not None:
-            result[name] = _format_decimals(df[name], column.decimal_places)
+        if (
+            column is not None
+            and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
+            and column.pattern is not None
+        ):
+            result[name] = _write_numbers(df[name], column, None)
     return result
 
 
@@ -611,7 +605,7 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFr
 def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
-        series = _numbers_to_text(series, column)
+        series = _write_numbers(series, column, None)
     elif column.from_text and column.value_type == ValueType.DATETIME:
         series = column.format_datetimes(series)
     if input_dtype == "category":
@@ -651,7 +645,7 @@ def _read_text_column(
     *,
     name: str,
     missing: frozenset[str],
-    locale: str | None,
+    locale: Locale | None,
 ) -> tuple[pd.Series, ColumnProfile]:
     """Apply the text rules to one column whose cells are all strings."""
     is_missing = text.isin(list(missing)) | text.isna()
@@ -667,7 +661,7 @@ def _read_text_column(
     return values, column.model_copy(update={"stats": _stats(values, column.value_type, text=present)})
 
 
-def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> tuple[pd.Series, ColumnProfile]:
+def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -> tuple[pd.Series, ColumnProfile]:
     """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types."""
     input_dtype = str(series.dtype)
     if isinstance(series.dtype, pd.CategoricalDtype):
@@ -706,8 +700,9 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: str | None) -> t
     elif (kind := _object_kind(series)) is not None:
         # Parquet date and decimal columns read as Python dates and Decimals. Their text, such as
         # "2024-01-15" and "12.50", is read with the text rules; output turns it back into the same kind.
+        # Python writes that text the same way in every locale, so it is read with no locale.
         text = series.map(str, na_action="ignore")
-        values, column = _read_text_column(text, name=name, missing=frozenset(), locale=locale)
+        values, column = _read_text_column(text, name=name, missing=frozenset(), locale=None)
         return values, column.model_copy(update={"input_dtype": kind})
     else:
         # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
@@ -845,7 +840,7 @@ def _holds_only_strings(series: pd.Series) -> bool:
     return all(isinstance(value, str) for value in series.dropna().unique())
 
 
-def _classify_text(present: pd.Series, *, locale: str | None) -> tuple[ValueType, str | None]:
+def _classify_text(present: pd.Series, *, locale: Locale | None) -> tuple[ValueType, str | None]:
     """Return the first value type whose rule every non-missing value meets, and the column's pattern."""
     if present.empty:
         return ValueType.EMPTY, None
@@ -884,7 +879,7 @@ def _decimal_places(distinct: pd.Series) -> int | None:
     if not distinct.str.fullmatch(_DECIMAL_RE).all() or distinct.str.fullmatch(r"-0+").any():
         return None
     digits = distinct.str.replace(r"[-.]", "", regex=True).str.lstrip("0")
-    if (digits.str.len() > MAX_DECIMAL_SIGNIFICANT_DIGITS).any():
+    if (digits.str.len() > MAX_SIGNIFICANT_DIGITS).any():
         return None
     places = distinct.str.partition(".")[2].str.len()
     most = int(places.max())
@@ -901,7 +896,7 @@ def _pad_decimals(value: str, places: int) -> str:
     return f"{whole}.{decimals.ljust(places, '0')}"
 
 
-def _datetime_format(distinct: pd.Series, *, locale: str | None) -> str | None:
+def _datetime_format(distinct: pd.Series, *, locale: Locale | None) -> str | None:
     """Return the one strftime format that reads and prints back every value exactly, or None.
 
     Candidate formats come from ``guess_datetime_format`` on a sample of values, with and without
@@ -992,25 +987,35 @@ def _is_day_month_swap(first: str, second: str) -> bool:
     return swapped == second
 
 
-def _pick_by_locale(first: str, second: str, locale: str | None) -> str | None:
+def _pick_by_locale(first: str, second: str, locale: Locale | None) -> str | None:
     """Pick the day-first or month-first format the locale writes, or None with no usable locale."""
-    region = _locale_region(locale)
-    if region is None:
+    month_first = _is_month_first(locale)
+    if month_first is None:
         return None
-    month_first = region in _MONTH_FIRST_REGIONS
     for fmt in (first, second):
         if (fmt.find("%m") < fmt.find("%d")) == month_first:
             return fmt
     return None
 
 
-def _locale_region(locale: str | None) -> str | None:
-    """Return the region of a locale such as ``en_US`` or ``de-DE.UTF-8``, or None if it names none."""
-    if not locale:
+def _is_month_first(locale: Locale | None) -> bool | None:
+    """Return whether the locale's CLDR date formats, such as ``M/d/yy`` for ``en_US``, put the month first.
+
+    The short format decides. When it starts with the year, as ``y-MM-dd`` for ``en_CA`` does, it
+    says nothing about how the locale orders day and month without a year in front, so the medium
+    and long formats are tried: ``MMM d, y`` makes ``en_CA`` month first, and ``d MMM y`` makes
+    ``sv_SE`` day first. Returns None with no locale, or if every format starts with the year, as
+    in ``ja_JP``, or has no day or month.
+    """
+    if locale is None:
         return None
-    parts = re.split(r"[_\-.@]", locale)
-    region = parts[1] if len(parts) > 1 else ""
-    return region.upper() if len(region) == 2 and region.isalpha() else None
+    for width in ("short", "medium", "long"):
+        pattern = re.sub(r"'[^']*'", "", get_date_format(width, locale=locale).pattern)
+        year, month, day = pattern.find("y"), re.search(r"[ML]", pattern), pattern.find("d")
+        if month is None or day < 0 or 0 <= year < min(month.start(), day):
+            continue
+        return month.start() < day
+    return None
 
 
 def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
@@ -1085,21 +1090,19 @@ def _to_integers(values: pd.Series) -> pd.Series:
     return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
 
 
-def _format_decimals(values: pd.Series, places: int) -> pd.Series:
-    """Return a numeric column as text with exactly ``places`` decimal places; missing values stay missing."""
+def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
+    """Write an INTEGER or DECIMAL column as text with its pattern, as it was written in a text input.
+
+    A pattern such as ``0.00`` or ``$#,##0.00`` is written by ``format_numbers`` with the locale's
+    separators. A column with no pattern, a plain INTEGER column, is written with ``str``.
+    """
     is_missing = values.isna()
     text = pd.Series(np.nan, index=values.index, dtype=object)
-    text[~is_missing] = [f"{float(value):.{places}f}" for value in values[~is_missing]]
-    return text
-
-
-def _numbers_to_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
-    """Write an INTEGER or DECIMAL column as text, as it was written in a text input."""
-    if column.decimal_places is not None:
-        return _format_decimals(values, column.decimal_places)
-    is_missing = values.isna()
-    text = pd.Series(np.nan, index=values.index, dtype=object)
-    text[~is_missing] = [str(value) for value in values[~is_missing]]
+    present = values[~is_missing]
+    if column.pattern is None:
+        text[~is_missing] = [str(value) for value in present]
+    else:
+        text[~is_missing] = format_numbers(present, column.pattern, locale)
     return text
 
 

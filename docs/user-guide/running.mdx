@@ -521,9 +521,13 @@ Spaces around a number or date, as in a file written with `, ` between fields, a
 
 A date such as `01/02/2024` can be read day first or month first. If every value fits both,
 the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first). A column whose dates have different UTC offsets is kept as text. In a
-column with one offset, a generated date with another offset is written with the column's, so
-`09:00Z` becomes `14:00+05:00`.
+`de_DE` (day first). The locale's short date format in the Unicode CLDR data decides which. If
+that format starts with the year, as `y-MM-dd` does for `en_CA` and `sv_SE`, the locale's longer
+date formats decide instead: `en_CA` is month first and `sv_SE` day first. A locale whose every
+date format starts with the year, such as `ja_JP`, can't tell, and the column stays text. A
+column whose dates have different UTC offsets is kept as text. In a column with one offset, a
+generated date with another offset is written with the column's, so `09:00Z` becomes
+`14:00+05:00`.
 
 A column that PII replacement rewrites becomes text, such as `PT-456503` replacing integer IDs,
 and evaluation compares the original column as text too. A date column stays a date column when

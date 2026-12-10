@@ -114,7 +114,12 @@ class TestValueTypeRules:
             ("en_US", ValueType.DATETIME, "%m/%d/%Y"),
             ("de_DE", ValueType.DATETIME, "%d/%m/%Y"),
             ("en-GB.UTF-8", ValueType.DATETIME, "%d/%m/%Y"),
-            ("en", ValueType.TEXT, None),  # no region: can't tell
+            ("en", ValueType.DATETIME, "%m/%d/%Y"),  # CLDR's short date for en is M/d/yy
+            # A short date that starts with the year says nothing; the medium date decides.
+            ("en_CA", ValueType.DATETIME, "%m/%d/%Y"),  # y-MM-dd, then MMM d, y
+            ("sv_SE", ValueType.DATETIME, "%d/%m/%Y"),  # y-MM-dd, then d MMM y
+            ("ja_JP", ValueType.TEXT, None),  # every format starts with the year
+            ("xx_nope", ValueType.TEXT, None),  # unknown locale: can't tell
         ],
     )
     def test_ambiguous_day_and_month_follow_locale(
