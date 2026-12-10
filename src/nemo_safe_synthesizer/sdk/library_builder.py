@@ -1353,9 +1353,7 @@ def _replaced_columns(result: TransformResult) -> set[str]:
 
 def _plan_patterns(result: TransformResult) -> dict[str, str]:
     """Return the replacement plan's pattern, such as ``PT-######`` or ``%Y-%m-%d``, for each column that has one."""
-    plan = result.resolved_config.inline_plan
-    if plan is None:
-        return {}
+    plan = result.replacement_plan
     return {column.column_name: column.pattern for column in plan.columns_to_replace if column.pattern is not None}
 
 
