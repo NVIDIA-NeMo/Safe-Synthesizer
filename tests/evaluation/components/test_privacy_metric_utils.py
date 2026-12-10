@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import (
+    column_roles,
     divide_tabular_text,
     embed_text,
 )
@@ -58,3 +59,40 @@ def test_embed_text(mock_embedder):
     expected = np.array([7 / 3, 14 / 3, 7.0])
     assert isinstance(result["embedding"].iloc[0], torch.Tensor)
     np.testing.assert_array_almost_equal(result["embedding"].iloc[0].numpy(), expected)
+
+
+def test_column_roles_splits_text_numeric_and_label_columns():
+    n = 100
+    df = pd.DataFrame(
+        {
+            "note": [f"patient {i} reported mild pain after the visit today" for i in range(n)],
+            "amount": [i * 1.5 for i in range(n)],
+            "age": list(range(n)),
+            "color": ["red", "blue"] * (n // 2),
+            "level": [1, 2] * (n // 2),
+            "visit_date": pd.date_range("2024-01-01", periods=n).strftime("%Y-%m-%d"),
+        }
+    )
+
+    text, numeric, label = column_roles(df, None)
+
+    assert text == ["note"]
+    assert numeric == ["amount", "age"]
+    assert label == ["color", "level", "visit_date"]
+
+
+def test_column_roles_come_from_the_profile():
+    rows = 60
+    df = pd.DataFrame(
+        {
+            "rating": [1, 2, 3, 4, 5] * (rows // 5),
+            "amount": [round(10.5 + i * 1.25, 2) for i in range(rows)],
+            "notes": [f"the patient said the visit number {i} went well" for i in range(rows)],
+            "name": [f"Person{i}" for i in range(rows)],
+        }
+    )
+
+    text, numeric, label = column_roles(df, None)
+
+    # A categorical integer is a label, not a number.
+    assert (text, numeric, label) == (["notes"], ["amount"], ["rating", "name"])

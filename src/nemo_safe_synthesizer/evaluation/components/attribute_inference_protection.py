@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import itertools
-import re
-from collections.abc import Hashable
 from decimal import Decimal
 from math import e
 from typing import cast
@@ -27,17 +25,9 @@ from ..components.component import Component
 from ..data_model.evaluation_datasets import EvaluationDatasets
 from ..data_model.evaluation_score import EvaluationScore, PrivacyGrade
 from ..nearest_neighbors import NearestNeighborSearch
-from .privacy_metric_utils import divide_tabular_text, embed_text, find_text_fields
+from .privacy_metric_utils import column_roles, divide_tabular_text, embed_text
 
 logger = get_logger(__name__)
-
-
-def _nominal_columns(df: pd.DataFrame) -> list[str]:
-    """Return the columns the attack treats as labels, compared by exact match.
-
-    Dates count as labels, as they did when evaluation read them as text.
-    """
-    return df.select_dtypes(include=["object", "category", "bool", "datetime", "datetimetz"]).columns.tolist()
 
 
 class AttributeInferenceProtection(Component):
@@ -75,16 +65,12 @@ class AttributeInferenceProtection(Component):
         return AttributeInferenceProtection(score=score, col_accuracy_df=col_accuracy_df)
 
     @staticmethod
-    def _normalize(training_df: pd.DataFrame, synthetic_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    def _normalize(
+        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, nominal_columns: list[str]
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         training_df = training_df.infer_objects()
         synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
-
-        nominal_columns = _nominal_columns(df)
-        numeric_columns = []
-        for column in training_df.columns:
-            if column not in nominal_columns:
-                numeric_columns.append(column)
 
         encoder = ce.BinaryEncoder(cols=nominal_columns, return_df=True)
         df_norm = encoder.fit_transform(df)
@@ -103,16 +89,12 @@ class AttributeInferenceProtection(Component):
         return training_df_norm, synthetic_df_norm
 
     @staticmethod
-    def _normalize_onehot(training_df: pd.DataFrame, synthetic_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    def _normalize_onehot(
+        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, nominal_columns: list[str]
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         training_df = training_df.infer_objects()
         synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
-
-        nominal_columns = _nominal_columns(df)
-        numeric_columns = []
-        for column in training_df.columns:
-            if column not in nominal_columns:
-                numeric_columns.append(column)
 
         df_norm = pd.get_dummies(df, columns=nominal_columns)
 
@@ -130,53 +112,6 @@ class AttributeInferenceProtection(Component):
         vc = column.value_counts(normalize=True, sort=False)
         base = e if base is None else base
         return -(vc * np.log(vc) / np.log(base)).sum()
-
-    @staticmethod
-    def _is_really_categorical(column: Hashable) -> bool:
-        column_name = str(column)
-        # Break the header up into parts
-        for separator in ["_", " ", "-", "."]:
-            if separator in column_name:
-                col_parts = column_name.split(separator)
-                break
-            else:
-                col_parts = [column_name]
-
-        # Go through the parts and divide up camel case
-        col_final_parts = []
-        for part in col_parts:
-            splitted = re.sub("([A-Z][a-z]+)", r" \1", re.sub("([A-Z]+)", r" \1", part)).split()
-            for token in splitted:
-                col_final_parts.append(token.lower())
-
-        for part in col_final_parts:
-            if part in [
-                "class",
-                "code",
-                "cpt",
-                "csn",
-                "date",
-                "end",
-                "icd",
-                "id",
-                "key",
-                "mrn",
-                "nbr",
-                "number",
-                "postcode",
-                "start",
-                "time",
-                "timestamp",
-                "year",
-                "yr",
-                "yyyy",
-                "yyyymm",
-                "zip",
-                "zipcode",
-            ]:
-                return True
-
-        return False
 
     @staticmethod
     def _get_synth_nn(
@@ -203,11 +138,11 @@ class AttributeInferenceProtection(Component):
         if len(tabular_columns) > 0:
             try:
                 training_df_norm, synthetic_df_norm = AttributeInferenceProtection._normalize(
-                    training_df_use, synthetic_df_use
+                    training_df_use, synthetic_df_use, nominal_columns
                 )
             except Exception:
                 training_df_norm, synthetic_df_norm = AttributeInferenceProtection._normalize_onehot(
-                    training_df_use, synthetic_df_use
+                    training_df_use, synthetic_df_use, nominal_columns
                 )
 
         # If all tabular, use nearest neighbor search (torch CUDA or sklearn CPU fallback)
@@ -323,7 +258,8 @@ class AttributeInferenceProtection(Component):
             training_df: Training dataframe.
             synthetic_df: Synthetic dataframe.
             quasi_identifier_count: Number of columns to use as quasi-identifiers.
-            dataset_profile: The job's dataset profile, which says which columns are free text.
+            dataset_profile: The job's dataset profile, whose flags say which columns the attack compares
+                as free text, as numbers and as labels (see ``column_roles``).
 
         Returns:
             Tuple of (overall protection score, per-column accuracy dataframe).
@@ -360,30 +296,13 @@ class AttributeInferenceProtection(Component):
             np.random.seed(5)
             np.random.shuffle(qi_combos)
 
-            # Calculate nominal and numeric columns
-            nominal_columns = _nominal_columns(training_df)
-            numeric_columns = [column for column in training_df.columns if column not in nominal_columns]
-
-            # Now separate out the text columns from the nominal
-            text_columns = find_text_fields(training_df[nominal_columns], dataset_profile)
-            nominal_columns = [x for x in nominal_columns if x not in text_columns]
+            text_columns, numeric_columns, nominal_columns = column_roles(training_df, dataset_profile)
 
             # If there are text columns, create an embedder
             if len(text_columns) > 0:
                 embedder = SentenceTransformer("distiluse-base-multilingual-cased-v2")
             else:
                 embedder = None
-
-            # Correct the numeric/nominal column lists
-            # Certain types of numeric fields like IDs, dates, timestamps, codes
-            # should be treated as categorical in the below processing
-            true_numeric_columns = []
-            for column in numeric_columns:
-                if AttributeInferenceProtection._is_really_categorical(column):
-                    nominal_columns.append(column)
-                else:
-                    true_numeric_columns.append(column)
-            numeric_columns = true_numeric_columns
 
             # Pick the attack dataset. This will be 1% of the training data, with a minimum of 200 records
             desired_size = max(int(len(training_df) * 0.01), 200)
