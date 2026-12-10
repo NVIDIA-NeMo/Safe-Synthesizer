@@ -149,7 +149,7 @@ def _fits(column: ColumnProfile, entity_type: EntityType) -> bool:
     return not (column.is_time_only() and entity_type in _DATE_ENTITY_TYPES)
 
 
-_DATE_ENTITY_TYPES = frozenset({EntityType.DATE_OF_BIRTH, EntityType.DATE})
+_DATE_ENTITY_TYPES = frozenset({EntityType.DATE_OF_BIRTH})
 
 
 def _entity_type(column: ColumnProfile, user: ColumnSettings, classification: Classification) -> EntityType:

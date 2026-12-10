@@ -200,11 +200,11 @@ class TestResolve:
         filled = fill_allowed_values(df, settings, profile)["t"]
         assert (filled.min_value, filled.max_value) == ("07:30:00", "19:30:00")
 
-    @pytest.mark.parametrize("entity_type", [EntityType.DATE, EntityType.DATE_OF_BIRTH])
-    def test_a_time_only_column_classified_as_a_date_becomes_text(self, entity_type: EntityType):
+    def test_a_time_only_column_classified_as_a_date_of_birth_becomes_text(self):
         times = [f"{hour:02d}:30:00" for hour in range(20)]
-        df, settings, _ = _resolve({"t": times}, classification=Classification(entity_types={"t": entity_type}))
-        assert (settings["t"].value_type, settings["t"].entity_type) == (ValueType.TEXT, entity_type)
+        classification = Classification(entity_types={"t": EntityType.DATE_OF_BIRTH})
+        df, settings, _ = _resolve({"t": times}, classification=classification)
+        assert (settings["t"].value_type, settings["t"].entity_type) == (ValueType.TEXT, EntityType.DATE_OF_BIRTH)
         assert list(df["t"]) == times
 
     def test_a_time_only_column_set_to_datetime_cant_be_a_date_of_birth(self):
