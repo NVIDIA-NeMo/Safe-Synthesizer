@@ -32,7 +32,6 @@ import pandas as pd
 from pydantic import ValidationError
 
 from ..config.columns import (
-    ALLOWED_VALUE_FIELDS,
     ENTITY_VALUE_TYPES,
     ColumnSettings,
     ValueType,
@@ -50,7 +49,7 @@ from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import ParameterError
 from ..observability import get_logger
-from .dataset import STRING_LENGTH_MULTIPLE, _handle_enum_value
+from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
     DatasetProfile,
@@ -63,7 +62,6 @@ from .record_utils import parse_date_bound
 __all__ = [
     "Classification",
     "check_column_names",
-    "computed_allowed_values",
     "fill_allowed_values",
     "replacement_plan",
     "resolve_column_settings",
@@ -363,84 +361,6 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
         raise ParameterError(f"data.columns: {format_pydantic_validation_error(exc)}") from exc
     except ParameterError as exc:
         raise ParameterError(f"data.columns: {exc}") from exc
-
-
-def computed_allowed_values(
-    values: pd.Series, column: ColumnSettings, value_type: ValueType | None = None
-) -> dict[str, object]:
-    """Return the allowed values the training ``values`` give a column, in ``column_settings.yaml``'s form.
-
-    A categorical column lists its distinct values, sorted, with ``None`` for a blank. Otherwise an
-    INTEGER or DECIMAL column gets its smallest and largest value, a DATETIME column its earliest and
-    latest date written with its pattern, and a TEXT column the length bounds generation allows:
-    ``STRING_LENGTH_MULTIPLE`` times shorter and longer than any training value. Fields that don't
-    apply are ``None``.
-
-    ``value_type`` is how ``values`` are stored now, when replacement changed it, as for an INTEGER ID
-    replaced with text; it defaults to ``column.value_type``.
-    """
-    result: dict[str, object] = dict.fromkeys(ALLOWED_VALUE_FIELDS)
-    present = values.dropna()
-    stored = value_type or column.value_type
-    if column.categorical is True:
-        if stored == ValueType.DATETIME and pd.api.types.is_datetime64_any_dtype(values):
-            # Generation writes and checks dates as text in the column's pattern, so the enum lists them that way.
-            values = _dates_as_text(values, column)
-        result["enum_values"] = _enum_values(values)
-        return result
-    if present.empty:
-        return result
-    match stored:
-        case ValueType.INTEGER:
-            result["min_value"], result["max_value"] = int(present.min()), int(present.max())
-        case ValueType.DECIMAL:
-            result["min_value"], result["max_value"] = float(present.min()), float(present.max())
-        case ValueType.DATETIME:
-            result["min_value"], result["max_value"] = _date_bounds(present, column)
-        case ValueType.TEXT:
-            lengths = present.astype(str).str.len()
-            result["min_str_length"] = round(int(lengths.min()) / STRING_LENGTH_MULTIPLE)
-            result["max_str_length"] = round(STRING_LENGTH_MULTIPLE * int(lengths.max()))
-    return result
-
-
-def _date_bounds(present: pd.Series, column: ColumnSettings) -> tuple[object, object]:
-    """Return a DATETIME column's earliest and latest values, written with its pattern."""
-    pattern = column.pattern if isinstance(column.pattern, str) else None
-    if not pd.api.types.is_datetime64_any_dtype(present):
-        parsed = pd.to_datetime(present, format=pattern.replace("%!z", "%z") if pattern else None, errors="coerce")
-        present = parsed.dropna()
-        if present.empty:
-            return None, None
-    earliest, latest = present.min(), present.max()
-    if pattern is None:
-        return earliest.isoformat(), latest.isoformat()
-    from .actions.dates import strftime_extra
-
-    return strftime_extra(earliest.to_pydatetime(), pattern), strftime_extra(latest.to_pydatetime(), pattern)
-
-
-def _dates_as_text(values: pd.Series, column: ColumnSettings) -> pd.Series:
-    """Return a DATETIME column's values written with its pattern, or as ISO dates without one; blanks stay blank."""
-    from .actions.dates import strftime_extra
-
-    pattern = column.pattern if isinstance(column.pattern, str) else None
-    present = values.notna()
-    text = pd.Series(None, index=values.index, dtype=object)
-    text[present] = [
-        strftime_extra(value.to_pydatetime(), pattern) if pattern else value.isoformat() for value in values[present]
-    ]
-    return text
-
-
-def _enum_values(values: pd.Series) -> list[object]:
-    """Return every distinct value of ``values`` as a JSON scalar, sorted, with ``None`` for a blank."""
-    counts = values.value_counts(dropna=False)
-    try:
-        ordered = list(counts.index.sort_values())
-    except TypeError:
-        ordered = sorted(counts.index, key=str)
-    return [_handle_enum_value(value) for value in ordered]
 
 
 def fill_allowed_values(
