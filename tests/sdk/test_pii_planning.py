@@ -362,19 +362,12 @@ def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path)
     assert not set(written["email"]) & {"ada@example.com", "grace@example.com"}
 
 
-def test_replace_pii_rejects_a_plan_that_replaces_nested_columns(tmp_path: Path) -> None:
+def test_replace_pii_rejects_replacing_a_nested_column(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"name": ["Ada Lovelace", "Grace Hopper"], "tags": [["a"], {"k": "v"}]})
-    resolved = ReplacePiiConfig(
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="tags", entity_type=EntityType.FULL_NAME)],
-        ),
-    )
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=resolved), save_path=tmp_path / "artifacts"
-    ).with_data_source(dataframe)
+    config = _config({"name": {"entity_type": "full_name"}, "tags": {"replace": True}})
+    nss = SafeSynthesizer(config=config, save_path=tmp_path / "artifacts").with_data_source(dataframe)
 
-    with pytest.raises(ParameterError, match="can't replace columns of lists and dicts: tags"):
+    with pytest.raises(ParameterError, match="replace: true on a column with value_type nested"):
         nss.replace_pii(tmp_path / "pii_replaced.parquet")
 
 
