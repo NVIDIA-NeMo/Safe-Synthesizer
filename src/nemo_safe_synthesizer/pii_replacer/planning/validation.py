@@ -24,6 +24,7 @@ from ...data_processing.actions.dates import strftime_extra, strptime_extra
 from ...data_processing.character_masks import compile_character_mask, mask_capacity_shortfall
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
+from ..replacement.canonicalization import cell_texts
 from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES
 from .patterns import compile_name_pattern
 
@@ -154,8 +155,9 @@ def _pattern_coverage(df: pd.DataFrame, spec: PiiColumnPlan) -> float | None:
     pattern = spec.pattern
     if pattern is None or spec.column_name not in df.columns:
         return None
-    # Blank strings are left unreplaced, so they do not count against the pattern.
-    values = [value for value in df[spec.column_name].dropna().astype(str).tolist() if value.strip()]
+    # Blank strings are left unreplaced, so they do not count against the pattern. Datetimes are read as
+    # replacement reads them, written with the pattern.
+    values = [value for value in cell_texts(df[spec.column_name].dropna(), pattern) if value.strip()]
     if not values:
         return None
     if ENTITY_BY_TYPE[spec.entity_type].pattern_syntax is PatternSyntax.STRFTIME:
