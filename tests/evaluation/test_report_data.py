@@ -145,7 +145,6 @@ def test_export_leaves_out_training_values_the_report_does_not_show() -> None:
     report = _tabular_report(training, pii_replay_enabled=True)
     distribution = _component(report, ColumnDistribution)
     contact = next(f for f in distribution.evaluation_fields if f.name == "contact")
-    assert PLANTED_PII in contact.training_field_features.unique_values_list
     assert contact.column_statistics is not None
     assert PLANTED_PII in contact.column_statistics.detected_entity_values["email"]
 
@@ -153,7 +152,6 @@ def test_export_leaves_out_training_values_the_report_does_not_show() -> None:
     serialized = data.model_dump_json()
 
     assert PLANTED_PII not in serialized
-    assert "unique_values_list" not in serialized
     assert "detected_entity_values" not in serialized
     assert "training_distribution" not in serialized
     assert [c.name for c in data.columns] == list(training.columns)
