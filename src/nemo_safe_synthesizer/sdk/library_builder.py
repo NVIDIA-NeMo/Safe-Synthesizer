@@ -36,6 +36,7 @@ from ..data_processing.dataset_profile import (
     strptime_pattern,
 )
 from ..data_processing.record_utils import read_parquet, write_parquet
+from ..data_processing.timeseries_utils import timestamps_as_text
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
 from ..errors import InternalError, ParameterError
 from ..llm.utils import get_device_name
@@ -717,7 +718,13 @@ class SafeSynthesizer(ConfigBuilder):
         """
         if df is None or self._dataset_profile is None:
             return df
-        return datetimes_to_text(df, self._dataset_profile)
+        text = datetimes_to_text(df, self._dataset_profile)
+        # Time-series validation reads the timestamp column as datetimes; training writes it as text.
+        time_series = self._nss_config.time_series if self._nss_config is not None else None
+        column = time_series.timestamp_column if time_series is not None and time_series.is_timeseries else None
+        if column is not None and column in df.columns:
+            text[column] = df[column]
+        return text
 
     def _with_profile_value_types(self, df: pd.DataFrame) -> pd.DataFrame:
         """Return ``df``, such as replaced or generated records, with the value type the profile gives each column."""
@@ -899,7 +906,10 @@ class SafeSynthesizer(ConfigBuilder):
         self._column_statistics = None
         self._pii_replay_skipped_reason = None
 
-        resolver = AutoConfigResolver(self._with_text_dates(self._training_df), self._nss_config)
+        resolver = AutoConfigResolver(
+            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.time_series),
+            self._nss_config,
+        )
         resolved_config = resolver()
         self._nss_config = resolved_config
 

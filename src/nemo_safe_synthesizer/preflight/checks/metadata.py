@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing_extensions import override
 
 from ...config.columns import ValueType
+from ...data_processing.timeseries_utils import timestamps_as_text
 from ..base import IssueCollector, MetadataCheck
 from ..types import MetadataView
 from ._helpers import check_group_budget, check_sampled_record_budget, check_schema_prompt_budget
@@ -48,8 +49,9 @@ class TokenBudgetCheck(MetadataCheck):
 
     @override
     def check(self, ctx: MetadataView, collector: IssueCollector) -> None:
-        data = ctx.data
         config = ctx.config
+        # Measure the timestamps as training writes them, not as datetimes.
+        data = timestamps_as_text(ctx.data, config.time_series)
         metadata = ctx.metadata
         if metadata.tokenizer is None:
             collector.warning(

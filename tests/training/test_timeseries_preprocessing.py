@@ -498,3 +498,34 @@ def test_process_sequence_resolves_control_column_collisions():
         "value",
         "_is_last_row",
     ]
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [
+        pytest.param(["A", "A", "B", "B"], id="deterministic"),
+        pytest.param(["A", "A", "A", "B"], id="flexible"),
+    ],
+)
+def test_process_writes_datetime_timestamps_as_text(groups):
+    """A job hands training the timestamp column as datetimes; training writes them with the format."""
+    data = pd.DataFrame(
+        {
+            "group": groups,
+            "timestamp": pd.to_datetime(["2024-01-02", "2024-01-01", "2024-01-01", "2024-01-01"]),
+            "value": [2, 1, 3, 4],
+        }
+    )
+    config = SafeSynthesizerParameters.from_params(
+        is_timeseries=True,
+        timestamp_column="timestamp",
+        timestamp_format="%m/%d/%Y",
+        group_training_examples_by="group",
+        rope_scaling_factor=1,
+    )
+
+    result, _, _ = process_timeseries_data(data, config)
+
+    group_a = result[result["group"] == "A"]["timestamp"].tolist()
+    assert group_a[0] == "01/01/2024"
+    assert group_a[-1] == "01/02/2024"

@@ -47,6 +47,7 @@ from ..data_processing.dataset import make_json_schema
 from ..data_processing.dataset_profile import read_saved_profile
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
 from ..data_processing.record_utils import dataset_to_pandas
+from ..data_processing.timeseries_utils import timestamps_as_text
 from ..defaults import (
     DEFAULT_VALID_RECORD_EVAL_BATCH_SIZE,
     EVAL_STEPS,
@@ -718,7 +719,9 @@ class HuggingFaceBackend(TrainingBackend):
 
         training_df = dataset_to_pandas(self.training_dataset)
 
-        self.params = AutoConfigResolver(training_df, self.params).resolve()
+        self.params = AutoConfigResolver(
+            timestamps_as_text(training_df, self.params.time_series), self.params
+        ).resolve()
 
         # Process time series data (sort by timestamp, infer intervals, etc.)
         training_df = self._process_timeseries(training_df)
