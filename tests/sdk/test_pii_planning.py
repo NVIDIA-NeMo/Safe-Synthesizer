@@ -609,7 +609,7 @@ def test_plan_columns_reports_data_loading_when_the_source_is_not_loaded(tmp_pat
 
 def test_replace_pii_writes_csv_for_a_replaced_integer_column_with_blanks(tmp_path: Path) -> None:
     source = tmp_path / "input.csv"
-    source.write_text("account,email\n100000001,ada@example.com\n,grace@example.com\n100000003,lin@example.com\n")
+    source.write_text("account,status\n100000001,open\n,closed\n100000003,open\n")
     config = _config({"account": {"entity_type": "unique_identifier"}})
     nss = SafeSynthesizer(config=config, save_path=tmp_path / "artifacts").with_data_source(str(source))
 
@@ -617,7 +617,7 @@ def test_replace_pii_writes_csv_for_a_replaced_integer_column_with_blanks(tmp_pa
 
     written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
     assert written["account"][1] == ""
-    assert written["email"].tolist() == ["ada@example.com", "grace@example.com", "lin@example.com"]
+    assert written["status"].tolist() == ["open", "closed", "open"]
 
 
 def test_replace_pii_keeps_untouched_far_future_dates(tmp_path: Path) -> None:

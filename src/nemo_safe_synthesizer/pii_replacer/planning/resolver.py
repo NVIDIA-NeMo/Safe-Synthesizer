@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Protocol, cast
 
-import numpy as np
 import pandas as pd
 
 from ...config.columns import ColumnSettings, ValueType
@@ -28,6 +27,7 @@ from ...config.replace_pii import (
     ReplacePiiConfig,
 )
 from ...config.types import AUTO_STR
+from ...data_processing.column_classification import classify_columns, row_counter_columns
 from ...data_processing.column_settings import (
     Classification,
     check_column_names,
@@ -62,7 +62,6 @@ __all__ = [
     "PlanEnhancer",
     "ResolvedColumns",
     "resolve_columns",
-    "row_counter_columns",
 ]
 
 MAX_PROFILE_SAMPLES = 8
@@ -221,9 +220,11 @@ def resolve_columns(
 ) -> ResolvedColumns:
     """Resolve every column's settings from ``data.columns``, classification and the data.
 
-    1. Rule-based classification, and LLM classification for the columns whose ``entity_type`` is
-       ``auto`` unless ``use_llm`` is false. A row counter, such as ``Unnamed: 0``, is never sent to
-       the LLM and keeps the rule answer, so it is never replaced as an ID.
+    1. Rule-based classification (``data_processing.column_classification``) for the columns whose
+       ``entity_type`` is ``auto``, on every run, then LLM classification for them unless ``use_llm``
+       is false. Where LLM classification names an entity, its answer wins. A row counter, such as
+       ``Unnamed: 0``, is never sent to the LLM and keeps the rule answer, so it is never replaced
+       as an ID. Changes in #866.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field.
@@ -264,6 +265,8 @@ def resolve_columns(
     llm_allowed = config.column_classification.use_llm if use_llm is None else use_llm
     auto_columns = data_config.columns_to_classify(column.name for column in profile.columns)
     replacing = config.replace_pii is not None
+    group_column = data_config.group_training_examples_by
+    rules = classify_columns(df, profile, group_column=group_column, columns=auto_columns)
     with ExitStack() as stack:
 
         @cache
@@ -277,9 +280,9 @@ def resolve_columns(
             )
             return LLMPlanEnhancer(config.column_classification, settings=settings)
 
-        classification = Classification()
+        classification = Classification.from_rules(rules)
         classify = (
-            auto_columns - row_counter_columns(df, group_column=data_config.group_training_examples_by)
+            auto_columns - row_counter_columns(df, group_column=group_column)
             if llm_allowed and auto_columns
             else frozenset()
         )
@@ -288,7 +291,7 @@ def resolve_columns(
             entity_types = (enhancer or llm()).classify(
                 PlanDiscoveryInput(
                     dataframe=df,
-                    group_column=data_config.group_training_examples_by,
+                    group_column=group_column,
                     protected_columns=protected,
                     column_profiles=_profile_columns(df),
                     classify=classify,
@@ -296,9 +299,12 @@ def resolve_columns(
             )
             classification = Classification(
                 entity_types={
-                    name: entity_type
-                    for name, entity_type in entity_types.items()
-                    if name in classify and entity_type is not None
+                    **classification.entity_types,
+                    **{
+                        name: entity_type
+                        for name, entity_type in entity_types.items()
+                        if name in classify and entity_type is not None
+                    },
                 }
             )
         elif not llm_allowed and auto_columns:
@@ -513,32 +519,3 @@ def _merged_value_mappings(*mappings: DataToSamplerValueMapping) -> DataToSample
         for column_name, value_mappings in mapping.items():
             merged.setdefault(column_name, {}).update(value_mappings)
     return merged
-
-
-def row_counter_columns(df: pd.DataFrame, *, group_column: str | None = None) -> frozenset[str]:
-    """Return columns whose values number the rows, so automatic discovery does not treat them as PII.
-
-    A row counter holds unique, non-missing integers that are exactly ``0`` to
-    ``n - 1`` or ``1`` to ``n`` for ``n`` rows, in any order. Examples include
-    the ``Unnamed: 0`` column pandas writes for a saved index, and plain
-    ``row_id`` or ``event_id`` sequences. Detection uses the values only, not
-    the column name. The grouping column is never a row counter: it identifies
-    the entity each row belongs to.
-
-    Example:
-        A column holding ``3, 0, 2, 1`` in a four-row dataframe is a row
-        counter; ``0, 1, 3, 4`` and ``17, 18, 19, 20`` are not.
-    """
-    return frozenset(str(column) for column in df.columns if column != group_column and _is_row_counter(df[column]))
-
-
-def _is_row_counter(values: pd.Series) -> bool:
-    if len(values) < 2 or values.isna().any():
-        return False
-    if pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values):
-        return False
-    numbers = values.to_numpy(dtype="float64")
-    if not np.array_equal(numbers, np.floor(numbers)):
-        return False
-    start = numbers.min()
-    return start in (0.0, 1.0) and numbers.max() - start + 1 == len(numbers) and len(np.unique(numbers)) == len(numbers)
