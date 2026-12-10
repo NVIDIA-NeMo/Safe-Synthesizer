@@ -406,7 +406,7 @@ class TestProcessDataPiiSeparation:
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
     @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")
     @patch("nemo_safe_synthesizer.holdout.holdout.Holdout")
-    def test_process_data_reads_replaced_columns_as_replacement_wrote_them(
+    def test_process_data_keeps_replaced_columns_value_types(
         self,
         mock_holdout_cls,
         mock_resolver_cls,
@@ -414,7 +414,48 @@ class TestProcessDataPiiSeparation:
         mock_preflight,
         fixture_workdir: Workdir,
     ) -> None:
-        """An INTEGER ID replaced with ``PT-######`` and dates replaced in another format don't crash or go blank."""
+        """A replaced INTEGER ID stays INTEGER, and dates replaced in another format keep the column's format."""
+        builder = self._replacing_builder(fixture_workdir, id_pattern="######")
+        mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
+        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
+        mock_metadata_cls.from_config.return_value = MagicMock()
+
+        builder.process_data()
+
+        assert builder._dataset_profile is not None
+        assert builder._training_df is not None
+        assert builder._dataset_profile["patient_id"].value_type == ValueType.INTEGER
+        assert str(builder._training_df["patient_id"].dtype) == "Int64"
+        assert builder._dataset_profile["dob"].pattern == "%m/%d/%Y"
+        assert pd.api.types.is_datetime64_any_dtype(builder._training_df["dob"])
+        assert builder._training_df["dob"].notna().all()
+        saved = read_saved_profile(fixture_workdir.dataset.training)
+        assert saved is not None
+        assert (saved["patient_id"].value_type, saved["dob"].pattern) == (ValueType.INTEGER, "%m/%d/%Y")
+
+    @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
+    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
+    @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")
+    @patch("nemo_safe_synthesizer.holdout.holdout.Holdout")
+    def test_process_data_rejects_a_pattern_the_value_type_cant_hold(
+        self,
+        mock_holdout_cls,
+        mock_resolver_cls,
+        mock_metadata_cls,
+        mock_preflight,
+        fixture_workdir: Workdir,
+    ) -> None:
+        builder = self._replacing_builder(fixture_workdir, id_pattern="PT-######")
+        mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
+        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
+        mock_metadata_cls.from_config.return_value = MagicMock()
+
+        with pytest.raises(ParameterError, match="column 'patient_id' is integer"):
+            builder.process_data()
+
+    @staticmethod
+    def _replacing_builder(workdir: Workdir, *, id_pattern: str) -> SafeSynthesizer:
+        """Return a builder that replaces an INTEGER ID with ``id_pattern`` and dates of birth in ISO form."""
         rows = 12
         original_df = pd.DataFrame(
             {
@@ -428,37 +469,16 @@ class TestProcessDataPiiSeparation:
             replacement_plan=PiiReplacementPlan(
                 columns_to_replace=[
                     PiiColumnPlan(
-                        column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="PT-######"
+                        column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern=id_pattern
                     ),
                     PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%Y-%m-%d"),
                 ],
             ),
         )
-        builder = SafeSynthesizer(
+        return SafeSynthesizer(
             config=SafeSynthesizerParameters(replace_pii=resolved_pii),
-            workdir=fixture_workdir,
+            workdir=workdir,
         ).with_data_source(original_df)
-        mock_holdout_cls.return_value.train_test_split.side_effect = lambda loaded: (loaded.copy(), None)
-        mock_resolver_cls.side_effect = lambda _training_df, config: lambda: config
-        mock_metadata_cls.from_config.return_value = MagicMock()
-
-        builder.process_data()
-
-        assert builder._dataset_profile is not None
-        assert builder._training_df is not None
-        assert builder._dataset_profile["patient_id"].value_type == ValueType.TEXT
-        # The original split holds the input's IDs as text too, so evaluation compares text with text.
-        assert builder._original_training_df is not None
-        assert builder._original_training_df["patient_id"].tolist()[0] == "10000"
-        assert builder._training_df["patient_id"].str.startswith("PT-").all()
-        assert builder._dataset_profile["dob"].pattern == "%Y-%m-%d"
-        assert builder._training_df["dob"].notna().all()
-        # Counts still describe the input, and the saved profile has the new value types.
-        stats = builder._dataset_profile["patient_id"].stats
-        assert stats is not None and stats.unique_count == rows
-        saved = read_saved_profile(fixture_workdir.dataset.training)
-        assert saved is not None
-        assert saved["patient_id"].value_type == ValueType.TEXT
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
