@@ -46,24 +46,40 @@ SQS comprises five metrics:
 - Text Structure Similarity: compares sentence, word, and character counts across the two datasets
 - Text Semantic Similarity: determines whether the semantic meaning of the text is preserved after synthesis
 
-The first three metrics apply to numeric and categorical columns; the last two apply to free-text columns. We calculate overall SQS as a weighted average of the five scores based on the number of numeric, categorical, and text columns. We show metrics with no applicable columns as N/A.
+The first three metrics score numeric and categorical columns and make up a tabular score; the last two score free-text columns and make up a text score. Overall SQS weights the two parts by the number of columns each part scored, so columns that no metric scores, such as names and IDs, add weight to neither. For example, with 2 categorical columns, 8 name and ID columns, and 2 free-text columns, each part gets half the weight. We show metrics with no applicable columns as N/A.
 
 ### Which Columns Are Scored
 
-Each column's type is decided once, when the data is loaded. Generation and evaluation both use it, and the training and synthetic copies of a column always get the same type.
+Each column's value type (integer, decimal, date and time, text, nested, or empty), entity type (what the column holds, such as `first_name`, `state`, `free_text`, or `other`), and categorical flag are decided once, before the data is split, and saved in the column profile. Generation and evaluation both read the profile, so the training and synthetic copies of a column are always treated alike. You can set any of these for a column in `data.columns`.
 
-- **Categorical**: the column has few distinct values for its size. With n records, that means at most √n distinct values (a blank counts as one), with at most ∛n of them appearing only once. A whole-number column with at most 10 distinct values, such as ratings from 1 to 5 or a 0/1 flag, is also categorical. Columns the PII replacement plan marks as gender, ethnic background, state, or country always are, and so is a pandas `category` column. Columns that PII replacement replaces, columns it marks as unique identifiers, and free text never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
+- **Categorical**: the column has few distinct values for its size. With n records, that means at most √n distinct values (a blank counts as one), with at most ∛n of them appearing only once. A whole-number column with at most 10 distinct values, such as ratings from 1 to 5 or a 0/1 flag, is also categorical. Columns whose entity type is gender, ethnic background, state, or country always are, and so is a pandas `category` column. Replaced columns, unique identifiers, free text, empty columns, and nested columns never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - **Numeric**: other whole-number and decimal columns. The metrics compare histograms.
-- **Free text**: text columns that the PII replacement plan marks as free text, or whose values average more than two spaces. The text metrics score them.
+- **Free text**: text columns whose entity type is `free_text`, such as notes and reviews. The text metrics score them.
 
-The quality metrics don't score:
+A column's `evaluate_quality` flag says whether the quality metrics score it. Unless you set it in `data.columns`, it is false for:
 
-- empty columns;
-- columns the PII replacement plan marks as identifier-like: IDs, phone, national ID, and card numbers, API keys, IP addresses, and dates of birth;
-- other text columns, such as names, codes, and short labels with too many distinct values to be categorical;
+- empty columns, and columns of lists or objects;
+- identifier-like columns, whatever their value type: the entity types `unique_identifier`, `phone_number`, `national_id`, `credit_debit_card`, `api_key`, `ipv4`, `ipv6`, and `date_of_birth`;
+- other text columns, such as names, emails, addresses, codes, and short labels with too many distinct values to be categorical;
 - date and time columns that aren't categorical.
 
-The privacy metrics still use these columns. Without PII replacement, no column is marked as an identifier, so a column of numeric IDs is scored as numeric.
+It is true for every other column. Replacement plays no part: replaced names, emails, and addresses are skipped by the text rule, and replaced IDs and dates of birth by the identifier-like rule, so replaced columns aren't scored against values the model never saw. If you set `evaluate_quality: true` on a replaced column, it is scored like any other column, and usually scores low, because its fake values don't match the original ones.
+
+Each metric scores these columns. Every quality metric (the first six) scores only columns whose `evaluate_quality` is true.
+
+| Metric | Scores | Skips |
+| :- | :- | :- |
+| Column Distribution Stability | Categorical columns, by each value's share, and other integer and decimal columns, by histogram | All others |
+| Column Correlation Stability | Categorical, integer, and decimal columns | All others |
+| Deep Structure Stability | Categorical, integer, and decimal columns; categorical columns are encoded by how often each value appears, and blank numbers are filled with the median | All others |
+| Text Structure Similarity | Text columns that aren't categorical | All others |
+| Text Semantic Similarity | Text columns that aren't categorical, when there is a holdout | All others |
+| Autocorrelation Similarity (time series) | Integer and decimal columns, or the columns in `evaluation.time_series.autocorrelation.value_columns` | The timestamp and group columns |
+| Membership Inference Protection | Every column | `evaluation.mia_excluded_columns` |
+| Attribute Inference Protection | Every column, identifiers included | None |
+| PII Replay | Columns whose entity type is PII (names, contact details, IDs, free text, and dates of birth), columns PII detection found PII in, and `evaluation.pii_replay_columns`, narrowed by `evaluation.pii_replay_entities` | All others |
+
+A column whose values aren't all numbers in the training or synthetic data, which happens only when you pass DataFrames to evaluation directly, is left out of the metrics that compare numbers. The report's Training Data table lists every column with its value type, entity type, whether it is categorical, the quality metrics that scored it, and the reason when none did. Training columns left out of evaluation entirely, because the synthetic data lacks them or column sampling (`evaluation.sqs_report_columns`) didn't pick them, are named below the table.
 
 ### Column Correlation Stability
 
@@ -115,7 +131,7 @@ The attack reads each column's role from the column profile: categorical columns
 
 ### PII Replay
 
-PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy.
+PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every column whose entity type is PII, whether or not it was replaced, so a name column you keep with `replace: false` is checked too. Where PII detection scanned a column, it looks for the values detection found; otherwise it compares whole values.
 
 You should expect some PII replay, and it is often not a cause for concern. We typically see rarer entities (for example, full address, full name) replayed less frequently than common ones (for example, first name, U.S. state). To reduce replay, keep [PII replacement](pii_replacement.md) turned on; it is on by default.
 
@@ -135,10 +151,11 @@ Window Membership Inference Protection (wMIP) measures whether the synthetic dat
 
 ## Evaluation Reports
 
-Every Safe Synthesizer job automatically generates an HTML evaluation report saved to `generate/evaluation_report.html` inside the run directory (by default `./safe-synthesizer-artifacts/<config>---<dataset>/<run_name>/`). A machine-readable companion file, `generate/evaluation_metrics.json`, contains the same scores and timing data as structured JSON. A second one, `generate/evaluation_report_data.json`, holds everything the HTML report shows, and the HTML report is rendered from it: the overall scores, each metric's score with the values its charts are drawn from (binned distributions, correlation matrices, principal component projections, attack results, and time-series details), per-column statistics, and the PII replacement applied. Use it to present the results in your own interface; it is also available as `results.evaluation_report_data` in the SDK. When evaluation is skipped, none of the three files is written. When the report data can't be built, the HTML report and `evaluation_report_data.json` are not written, `results.evaluation_report_data` is `None`, and `evaluation_metrics.json` still has the scores. Distributions can include training category labels held by at least 5 training records, even in columns detected as PII, as in the HTML report's charts; but the lists of detected PII values and each column's full list of values are left out. Readers should accept a `schema_version` higher than the one they were written for. The report contains:
+Every Safe Synthesizer job automatically generates an HTML evaluation report saved to `generate/evaluation_report.html` inside the run directory (by default `./safe-synthesizer-artifacts/<config>---<dataset>/<run_name>/`). A machine-readable companion file, `generate/evaluation_metrics.json`, contains the same scores and timing data as structured JSON. A second one, `generate/evaluation_report_data.json`, holds everything the HTML report shows, and the HTML report is rendered from it: the overall scores, each metric's score with the values its charts are drawn from (binned distributions, correlation matrices, principal component projections, attack results, and time-series details), per-column statistics and scoring, and the PII replacement applied. Use it to present the results in your own interface; it is also available as `results.evaluation_report_data` in the SDK. When evaluation is skipped, none of the three files is written. When the report data can't be built, the HTML report and `evaluation_report_data.json` are not written, `results.evaluation_report_data` is `None`, and `evaluation_metrics.json` still has the scores. Distributions can include training category labels held by at least 5 training records, even in columns detected as PII, as in the HTML report's charts; but the lists of detected PII values and each column's full list of values are left out. Readers should accept a `schema_version` higher than the one they were written for. The report contains:
 
 - Overall SQS and DPS scores
 - Statistics describing the training and synthetic data
+- A table of the training columns with each one's value type, entity type, categorical flag, the quality metrics that scored it, and the reason when none did
 - Detailed subscores for each metric
 - Visualizations comparing training and synthetic data
 
