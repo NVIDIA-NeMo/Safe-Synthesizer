@@ -1017,6 +1017,14 @@ class TestTimeSeriesDataShapeCheck:
     def test_disabled_when_not_timeseries(self, default_config):
         assert TimeSeriesDataShapeCheck().enabled(make_ctx(config=default_config)) is False
 
+    def test_waits_for_the_timestamp_column_settings(self):
+        """The pass before column resolution skips the check; the timestamp format comes from data.columns."""
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
+        check = TimeSeriesDataShapeCheck()
+
+        assert check.enabled(make_ctx(config=self._make_config(), data=df)) is False
+        assert check.enabled(make_ctx(config=self._make_config("%Y-%m-%d"), data=df)) is True
+
     def test_missing_timestamp_prerequisite_omits_shape_from_full_preflight(self):
         df = pd.DataFrame({"grp": ["A", "A"], "value": [1, 2]})
         config = self._make_config()
@@ -1045,7 +1053,7 @@ class TestTimeSeriesDataShapeCheck:
                 "ts": ["2024-01-01", "2024-01-02"],
             }
         )
-        config = self._make_config()
+        config = self._make_config("%Y-%m-%d")
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
@@ -1059,15 +1067,24 @@ class TestTimeSeriesDataShapeCheck:
                 "value": [1, 2, 3, 4],
             }
         )
+        config = self._make_config("%m/%d/%Y")
+
+        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+
+        assert any(i.code == "timestamp_parse_failed" and i.severity == "error" for i in issues)
+
+    def test_timestamp_pattern_mismatch_reports_parse_failure(self):
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
         config = self._make_config(timestamp_format="%m/%d/%Y")
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
         assert any(i.code == "timestamp_parse_failed" and i.severity == "error" for i in issues)
 
-    def test_explicit_timestamp_format_mismatch_reports_error(self):
-        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
-        config = self._make_config(timestamp_format="%m/%d/%Y")
+    def test_text_timestamp_column_reports_format_mismatch(self):
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["soon", "later"], "value": [1, 2]})
+        config = self._make_config()
+        config.data.columns["ts"] = ColumnSettings(value_type=ValueType.TEXT)
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
