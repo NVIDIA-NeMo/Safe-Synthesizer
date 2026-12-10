@@ -507,14 +507,21 @@ that names each moved field's new place:
 ## Column Classification
 
 `column_classification` sets how Safe Synthesizer decides each column's entity
-type. Rule-based classification always runs; LLM classification then decides
-every column whose `entity_type` is `auto`. It runs whether PII replacement is
-on or off, because entity types also decide which columns are categorical and
-which are scored.
+type. Rule-based classification always runs on every column whose
+`entity_type` is `auto`; LLM classification then revises its answers. Both run
+whether PII replacement is on or off, because entity types also decide which
+columns are categorical and which are scored.
+
+The rules need no LLM. They find email addresses, IP addresses and card numbers
+by their values; free text, whose values average more than 2 spaces; IDs, whose
+name says ID, such as `patient_id` or `mrn`, and whose values no two rows share
+(no two groups, when `data.group_training_examples_by` is set); and dates of
+birth, date columns named like `dob`. Every other column is `other` until LLM
+classification revises it.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find few kinds of PII so far; with `false`, set the `entity_type` of PII columns in `data.columns` |
+| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find emails, IP addresses, card numbers, IDs, dates of birth and free text; with `false`, set the `entity_type` of other PII columns, such as names, in `data.columns` |
 | `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 
