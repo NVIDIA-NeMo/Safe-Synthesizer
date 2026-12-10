@@ -9,7 +9,9 @@ from pandas.api.types import is_numeric_dtype
 from typing_extensions import override
 
 from ...config.evaluate import TimeSeriesMetricParameters
+from ...config.replace_pii import ENTITY_BY_TYPE, EntityAction, EntityType
 from ...config.types import AUTO_STR
+from ...data_processing.column_classification import classify_columns
 from ...data_processing.dataset_profile import build_profile
 from ...data_processing.timeseries_validation import (
     TimeSeriesDataValidationError,
@@ -38,6 +40,7 @@ __all__ = [
     "TimeSeriesDataShapeCheck",
     "TimeSeriesValueColumnCheck",
     "TimestampColumnCheck",
+    "UndeclaredPiiCheck",
 ]
 
 
@@ -189,6 +192,47 @@ class ConstantColumnCheck(DataFrameCheck):
                     "constant_column",
                     f"Column '{column.name}' has only 1 unique value — consider dropping it or verifying the data.",
                 )
+
+
+class UndeclaredPiiCheck(DataFrameCheck):
+    """Warn when rule-based classification finds PII in a column ``data.columns`` gives a kept entity type.
+
+    For example, a column of email addresses listed as ``other`` keeps its real values in
+    training. Runs the rules, which need no LLM, on each column whose ``entity_type`` is set in
+    ``data.columns``: as the user wrote it before classification, and every column once the
+    settings are resolved. Only types PII replacement replaces whole count as PII here; a column
+    the free-text rule matches is not reported, since long names and labels also match it.
+    """
+
+    name = "columns.undeclared_pii"
+    label = "PII in columns listed as kept"
+
+    @override
+    def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
+        declared = {
+            name: EntityType(column.entity_type)
+            for name, column in ctx.config.data.columns.items()
+            if column.entity_type != AUTO_STR
+            and ENTITY_BY_TYPE[EntityType(column.entity_type)].action is EntityAction.IDENTIFY_ONLY
+            and name in ctx.data.columns
+        }
+        if not declared:
+            return
+        found = classify_columns(
+            ctx.data,
+            build_profile(ctx.data[list(declared)], ctx.dataset_profile),
+            group_column=ctx.config.data.group_training_examples_by,
+        )
+        for name, declared_type in declared.items():
+            entity_type = found[name].entity_type
+            if entity_type is None or ENTITY_BY_TYPE[entity_type].action is not EntityAction.REPLACE:
+                continue
+            collector.warning(
+                "undeclared_pii",
+                f"{name} looks like {entity_type.value} but data.columns lists it as {declared_type.value}, so it "
+                f"is kept, not replaced: its real values are used for training. Set data.columns.{name}.entity_type "
+                f"to {entity_type.value} or auto to replace it.",
+            )
 
 
 class TimestampColumnCheck(DataFrameCheck):

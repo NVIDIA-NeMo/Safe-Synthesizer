@@ -27,6 +27,7 @@ from .dataframe import (
     TimeSeriesDataShapeCheck,
     TimeSeriesValueColumnCheck,
     TimestampColumnCheck,
+    UndeclaredPiiCheck,
 )
 from .environment import (
     CUDAAvailabilityCheck,
@@ -52,6 +53,7 @@ __all__ = [
     "TimeSeriesDataShapeCheck",
     "TimeSeriesValueColumnCheck",
     "TimestampColumnCheck",
+    "UndeclaredPiiCheck",
     "TokenBudgetCheck",
     "VRAMHeadroomCheck",
     "_CORE_CHECKS",
@@ -77,6 +79,7 @@ _CORE_CHECKS: tuple[PreflightCheck, ...] = (
     TimestampColumnCheck(),
     TimeSeriesValueColumnCheck(),
     TimeSeriesDataShapeCheck(),
+    UndeclaredPiiCheck(),
     # METADATA
     VRAMHeadroomCheck(),
     TokenBudgetCheck(),
