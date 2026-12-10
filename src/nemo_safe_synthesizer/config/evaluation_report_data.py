@@ -39,6 +39,7 @@ __all__ = [
     "GroupSelection",
     "GroupSelectionPolicy",
     "GroupSimilarity",
+    "LeftOutColumn",
     "MembershipInferenceMetric",
     "Metric",
     "MetricScore",
@@ -526,6 +527,30 @@ class ColumnResult(ReportDataModel):
         description="Training and synthetic distributions, or null for columns that are not charted, such as text."
     )
     pii: ColumnPIIStatistics | None = Field(description="PII statistics, or null without PII detection.")
+    value_type: str | None = Field(
+        default=None,
+        description=(
+            "How the column's values are stored, from the dataset profile: 'integer', 'decimal', 'datetime', "
+            "'text', 'nested' or 'empty'."
+        ),
+    )
+    entity_type: str | None = Field(
+        default=None, description="What the column holds, from the dataset profile, such as 'first_name' or 'other'."
+    )
+    categorical: bool | None = Field(default=None, description="Whether the dataset profile marks it categorical.")
+    scored_by: list[str] = Field(
+        default_factory=list, description="Names of the quality metrics that scored the column, in report order."
+    )
+    skip_reason: str | None = Field(
+        default=None, description="Why no quality metric scored the column, or null when one did."
+    )
+
+
+class LeftOutColumn(ReportDataModel):
+    """A training column left out of evaluation."""
+
+    name: str = Field(description="Column name.")
+    reason: str = Field(description="Why it was left out, such as missing from the synthetic data.")
 
 
 class PatternSymbol(ReportDataModel):
@@ -596,6 +621,10 @@ class EvaluationReportData(ReportDataModel):
             "Evaluated training columns, in training order: those also in the synthetic data, "
             "sampled down to `evaluation.sqs_report_columns`."
         )
+    )
+    left_out_columns: list[LeftOutColumn] = Field(
+        default_factory=list,
+        description="Training columns not in `columns`, in training order, with the reason each was left out.",
     )
     any_column_transformed: bool = Field(
         description="Whether PII replacement transformed any training column, including ones not in `columns`."

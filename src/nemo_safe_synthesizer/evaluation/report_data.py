@@ -22,7 +22,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
-from ..artifacts.base.fields import FieldFeatures
+from ..artifacts.analyzers.field_features import field_type
+from ..artifacts.base.fields import FieldFeatures, FieldType
 from ..config.evaluation_report_data import (
     REPORT_DATA_SCHEMA_VERSION,
     AttackOutcome,
@@ -45,6 +46,7 @@ from ..config.evaluation_report_data import (
     EvaluationReportData,
     GroupSelection,
     GroupSimilarity,
+    LeftOutColumn,
     MembershipInferenceMetric,
     Metric,
     Metrics,
@@ -73,6 +75,7 @@ from ..config.evaluation_report_data import (
 from ..config.parameters import SafeSynthesizerParameters
 from ..config.replace_pii import PiiReplacementPlan
 from ..config.types import AUTO_STR
+from ..data_processing.dataset_profile import quality_skip_reason
 from ..package_info import __version__
 from ..pii_replacer.planning.patterns import describe_pattern
 from ..pii_replacer.replacement.descriptions import SAMPLER_LABELS, describe_replacement
@@ -144,7 +147,10 @@ def build_report_data(report: MultimodalReport) -> EvaluationReportData:
             ),
         ),
         dataset=_maybe(_dataset_counts, _find(report, DatasetStatistics)),
-        columns=_columns(distribution, datasets) if distribution is not None else [],
+        columns=_columns(distribution, datasets, _quality_components(report)) if distribution is not None else [],
+        left_out_columns=[
+            LeftOutColumn(name=name, reason=reason) for name, reason in datasets.left_out_columns.items()
+        ],
         any_column_transformed=any(s.is_transformed for s in (datasets.column_statistics or {}).values()),
         differential_privacy=DifferentialPrivacySettings(
             enabled=dp_enabled,
@@ -378,26 +384,66 @@ def _column_pii(statistics: ColumnStatistics | None) -> ColumnPIIStatistics | No
     )
 
 
-def _columns(component: ColumnDistribution, datasets: EvaluationDatasets) -> list[ColumnResult]:
+# The quality metrics in the order the report shows them.
+_QUALITY_COMPONENTS: tuple[type[Component], ...] = (
+    Correlation,
+    DeepStructure,
+    ColumnDistribution,
+    TextSemanticSimilarity,
+    TextStructureSimilarity,
+    AutocorrelationSimilarity,
+)
+
+
+def _quality_components(report: EvaluationReport) -> list[Component]:
+    return [component for kind in _QUALITY_COMPONENTS if (component := _find(report, kind)) is not None]
+
+
+def _columns(
+    component: ColumnDistribution, datasets: EvaluationDatasets, quality: Sequence[Component]
+) -> list[ColumnResult]:
     tabular_columns = set(datasets.get_tabular_columns())
-    return [
-        ColumnResult(
-            name=field.name,
-            training=_column_profile(field.training_field_features),
-            synthetic=_column_profile(field.synthetic_field_features),
-            distribution_distance=to_json_safe(field.distribution_distance),
-            distribution_stability=(
-                _score(field.distribution_stability) if field.distribution_stability is not None else None
-            ),
-            distribution=(
-                distribution_for_field(field, datasets.training[field.name], datasets.synthetic[field.name])
-                if field.name in tabular_columns
-                else None
-            ),
-            pii=_column_pii(field.column_statistics),
+    results = []
+    for field in component.evaluation_fields:
+        profile = datasets.dataset_profile.get(str(field.name)) if datasets.dataset_profile is not None else None
+        scored_by = [metric.name for metric in quality if str(field.name) in metric.scored_columns]
+        results.append(
+            ColumnResult(
+                name=field.name,
+                training=_column_profile(field.training_field_features),
+                synthetic=_column_profile(field.synthetic_field_features),
+                distribution_distance=to_json_safe(field.distribution_distance),
+                distribution_stability=(
+                    _score(field.distribution_stability) if field.distribution_stability is not None else None
+                ),
+                distribution=(
+                    distribution_for_field(field, datasets.training[field.name], datasets.synthetic[field.name])
+                    if field.name in tabular_columns
+                    else None
+                ),
+                pii=_column_pii(field.column_statistics),
+                value_type=profile.value_type.value if profile is not None else None,
+                entity_type=profile.entity_type.value if profile is not None else None,
+                categorical=profile.categorical if profile is not None else None,
+                scored_by=scored_by,
+                skip_reason=None if scored_by else _skip_reason(str(field.name), datasets),
+            )
         )
-        for field in component.evaluation_fields
-    ]
+    return results
+
+
+def _skip_reason(name: str, datasets: EvaluationDatasets) -> str:
+    """Return why no quality metric scored a column of ``datasets``."""
+    profile = datasets.dataset_profile.get(name) if datasets.dataset_profile is not None else None
+    if profile is None:
+        return "Not in the dataset profile"
+    if (reason := quality_skip_reason(profile)) is not None:
+        return reason
+    if not profile.evaluate_quality:
+        return "evaluate_quality is false in data.columns"
+    if field_type(profile) == FieldType.NUMERIC and name not in datasets.get_numeric_columns():
+        return "Its training or synthetic values aren't all numbers"
+    return "No quality metric could score it; see each metric's notes"
 
 
 def _autocorrelation_metric(component: AutocorrelationSimilarity) -> AutocorrelationSimilarityMetric:
