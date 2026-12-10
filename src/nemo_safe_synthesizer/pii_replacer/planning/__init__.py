@@ -9,7 +9,6 @@ from .io import save_column_settings, save_config
 from .llm import LLMPlanEnhancer
 from .patterns import pattern_grammar_catalog
 from .resolver import (
-    ColumnProfile,
     PlanCompletion,
     PlanDiscoveryInput,
     PlanEnhancer,
@@ -19,7 +18,6 @@ from .resolver import (
 from .validation import get_protected_columns, validate_plan
 
 __all__ = [
-    "ColumnProfile",
     "LLMPlanEnhancer",
     "PlanCompletion",
     "PlanDiscoveryInput",
