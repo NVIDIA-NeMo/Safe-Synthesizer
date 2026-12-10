@@ -1,7 +1,7 @@
 <div class="training-columns-heading">
     <div>
         <h1>Training Data <span>{{ ctx.column_distribution_stability.columns | length }} columns</span></h1>
-        <p>Column statistics and data types from the training dataset.</p>
+        <p>Column statistics and types from the training dataset, and which quality metrics scored each column.</p>
     </div>
 </div>
 <div class="table-wrap">
@@ -13,6 +13,7 @@
                 <th>Missing</th>
                 <th>Avg. Length</th>
                 <th>Type</th>
+                <th>Quality Scoring</th>
                 {% if ctx.with_synthesizer %}
                 <th>Distribution</th>
                 {% endif %}
@@ -36,7 +37,20 @@
                 <td>{{ "{:,}".format(column.training.unique_count) }}</td>
                 <td>{{ column.training.missing_count }}</td>
                 <td>{{ column.training.avg_str_length | round(2) }}</td>
-                <td><span class="type-tag">{{ column.training.type | capitalize }}</span></td>
+                <td>
+                    <div class="entity-tags">
+                        {% if column.value_type %}<span class="type-tag">{{ column.value_type | capitalize }}</span>{% endif %}
+                        {% if column.categorical %}<span class="type-tag">Categorical</span>{% endif %}
+                        {% if column.entity_type and column.entity_type != "other" %}<span class="type-tag">{{ column.entity_type }}</span>{% endif %}
+                    </div>
+                </td>
+                <td class="scoring-cell">
+                    {% if column.scored_by %}
+                    {{ column.scored_by | join(", ") }}
+                    {% else %}
+                    <span class="skip-reason">Not scored: {{ column.skip_reason }}</span>
+                    {% endif %}
+                </td>
                 {% if ctx.with_synthesizer %}
                 <td>
                     {% if column.distribution_stability %}
@@ -68,6 +82,12 @@
         </tbody>
     </table>
 </div>
+{% if ctx.left_out_columns %}
+<p class="left-out-columns">
+    Left out of evaluation:
+    {% for column in ctx.left_out_columns %}{{ column.name }} ({{ column.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.
+</p>
+{% endif %}
 {% if ctx.column_distribution_stability.columns | length > 10 %}
 <button class="show-columns" type="button" data-columns-toggle
         data-columns-count="{{ ctx.column_distribution_stability.columns | length }}"

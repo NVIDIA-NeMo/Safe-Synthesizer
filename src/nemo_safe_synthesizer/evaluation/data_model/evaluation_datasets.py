@@ -60,6 +60,13 @@ class EvaluationDatasets(BaseModel):
     evaluation_fields: list[EvaluationField] = Field(
         default=list(), description="Per-column evaluation metadata and distribution scores."
     )
+    left_out_columns: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Training columns left out of evaluation, in training order, with the reason: missing from the "
+            "synthetic data, or not picked when columns were sampled down to evaluation.sqs_report_columns."
+        ),
+    )
 
     # DataFrame fields make pydantic... le sad panda
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -279,11 +286,23 @@ class EvaluationDatasets(BaseModel):
         EvaluationDatasets.check_dataframe(synthetic, "Synthetic")
 
         # Sample while we have config params in hand.
+        left_out_columns: dict[str, str] = {}
         if enable_sampling:
-            training, synthetic, test = EvaluationDatasets.subsample_columns(
+            all_training_columns = list(training.columns)
+            training, synthetic_sampled, test = EvaluationDatasets.subsample_columns(
                 training, synthetic, test, cols, mandatory_columns
             )
-            training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic, rows)
+            kept = set(training.columns)
+            left_out_columns = {
+                str(column): (
+                    "Not in the synthetic data"
+                    if column not in synthetic.columns
+                    else "Not picked when columns were sampled down to evaluation.sqs_report_columns"
+                )
+                for column in all_training_columns
+                if column not in kept
+            }
+            training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic_sampled, rows)
 
         return EvaluationDatasets(
             training=training,
@@ -291,4 +310,5 @@ class EvaluationDatasets(BaseModel):
             test=test,
             column_statistics=column_statistics,
             dataset_profile=dataset_profile,
+            left_out_columns=left_out_columns,
         )
