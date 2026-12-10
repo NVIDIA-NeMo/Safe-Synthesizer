@@ -1,0 +1,267 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Rule-based classification: each column's entity type, from rules on its name, values and profile.
+
+Every run classifies every column whose ``entity_type`` the user left ``auto``, whether PII
+replacement is on or off. The rules need no LLM, no GLiNER and no ``replace_pii`` settings, so
+this module imports neither. LLM classification, when it runs, revises the answers (see
+``pii_replacer.planning.resolver.resolve_columns``), and ``finalize_profile`` and
+``column_settings.resolve_column_settings`` read them.
+
+The first rule that matches wins:
+
+1. EMPTY, NESTED and DECIMAL columns are ``other``. A DATETIME column is ``date_of_birth`` when
+   its name says so, such as ``dob`` or ``birth_date``, with its pattern as the format, and
+   ``other`` otherwise.
+2. Shapes: at least 90% of a sample of distinct values is an email address, an IPv4 or IPv6
+   address (TEXT columns), or a card number that passes the Luhn check (TEXT or INTEGER).
+3. Free text: a TEXT column whose values average more than 2 spaces is ``free_text``.
+4. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn`` or
+   ``order_number``, is ``unique_identifier`` when no value is shared: in grouped data, when each
+   value belongs to one group, as a patient's ID repeats across their records. A row counter,
+   such as ``Unnamed: 0``, is never an ID.
+5. Otherwise ``other``.
+
+Example:
+    df, profile = read_columns(text, from_text=True)
+    classify_columns(df, profile)["email"].entity_type  # EntityType.EMAIL
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Collection
+from typing import TYPE_CHECKING, Self
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from ..config.columns import ValueType
+from ..config.replace_pii import EntityType, validate_pattern_eligibility
+
+if TYPE_CHECKING:
+    from .dataset_profile import ColumnProfile, DatasetProfile
+
+__all__ = [
+    "FREE_TEXT_MIN_MEAN_SPACES",
+    "ColumnClassification",
+    "classify_columns",
+    "row_counter_columns",
+]
+
+FREE_TEXT_MIN_MEAN_SPACES = 2
+"""A TEXT column whose values average more spaces than this is free text."""
+
+SHAPE_SAMPLE_SIZE = 1000
+"""Distinct values the shape rules check."""
+
+SHAPE_MIN_SHARE = 0.9
+"""Share of the sampled values that must have a shape for the column to get its entity type."""
+
+ID_NAME_WORDS = frozenset({"code", "csn", "guid", "id", "identifier", "key", "mrn", "nbr", "number", "ref", "uuid"})
+"""Words in a column name that make it an ID, when its values are also unique."""
+
+BIRTH_NAME_WORDS = frozenset({"birth", "birthdate", "birthday", "dob"})
+"""Words in a DATETIME column's name that make it a date of birth."""
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_IPV4_RE = re.compile(r"(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)")
+_IPV6_RE = re.compile(r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}")
+_HEX_LETTER_RE = re.compile(r"[A-Fa-f]")
+_CARD_RE = re.compile(r"(?:\d[ -]?){12,18}\d")
+_NON_DIGIT_RE = re.compile(r"\D")
+_NAME_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
+
+class ColumnClassification(BaseModel):
+    """One column's entity type, from rule-based or LLM classification, and its format when the type takes one.
+
+    ``entity_type`` is None only in LLM classification's answer for a column it found no entity in.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    column_name: str
+    entity_type: EntityType | None
+    pattern: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_pattern_eligibility(self) -> Self:
+        validate_pattern_eligibility(self.entity_type, self.pattern)
+        return self
+
+
+def classify_columns(
+    df: pd.DataFrame,
+    profile: DatasetProfile,
+    *,
+    group_column: str | None = None,
+    columns: Collection[str] | None = None,
+) -> dict[str, ColumnClassification]:
+    """Return each column's entity type from the rules in this module's docstring.
+
+    Args:
+        df: The data, in the value types ``profile`` gives it.
+        profile: The profile value type detection made of ``df``; its counts are read when present.
+        group_column: ``data.group_training_examples_by``, if set. An ID's values may then repeat
+            within a group, but not across groups.
+        columns: The columns to classify; every column of ``profile`` when None.
+
+    Returns:
+        One classification per classified column, by column name, in profile order. Every entity
+        type is set; ``other`` means no rule matched.
+    """
+    wanted = None if columns is None else set(columns)
+    group = group_column if group_column is not None and group_column in df.columns else None
+    counters = row_counter_columns(df, group_column=group)
+    result: dict[str, ColumnClassification] = {}
+    for column in profile.columns:
+        if (wanted is not None and column.name not in wanted) or column.name not in df.columns:
+            continue
+        entity_type, pattern = _classify(df, column, group=group, is_row_counter=column.name in counters)
+        result[column.name] = ColumnClassification(column_name=column.name, entity_type=entity_type, pattern=pattern)
+    return result
+
+
+def _classify(
+    df: pd.DataFrame, column: ColumnProfile, *, group: str | None, is_row_counter: bool
+) -> tuple[EntityType, str | None]:
+    value_type = column.value_type
+    words = _name_words(column.name)
+    if value_type in (ValueType.EMPTY, ValueType.NESTED, ValueType.DECIMAL):
+        return EntityType.OTHER, None
+    if value_type == ValueType.DATETIME:
+        if words & BIRTH_NAME_WORDS:
+            return EntityType.DATE_OF_BIRTH, column.pattern
+        return EntityType.OTHER, None
+    values = df[column.name]
+    if shape := _shape(values, value_type):
+        return shape, None
+    if value_type == ValueType.TEXT and _mean_spaces(values, column) > FREE_TEXT_MIN_MEAN_SPACES:
+        return EntityType.FREE_TEXT, None
+    if words & ID_NAME_WORDS and not is_row_counter and _is_unique(df, column, group=group):
+        return EntityType.UNIQUE_IDENTIFIER, None
+    return EntityType.OTHER, None
+
+
+def _name_words(name: str) -> frozenset[str]:
+    """Return a column name's lowercase words, split at separators and camelCase: ``patientID`` is patient, id."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    return frozenset(word for word in _NAME_SPLIT_RE.split(spaced.lower()) if word)
+
+
+def _sample(values: pd.Series) -> list[str]:
+    """Return up to ``SHAPE_SAMPLE_SIZE`` distinct non-empty values as stripped text, in order of appearance."""
+    distinct = pd.unique(values.dropna().astype(str).str.strip())
+    return [value for value in distinct[:SHAPE_SAMPLE_SIZE] if value]
+
+
+def _shape(values: pd.Series, value_type: ValueType) -> EntityType | None:
+    """Return the entity type whose shape at least ``SHAPE_MIN_SHARE`` of the sampled values have, or None."""
+    checks = _SHAPES.get(value_type, ())
+    sample = _sample(values) if checks else []
+    for entity_type, matches in checks:
+        if sample and sum(1 for value in sample if matches(value)) >= SHAPE_MIN_SHARE * len(sample):
+            return entity_type
+    return None
+
+
+def _is_email(value: str) -> bool:
+    return _EMAIL_RE.fullmatch(value) is not None
+
+
+def _is_ipv4(value: str) -> bool:
+    return _IPV4_RE.fullmatch(value) is not None
+
+
+def _is_ipv6(value: str) -> bool:
+    """Return whether ``value`` is an IPv6 address; a time such as ``12:30:00`` is not."""
+    if _IPV6_RE.fullmatch(value) is None:
+        return False
+    return "::" in value or value.count(":") >= 3 or _HEX_LETTER_RE.search(value) is not None
+
+
+def _is_card_number(value: str) -> bool:
+    """Return whether ``value`` is 13 to 19 digits, optionally grouped by spaces or dashes, that pass the Luhn check."""
+    if _CARD_RE.fullmatch(value) is None:
+        return False
+    digits = _NON_DIGIT_RE.sub("", value)
+    return 13 <= len(digits) <= 19 and _passes_luhn(digits)
+
+
+def _passes_luhn(digits: str) -> bool:
+    total = 0
+    for position, character in enumerate(reversed(digits)):
+        digit = int(character)
+        if position % 2 == 1:
+            digit = digit * 2 - 9 if digit > 4 else digit * 2
+        total += digit
+    return total % 10 == 0
+
+
+_SHAPES: dict[ValueType, tuple[tuple[EntityType, Callable[[str], bool]], ...]] = {
+    ValueType.TEXT: (
+        (EntityType.EMAIL, _is_email),
+        (EntityType.IPV4, _is_ipv4),
+        (EntityType.IPV6, _is_ipv6),
+        (EntityType.CREDIT_DEBIT_CARD, _is_card_number),
+    ),
+    ValueType.INTEGER: ((EntityType.CREDIT_DEBIT_CARD, _is_card_number),),
+}
+"""The shapes each value type's columns are checked for, in order."""
+
+
+def _mean_spaces(values: pd.Series, column: ColumnProfile) -> float:
+    """Return the average number of spaces per non-empty value, from the profile's counts when it has them."""
+    if column.stats is not None:
+        return column.stats.mean_spaces
+    present = values.dropna().astype(str)
+    return float(present.str.count(" ").mean()) if len(present) else 0.0
+
+
+def _is_unique(df: pd.DataFrame, column: ColumnProfile, *, group: str | None) -> bool:
+    """Return whether no value is shared: by two rows, or with a group column, by two groups."""
+    values = df[column.name]
+    if group is not None:
+        if column.name == group:
+            return True
+        pairs = df[[column.name, group]].dropna(subset=[column.name])
+        if pairs.empty:
+            return False
+        return bool(pairs.groupby(column.name, sort=False)[group].nunique(dropna=False).max() <= 1)
+    if column.stats is not None:
+        return column.stats.non_null_count > 0 and column.stats.unique_count == column.stats.non_null_count
+    present = values.dropna()
+    return len(present) > 0 and present.is_unique
+
+
+def row_counter_columns(df: pd.DataFrame, *, group_column: str | None = None) -> frozenset[str]:
+    """Return columns whose values number the rows, which classification never treats as IDs.
+
+    A row counter holds unique, non-missing integers that are exactly ``0`` to
+    ``n - 1`` or ``1`` to ``n`` for ``n`` rows, in any order. Examples include
+    the ``Unnamed: 0`` column pandas writes for a saved index, and plain
+    ``row_id`` or ``event_id`` sequences. Detection uses the values only, not
+    the column name. The grouping column is never a row counter: it identifies
+    the entity each row belongs to.
+
+    Example:
+        A column holding ``3, 0, 2, 1`` in a four-row dataframe is a row
+        counter; ``0, 1, 3, 4`` and ``17, 18, 19, 20`` are not.
+    """
+    return frozenset(str(column) for column in df.columns if column != group_column and _is_row_counter(df[column]))
+
+
+def _is_row_counter(values: pd.Series) -> bool:
+    if len(values) < 2 or values.isna().any():
+        return False
+    if pd.api.types.is_bool_dtype(values) or not pd.api.types.is_numeric_dtype(values):
+        return False
+    numbers = values.to_numpy(dtype="float64")
+    if not np.array_equal(numbers, np.floor(numbers)):
+        return False
+    start = numbers.min()
+    return start in (0.0, 1.0) and numbers.max() - start + 1 == len(numbers) and len(np.unique(numbers)) == len(numbers)

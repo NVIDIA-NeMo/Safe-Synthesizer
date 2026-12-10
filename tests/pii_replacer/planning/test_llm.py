@@ -24,12 +24,12 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiColumnPlan,
     PiiReplacementPlan,
 )
+from nemo_safe_synthesizer.data_processing.column_classification import ColumnClassification
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
 from nemo_safe_synthesizer.pii_replacer.planning import (
     ClassifiedPlan,
-    ColumnClassification,
     LLMPlanEnhancer,
     PlanDiscoveryInput,
     PlanEnhancer,
