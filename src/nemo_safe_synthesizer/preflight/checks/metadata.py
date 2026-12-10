@@ -51,7 +51,7 @@ class TokenBudgetCheck(MetadataCheck):
     def check(self, ctx: MetadataView, collector: IssueCollector) -> None:
         config = ctx.config
         # Measure the timestamps as training writes them, not as datetimes.
-        data = timestamps_as_text(ctx.data, config.time_series)
+        data = timestamps_as_text(ctx.data, config.data.time_series)
         metadata = ctx.metadata
         if metadata.tokenizer is None:
             collector.warning(
