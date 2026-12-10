@@ -533,8 +533,10 @@ A column that PII replacement rewrites becomes text, such as `PT-456503` replaci
 and evaluation compares the original column as text too. A date column stays a date column when
 its new dates are written in its own format or in the replacement plan's date format.
 
-A DataFrame passed to `.with_data_source(df)` keeps its own numeric, boolean and date types;
-only its text columns are read with the rules above. Its date columns are written as
+A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
+only its text columns are read with the rules above. Booleans are labels: a CSV's `yes`/`no`
+or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and
+`False` while Safe Synthesizer works with them, and booleans again in the synthetic data. Its date columns are written as
 `2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
 text. To have every column typed by these rules, load it with `pd.read_csv(path, dtype=str)`.
 A pandas `category` column

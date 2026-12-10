@@ -207,13 +207,14 @@ class TestTypedInputs:
             }
         )
         converted, types = read_columns(df, from_text=False)
-        pd.testing.assert_frame_equal(converted, df)
+        pd.testing.assert_frame_equal(converted, df.assign(flag=["True", "False", "True"]))
         assert [types[name].value_type for name in df.columns] == [
             ValueType.INTEGER,
             ValueType.DECIMAL,
             ValueType.TEXT,
             ValueType.DATETIME,
         ]
+        pd.testing.assert_frame_equal(restore_input_dtypes(converted, types), df)
 
     def test_category_columns_with_blanks_keep_their_values(self) -> None:
         df = pd.DataFrame(
@@ -225,14 +226,31 @@ class TestTypedInputs:
         converted, types = read_columns(df, from_text=False)
         assert types["code"].value_type == ValueType.INTEGER
         assert str(converted["code"].dtype) == "Int64"
-        assert converted["flag"].tolist()[:2] == [True, False]
+        assert converted["flag"].tolist()[:2] == ["True", "False"]
         restored = restore_input_dtypes(apply_value_types(converted, types), types)
         assert list(restored["flag"].cat.categories) == [False, True]
 
-    def test_booleans_with_blanks_stay_booleans(self) -> None:
-        converted, types = read_columns(pd.DataFrame({"flag": [True, False, None]}, dtype=object), from_text=False)
+    @pytest.mark.parametrize(
+        ("flags", "restored_dtype"),
+        [
+            (pd.Series([True, False, None], dtype=object), "object"),
+            (pd.array([True, False, None], dtype="boolean"), "boolean"),
+        ],
+    )
+    def test_booleans_with_blanks_are_text_and_come_back_as_booleans(self, flags: object, restored_dtype: str) -> None:
+        converted, types = read_columns(pd.DataFrame({"flag": flags}), from_text=False)
         assert types["flag"].value_type == ValueType.TEXT
-        assert converted["flag"].tolist()[:2] == [True, False]
+        assert converted["flag"].tolist()[:2] == ["True", "False"]
+        assert pd.isna(converted["flag"].iloc[2])
+        restored = restore_input_dtypes(converted, types)["flag"]
+        assert str(restored.dtype) == restored_dtype
+        assert restored.tolist()[:2] == [True, False]
+        assert pd.isna(restored.iloc[2])
+
+    def test_csv_yes_and_no_stay_as_written(self) -> None:
+        converted, types = read_columns(pd.DataFrame({"ok": ["Yes", "No", "true"]}), from_text=True)
+        assert types["ok"].value_type == ValueType.TEXT
+        assert converted["ok"].tolist() == ["Yes", "No", "true"]
 
     def test_string_dtype_blanks_become_nan(self) -> None:
         converted, _ = read_columns(pd.DataFrame({"s": pd.array(["x", None], dtype="string")}), from_text=False)

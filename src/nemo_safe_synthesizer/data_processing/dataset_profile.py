@@ -31,6 +31,10 @@ date are ignored. The first rule that matches wins:
   as ``20240115`` never match.
 - ``TEXT``: anything else.
 
+Booleans are two labels, so they are TEXT: a CSV's ``yes``/``no`` or ``true``/``false`` stay as
+written, and a DataFrame or Parquet input's booleans become ``"True"`` and ``"False"``, which
+``restore_input_dtypes`` turns back into booleans on output.
+
 Input columns already stored as pandas ``category`` (Parquet files and SDK DataFrames) are
 converted to their base type at load, and ``restore_input_dtypes`` turns them back on output.
 
@@ -116,6 +120,10 @@ _NANOSECOND_MAX = pd.Timestamp("2262-04-10")
 # ``input_dtype`` of an object column of Python dates or Decimals, as Parquet date and decimal columns read.
 _DATE_KIND = "object[date]"
 _DECIMAL_KIND = "object[decimal]"
+# ``input_dtype`` of an object column of Python booleans and blanks, and of a category column of booleans.
+_BOOL_KIND = "object[bool]"
+_BOOL_CATEGORY = "category[bool]"
+_BOOL_DTYPES = ("bool", "boolean", _BOOL_KIND, _BOOL_CATEGORY)
 
 
 class ValueType(StrEnum):
@@ -373,8 +381,8 @@ def read_columns(
     Args:
         df: The input. With ``from_text`` true, every cell must be the string written in the
             file, as ``CsvSource.read_text`` returns. Otherwise it is a DataFrame or Parquet input,
-            whose numeric, boolean and datetime columns keep their own types; only its text
-            columns are read with the text rules.
+            whose numeric and datetime columns keep their own types and whose boolean columns
+            become ``"True"`` and ``"False"``; only its text columns are read with the text rules.
         from_text: Whether ``df`` holds the raw text of a CSV.
         locale: The dataset's locale, such as ``"en_US"``. Decides whether ``01/02/2024`` is
             day first or month first; with no locale, such a column stays TEXT.
@@ -428,8 +436,7 @@ def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     parsed with their pattern into ``datetime64``; a value that doesn't match becomes ``NaT``.
     TEXT columns hold strings. In a column read from a CSV, a cell with a text the input counted
     as missing, such as ``""`` or ``"N/A"``, becomes missing. Columns the profile lacks, and
-    non-numeric columns whose input types were kept, such as booleans and datetimes, are left as
-    they are.
+    non-numeric columns whose input types were kept, such as datetimes, are left as they are.
     """
     result = df.copy(deep=False)
     for name in df.columns:
@@ -604,6 +611,8 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFr
 
 def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
+    if input_dtype in _BOOL_DTYPES:
+        return _to_input_booleans(series, input_dtype)
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         series = _write_numbers(series, column, None)
     elif column.from_text and column.value_type == ValueType.DATETIME:
@@ -629,6 +638,20 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: 
         return series.astype(target)
     except (TypeError, ValueError):
         return series
+
+
+def _to_input_booleans(text: pd.Series, input_dtype: str) -> pd.Series:
+    """Return a boolean input column's ``"True"`` and ``"False"`` as booleans; anything else becomes missing."""
+    flags = pd.Series(
+        pd.array([{"True": True, "False": False}.get(value, pd.NA) for value in text], dtype="boolean"),
+        index=text.index,
+    )
+    if input_dtype in (_BOOL_KIND, _BOOL_CATEGORY):
+        values = flags.astype(object).where(flags.notna(), np.nan)
+        return values.astype("category") if input_dtype == _BOOL_CATEGORY else values
+    if input_dtype == "bool" and not flags.isna().any():
+        return flags.astype(bool)
+    return flags
 
 
 def strptime_pattern(pattern: str) -> str:
@@ -673,10 +696,14 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
     if series.notna().sum() == 0:
         value_type, from_text = ValueType.EMPTY, False
     elif pd.api.types.is_bool_dtype(series) or pd.api.types.infer_dtype(series, skipna=True) == "boolean":
-        # Booleans with blanks are an object column; they are kept as booleans, as in a bool column.
-        value_type, from_text = ValueType.TEXT, False
-        if series.dtype == object:
-            series = series.where(series.notna(), np.nan)
+        # Booleans are two labels: TEXT holding "True" and "False". Output turns them back into booleans.
+        values = series.astype(object).map(str, na_action="ignore")
+        values = values.where(series.notna(), np.nan)
+        kind = {"object": _BOOL_KIND, "category": _BOOL_CATEGORY}.get(input_dtype, input_dtype)
+        column = ColumnProfile(
+            name=name, value_type=ValueType.TEXT, input_dtype=kind, from_text=False, stats=_empty_stats()
+        )
+        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
     elif pd.api.types.is_integer_dtype(series):
         value_type, from_text = ValueType.INTEGER, False
     elif pd.api.types.is_float_dtype(series):
@@ -1113,7 +1140,7 @@ def _stats(values: pd.Series, value_type: ValueType, text: pd.Series | None = No
     written = text if text is not None else present
     is_text = value_type in (ValueType.TEXT, ValueType.DATETIME) and len(written) > 0
     if is_text and pd.api.types.infer_dtype(written, skipna=True) != "string":
-        written = written.astype(str)  # booleans kept from a DataFrame input are labeled TEXT
+        written = written.astype(str)  # a typed datetime column's spaces are counted in its text
     mean_spaces = float(written.str.count(" ").mean()) if is_text else 0.0
     return ColumnStats(
         non_null_count=len(present),
