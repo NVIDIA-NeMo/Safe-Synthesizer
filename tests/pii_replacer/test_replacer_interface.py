@@ -129,20 +129,29 @@ class TestTabularPiiReplacerInterface:
         assert result.transformed_df["id"].tolist()[0].count(".") == 1
         assert result.transformed_df["id"].str.fullmatch(r"\d\.\d|\d\.\d{2}").all()
 
-    def test_birth_dates_are_read_and_written_with_the_column_pattern(self) -> None:
+    @pytest.mark.parametrize(
+        ("pattern", "dates", "written"),
+        [
+            pytest.param("%m/%d/%Y", ["02/14/1990", "11/30/1975"], r"\d{2}/\d{2}/\d{4}", id="padded"),
+            pytest.param("%-m/%-d/%Y", ["2/4/1990", "11/3/1975"], r"[1-9]\d?/[1-9]\d?/\d{4}", id="unpadded"),
+        ],
+    )
+    def test_birth_dates_are_read_and_written_with_the_column_pattern(
+        self, pattern: str, dates: list[str], written: str
+    ) -> None:
         # A DATETIME column holds datetimes; replacement reads them in the column's pattern, writes the
         # replacements in it, and records the detected values as the input wrote them.
-        dates = ["02/14/1990", "11/30/1975", None]
-        dataframe = pd.DataFrame({"dob": pd.to_datetime(pd.Series(dates), format="%m/%d/%Y")})
-        plan = _plan(PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%m/%d/%Y"))
+        values = pd.Series([*dates, None])
+        dataframe = pd.DataFrame({"dob": pd.to_datetime(values, format=pattern.replace("-", ""))})
+        plan = _plan(PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern=pattern))
 
         result = _replacer(plan).replace(dataframe)
 
         replaced = result.transformed_df["dob"]
-        assert replaced[:2].str.fullmatch(r"\d{2}/\d{2}/\d{4}").all()
-        assert replaced[:2].tolist() != dates[:2]
+        assert replaced[:2].str.fullmatch(written).all()
+        assert replaced[:2].tolist() != dates
         assert pd.isna(replaced[2])
-        assert result.column_statistics["dob"].detected_entity_values == {"date_of_birth": {"02/14/1990", "11/30/1975"}}
+        assert result.column_statistics["dob"].detected_entity_values == {"date_of_birth": set(dates)}
 
     def test_a_pattern_covering_some_values_still_writes_every_value_in_it(self) -> None:
         # Coverage is checked when the columns are resolved; replacement writes every value in the pattern.
