@@ -166,9 +166,9 @@ metrics.
 data:
   group_training_examples_by: sensor_id
   holdout: 0.05
-time_series:
-  is_timeseries: true
-  timestamp_column: timestamp
+  time_series:
+    is_timeseries: true
+    timestamp_column: timestamp
 evaluation:
   time_series:
     enabled: null  # null follows data.time_series.is_timeseries
