@@ -11,7 +11,9 @@ import pandas as pd
 
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
+from ..data_processing.actions.dates import strptime_pattern
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
+from ..data_processing.timeseries_utils import write_timestamps
 from ..data_processing.timeseries_validation import (
     resolve_timeseries_routing,
     validate_deterministic_inspection,
@@ -136,8 +138,8 @@ def process_timeseries_data(
         and ts_config.timestamp_format is not None
         and ts_config.timestamp_format != "elapsed_seconds"
     ):
-        training_df[ts_config.timestamp_column] = training_df[ts_config.timestamp_column].dt.strftime(
-            ts_config.timestamp_format
+        training_df[ts_config.timestamp_column] = write_timestamps(
+            training_df[ts_config.timestamp_column], ts_config.timestamp_format
         )
 
     training_df = _reorder_timeseries_columns(
@@ -167,7 +169,7 @@ def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, time
         except (TypeError, ValueError):
             return computed
     try:
-        moment = pd.Timestamp(datetime.strptime(str(value), timestamp_format))
+        moment = pd.Timestamp(datetime.strptime(str(value), strptime_pattern(timestamp_format)))
     except (TypeError, ValueError):
         try:
             moment = pd.Timestamp(str(value))
