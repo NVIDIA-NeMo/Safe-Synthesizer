@@ -30,7 +30,6 @@ from nemo_safe_synthesizer.pii_replacer.planning import (
     PlanEnhancer,
     resolve_columns,
 )
-from nemo_safe_synthesizer.pii_replacer.planning.resolver import row_counter_columns
 
 from ..conftest import FakeLocalServer
 
@@ -225,8 +224,9 @@ class TestResolveColumns:
         assert not resolved.used_llm
         assert fixture_fake_local_servers == []
         assert resolved.settings["notes"].entity_type is EntityType.FREE_TEXT
+        assert resolved.settings["email"].entity_type is EntityType.EMAIL
         assert resolved.settings["name"].entity_type is EntityType.OTHER
-        assert _targets(replacement_plan(resolved.settings)) == ["notes"]
+        assert _targets(replacement_plan(resolved.settings)) == ["email", "notes"]
 
     def test_every_entity_type_set_still_proposes_patterns(self, fixture_patient_df: pd.DataFrame) -> None:
         name_plan = PiiReplacementPlan(
@@ -411,20 +411,6 @@ class TestResolveColumns:
         assert set(first_samples) == set(second_samples)
         assert first_samples == tuple(value for value in dataframe["name"] if value in set(first_samples))
         assert second_samples == tuple(value for value in shuffled["name"] if value in set(second_samples))
-
-    @pytest.mark.parametrize(
-        ("values", "is_counter"),
-        [
-            ([3, 0, 2, 1], True),
-            ([1.0, 2.0, 3.0, 4.0], True),
-            ([0, 1, 3, 4], False),
-            ([17, 18, 19, 20], False),
-            ([0, 1, 1, 2], False),
-            ([True, False, True, False], False),
-        ],
-    )
-    def test_row_counter_detection_uses_values_only(self, values: list[object], is_counter: bool) -> None:
-        assert (row_counter_columns(pd.DataFrame({"column": values})) == {"column"}) is is_counter
 
 
 @pytest.mark.unit
