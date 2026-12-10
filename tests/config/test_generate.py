@@ -151,3 +151,16 @@ class TestMaxTokensMultiplier:
         """Non-positive and non-finite multipliers are rejected by the validator."""
         with pytest.raises(ValidationError):
             GenerateParameters(max_tokens_multiplier=value)
+
+
+@pytest.mark.unit
+class TestGenerationSeed:
+    def test_default_is_none(self) -> None:
+        assert GenerateParameters().seed is None
+
+    def test_accepts_integer_seed(self) -> None:
+        assert GenerateParameters(seed=42).seed == 42
+
+    def test_from_params_accepts_seed(self) -> None:
+        params = SafeSynthesizerParameters.from_params(generation={"seed": 42})
+        assert params.generation.seed == 42
