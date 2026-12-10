@@ -53,9 +53,6 @@ class ScriptedClassifier(PlanEnhancer):
         self.inputs: list[PlanDiscoveryInput] = []
         self.running_during: dict[str, bool] = {}
 
-    def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
-        return self.classify_and_plan(discovery_input).plan
-
     def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
         self.inputs.append(discovery_input)
         if self.servers:
@@ -91,7 +88,7 @@ class RecordingMapper:
 
 
 class FailingClassifier(PlanEnhancer):
-    def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
+    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
         raise AssertionError("LLM classification must not run")
 
     def discover_data_to_sampler_value_mapping(
@@ -398,7 +395,7 @@ class TestResolveColumnsWithLocalServer:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         class BrokenClassifier(PlanEnhancer):
-            def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
+            def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
                 raise RuntimeError("inference failed")
 
         monkeypatch.setattr(_LLM_ENHANCER, lambda config, settings=None: BrokenClassifier())

@@ -799,18 +799,6 @@ class LLMPlanEnhancer(PlanEnhancer):
         self._transport = transport or OpenAICompatibleTransport(self.settings)
         self._sleep = sleep
 
-    def enhance(
-        self,
-        discovery_input: PlanDiscoveryInput,
-        baseline: PiiReplacementPlan,
-    ) -> PiiReplacementPlan:
-        """Return a semantically classified, deterministically assembled plan.
-
-        ``baseline`` is not sent to the model. The heuristic discoverer returns an empty plan, and a hint that always
-        says nothing reads as a negative signal, so prompts carry no heuristic classifications or dependency choices.
-        """
-        return self.classify_and_plan(discovery_input).plan
-
     def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
         """Classify the columns in ``discovery_input.classify`` and build the plan with the user's fixed settings.
 
