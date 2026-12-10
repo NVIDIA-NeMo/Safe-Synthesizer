@@ -17,6 +17,7 @@ import pandas as pd
 from ..cli.artifact_structure import Workdir
 from ..config import SafeSynthesizerResults, SafeSynthesizerSummary, SafeSynthesizerTiming
 from ..config.parameters import SafeSynthesizerParameters
+from ..data_processing.dataset_profile import DatasetProfile
 from ..generation.results import GenerateJobResults
 from ..observability import get_logger
 from ..pii_replacer.transform_result import ColumnStatistics
@@ -43,6 +44,7 @@ class Evaluator:
         test_df: Holdout (test) dataframe used by text-similarity and privacy metrics.
         workdir: Working directory for persisting artifacts.
         pii_replay_skipped_reason: Why PII replay could not run, shown in the report, or ``None``.
+        dataset_profile: The job's dataset profile, or ``None`` to profile the training data.
     """
 
     summary: SafeSynthesizerSummary
@@ -63,6 +65,7 @@ class Evaluator:
         test_df: pd.DataFrame | None = None,
         workdir: Workdir | None = None,
         pii_replay_skipped_reason: str | None = None,
+        dataset_profile: DatasetProfile | None = None,
     ):
         self.config = config
         self.generate_results = generate_results
@@ -72,6 +75,7 @@ class Evaluator:
         self.test_df = test_df
         self.workdir = workdir
         self.pii_replay_skipped_reason = pii_replay_skipped_reason
+        self.dataset_profile = dataset_profile
 
     def evaluate(self) -> None:
         """Run all configured evaluation components and store results.
@@ -89,6 +93,7 @@ class Evaluator:
             config=self.config,
             column_statistics=self.column_statistics,
             pii_replay_skipped_reason=self.pii_replay_skipped_reason,
+            dataset_profile=self.dataset_profile,
         )
         evaluation_time_sec = time.monotonic() - evaluation_start
         logger.info("Evaluation complete.")
