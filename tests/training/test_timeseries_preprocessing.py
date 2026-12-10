@@ -8,7 +8,7 @@ import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.defaults import PSEUDO_GROUP_COLUMN
-from nemo_safe_synthesizer.errors import DataError, ParameterError
+from nemo_safe_synthesizer.errors import DataError, InternalError, ParameterError
 from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
 
 
@@ -187,14 +187,14 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             pytest.param(
                 ["0", "60", "120"],
                 {"ts": {"value_type": "integer"}},
-                "requires timestamp column .* to be numeric",
-                id="explicit_elapsed_seconds_rejects_string",
+                "holds elapsed seconds, so it must be numeric",
+                id="numeric_value_type_rejects_string",
             ),
             pytest.param(
                 [0.0, 0.5, 1.0],
-                {},
-                "was not read as dates or times",
-                id="auto_detection_rejects_float",
+                {"ts": {"value_type": "text"}},
+                "is read as text; a timestamp column must be dates",
+                id="text_value_type_is_rejected",
             ),
             pytest.param(
                 ["2024-01-01 00:00:00", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
@@ -208,9 +208,7 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         """Non-supported dtypes raise ParameterError with an actionable message.
 
         A numeric value type in ``data.columns`` on non-numeric data fails fast instead of surfacing
-        a cryptic TypeError later. Auto-detection is intentionally restricted to integer
-        dtypes (see ``_detect_elapsed_seconds_format``); floats must opt in explicitly.
-        Date strings need a format, which a job takes from the dataset profile.
+        a cryptic TypeError later, and a timestamp column read as text is rejected.
         """
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
@@ -223,15 +221,21 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             process_timeseries_data(df.copy(), config)
 
     @pytest.mark.parametrize(
-        "ts_values,expected_format_is_elapsed",
+        "ts_values,columns,expected_format_is_elapsed",
         [
-            pytest.param([0, 30, 60], True, id="int_auto_detected"),
+            pytest.param([0, 30, 60], {"ts": {"value_type": "integer"}}, True, id="integer_is_elapsed"),
+            pytest.param(
+                ["2024-01-01 00:00:00", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
+                {"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d %H:%M:%S"}},
+                False,
+                id="datetime_uses_its_pattern",
+            ),
         ],
     )
-    def test_auto_detection_when_format_not_provided(self, ts_values, expected_format_is_elapsed):
-        """Auto-detection: integer columns are marked elapsed."""
+    def test_format_comes_from_the_column_settings(self, ts_values, columns, expected_format_is_elapsed):
+        """The timestamp column's value type and pattern in data.columns decide the format."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
-        config = self._make_config(timestamp_column="ts", group_training_examples_by="group")
+        config = self._make_config(timestamp_column="ts", columns=columns, group_training_examples_by="group")
         assert config.data.time_series.timestamp_format is None
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
@@ -239,15 +243,23 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         is_elapsed = result_config.data.time_series.timestamp_format == "elapsed_seconds"
         assert is_elapsed is expected_format_is_elapsed
 
-    def test_numeric_column_auto_detected_without_group(self):
-        """Auto-detection works when no group_by column is provided (pseudo-group path)."""
+    def test_integer_timestamp_is_elapsed_without_group(self):
+        """An integer timestamp column holds elapsed seconds when no group_by column is set (pseudo-group path)."""
         df = pd.DataFrame({"ts": [0, 10, 20], "value": [1, 2, 3]})
-        config = self._make_config(timestamp_column="ts")
+        config = self._make_config(timestamp_column="ts", columns={"ts": {"value_type": "integer"}})
         assert config.data.time_series.timestamp_format is None
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
         assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
+
+    def test_unresolved_timestamp_settings_are_an_internal_error(self):
+        """Columns are resolved before time-series validation, so the format is never guessed."""
+        df = pd.DataFrame({"group": ["A", "A", "A"], "ts": [0, 30, 60], "value": [1, 2, 3]})
+        config = self._make_config(timestamp_column="ts", group_training_examples_by="group")
+
+        with pytest.raises(InternalError, match="data.columns.ts must be resolved"):
+            process_timeseries_data(df.copy(), config)
 
     def test_missing_timestamp_column_raises_parameter_error(self):
         """A timestamp_column that doesn't exist in the DataFrame raises ParameterError.
@@ -307,6 +319,7 @@ def _sequence_config() -> SafeSynthesizerParameters:
         timestamp_column="timestamp",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
+        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -343,6 +356,7 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
         timestamp_format="%m/%d/%Y",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
+        columns={"timestamp": {"value_type": "datetime", "pattern": "%m/%d/%Y"}},
         rope_scaling_factor=1,
     )
 
@@ -371,6 +385,7 @@ def test_process_fills_order_column_from_timestamp_column():
         is_timeseries=True,
         timestamp_column="timestamp",
         group_training_examples_by="group",
+        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -395,6 +410,7 @@ def test_process_order_column_with_interval_is_treated_as_timestamp():
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
         order_training_examples_by="event",
+        columns={"event": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -422,6 +438,7 @@ def test_process_order_column_with_mismatched_interval_raises():
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
         order_training_examples_by="event",
+        columns={"event": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -442,6 +459,7 @@ def test_process_explicit_interval_mismatch_raises_instead_of_flexible_routing()
         timestamp_column="timestamp",
         timestamp_interval_seconds=30,
         group_training_examples_by="group",
+        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -462,6 +480,7 @@ def test_process_matching_interval_with_different_lengths_routes_flexible():
         timestamp_column="timestamp",
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
+        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 

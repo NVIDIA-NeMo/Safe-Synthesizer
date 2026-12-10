@@ -522,7 +522,7 @@ check of its own.
 | `constant_column` | warning | `columns.constant` | Column has only one unique value |
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
-| `timestamp_format_mismatch` | error | `timeseries.shape` | Timestamp format could not be inferred, or the timestamp column's `pattern` in `data.columns` does not match the timestamp values |
+| `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column is read as text or empty; set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds, in `data.columns` |
 | `timestamp_parse_failed` | error | `timeseries.shape` | One or more timestamp values could not be parsed with the timestamp column's `pattern` |
 | `timestamp_elapsed_non_numeric` | error | `timeseries.shape` | Numeric (elapsed-seconds) timestamps were expected, but the timestamp column holds other values |
 | `timestamp_elapsed_invalid` | error | `timeseries.shape` | Elapsed-seconds timestamps hold boolean or infinite values |

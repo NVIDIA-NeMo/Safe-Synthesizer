@@ -70,6 +70,7 @@ def test_routing_treats_order_column_with_interval_as_timestamp():
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
         order_training_examples_by="event",
+        columns={"event": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -286,10 +287,10 @@ def test_validate_start_stop_consistency_different_stops_raises():
     [
         pytest.param(
             ["not_a_date", "also_not"],
-            {},
+            {"columns": {"ts": {"value_type": "text"}}},
             TimeSeriesParameterValidationError,
             TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-            id="non_datetime_strings",
+            id="text_timestamp_column",
         ),
         pytest.param(
             ["2024-01-01", "2024-01-02"],
@@ -301,13 +302,13 @@ def test_validate_start_stop_consistency_different_stops_raises():
         pytest.param(
             ["2024-01-01", "2024-01-02"],
             {"columns": {"ts": {"value_type": "datetime", "pattern": "%m/%d/%Y"}}},
-            TimeSeriesParameterValidationError,
-            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-            id="explicit_format_mismatch",
+            TimeSeriesDataValidationError,
+            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
+            id="pattern_mismatch",
         ),
         pytest.param(
             ["01/01/2024", "01/2024"],
-            {"timestamp_format": "%m/%d/%Y"},
+            {"columns": {"ts": {"value_type": "datetime", "pattern": "%m/%d/%Y"}}},
             TimeSeriesDataValidationError,
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
             id="mixed_formats",
@@ -392,6 +393,7 @@ def test_validate_timeseries_data_requires_a_non_identity_column():
         is_timeseries=True,
         timestamp_column="ts",
         group_training_examples_by="grp",
+        columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d"}},
         rope_scaling_factor=1,
     )
 
@@ -433,6 +435,7 @@ def test_validate_timeseries_data_does_not_mutate_inputs():
         timestamp_column="ts",
         timestamp_format="%Y-%m-%d",
         group_training_examples_by="grp",
+        columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d"}},
         rope_scaling_factor=1,
     )
     original_config = config.model_copy(deep=True)

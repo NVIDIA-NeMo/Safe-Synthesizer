@@ -182,8 +182,7 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
    - Takes the format from the timestamp column's resolved settings in `data.columns`: a DATETIME column's `pattern`, or `"elapsed_seconds"` for an INTEGER or DECIMAL column.
    - Special format `"elapsed_seconds"` indicates integer elapsed time (not datetime).
    - A timestamp column the profile read as dates reaches validation as datetimes: the SDK keeps it as datetimes while every other date column is text, so validation uses the values without parsing them.
-   - A text timestamp column with a user-provided `timestamp_format` is parsed with that format, which must match the data.
-   - Training writes the timestamps back as text with `timestamp_format`. Autoconfig's token estimate and preflight's token budget measure that text (`timestamps_as_text`).
+   - Training writes the timestamps back as text with the resolved format. Autoconfig's token estimate and preflight's token budget measure that text (`timestamps_as_text`).
 
 6. Interval Inference and Validation
    - Collects timestamp statistics for each group.
