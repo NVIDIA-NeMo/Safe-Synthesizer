@@ -13,11 +13,11 @@ from typing import TYPE_CHECKING
 from anyascii import anyascii
 
 from ....config.replace_pii import EntityType
+from ....data_processing.value_shapes import is_luhn_valid
 from ....errors import GenerationError
 from ...planning.patterns import parse_character_mask, parse_name_pattern, render_name_pattern
 from ..person_names import name_affixes, read_full_name, write_full_name
 from ..types import EffectiveDependencyTuple
-from ....data_processing.value_shapes import is_luhn_valid
 
 if TYPE_CHECKING:
     from ..generation import ReplacementGenerationRequest
