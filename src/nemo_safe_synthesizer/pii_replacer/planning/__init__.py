@@ -18,8 +18,6 @@ from .plan_builder import (
 from .resolver import (
     ClassifiedPlan,
     ColumnProfile,
-    HeuristicPlanDiscoverer,
-    PlanDiscoverer,
     PlanDiscoveryInput,
     PlanEnhancer,
     ResolvedColumns,
@@ -32,9 +30,7 @@ __all__ = [
     "ColumnClassification",
     "ColumnProfile",
     "DependencyCandidate",
-    "HeuristicPlanDiscoverer",
     "LLMPlanEnhancer",
-    "PlanDiscoverer",
     "PlanDiscoveryInput",
     "PlanEnhancer",
     "apply_dependencies",

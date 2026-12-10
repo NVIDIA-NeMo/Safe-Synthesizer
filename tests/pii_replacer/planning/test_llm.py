@@ -28,8 +28,9 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
 from nemo_safe_synthesizer.pii_replacer.planning import (
+    ClassifiedPlan,
+    ColumnClassification,
     LLMPlanEnhancer,
-    PlanDiscoverer,
     PlanDiscoveryInput,
     PlanEnhancer,
     resolve_columns,
@@ -110,21 +111,24 @@ class ScriptedTransport:
 
 
 class FixedEnhancer(PlanEnhancer):
-    """Return one plan, whatever the input, without an LLM."""
+    """Return one plan, whatever the input, without an LLM; its targets and dependencies give the classifications."""
 
     def __init__(self, plan: PiiReplacementPlan) -> None:
         self.plan = plan
 
-    def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
-        return self.plan
-
-
-class FixedDiscoverer(PlanDiscoverer):
-    def __init__(self, plan: PiiReplacementPlan) -> None:
-        self.plan = plan
-
-    def discover(self, discovery_input: PlanDiscoveryInput) -> PiiReplacementPlan:
-        return self.plan
+    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+        found = {item.column_name: item for item in discovery_input.fixed_classifications}
+        for spec in self.plan.columns_to_replace:
+            found.setdefault(
+                spec.column_name, ColumnClassification(column_name=spec.column_name, entity_type=spec.entity_type)
+            )
+            for dependency in spec.depends_on:
+                if dependency.entity_type is not None:
+                    found.setdefault(
+                        dependency.column_name,
+                        ColumnClassification(column_name=dependency.column_name, entity_type=dependency.entity_type),
+                    )
+        return ClassifiedPlan(classifications=tuple(found.values()), plan=self.plan)
 
 
 def resolve_plan(
@@ -132,7 +136,6 @@ def resolve_plan(
     data_config: DataParameters,
     *,
     enhancer: PlanEnhancer,
-    discoverer: PlanDiscoverer | None = None,
 ) -> PiiReplacementPlan:
     """Run ``enhancer`` on every column of ``dataframe`` and check the plan against it, as column resolution does."""
     discovery_input = PlanDiscoveryInput(
@@ -141,8 +144,7 @@ def resolve_plan(
         protected_columns=get_protected_columns(data_config, data_config.time_series),
         column_profiles=_profile_columns(dataframe),
     )
-    baseline = discoverer.discover(discovery_input) if discoverer is not None else PiiReplacementPlan()
-    plan = enhancer.enhance(discovery_input, baseline)
+    plan = enhancer.classify_and_plan(discovery_input).plan
     validate_plan(dataframe, plan, data_config=data_config, time_series=data_config.time_series)
     return plan
 
@@ -217,20 +219,15 @@ class TestClassificationBatching:
         dataframe = pd.DataFrame({f"column_{index}": [f"{index}-" + "x" * 128] for index in range(100)})
         captured: list[PlanDiscoveryInput] = []
 
-        class CapturingDiscoverer(PlanDiscoverer):
-            def discover(self, discovery_input: PlanDiscoveryInput) -> PiiReplacementPlan:
+        class CapturingClassifier(PlanEnhancer):
+            def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
                 captured.append(discovery_input)
-                return PiiReplacementPlan()
-
-        class PassThroughEnhancer(PlanEnhancer):
-            def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
-                return baseline
+                return ClassifiedPlan(classifications=(), plan=PiiReplacementPlan())
 
         resolve_plan(
             dataframe,
             DataParameters(),
-            discoverer=CapturingDiscoverer(),
-            enhancer=PassThroughEnhancer(),
+            enhancer=CapturingClassifier(),
         )
         batches = _profile_batches(captured[0].column_profiles)
 
@@ -460,9 +457,6 @@ class TestLLMPlanEnhancer:
                 "email": ["ada@example.com", "grace@example.com"],
             }
         )
-        baseline = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="company", entity_type=EntityType.FULL_NAME)]
-        )
         enhancer, transport = _enhancer(
             [
                 _classifications({"company": "organization", "email": "email"}),
@@ -473,7 +467,6 @@ class TestLLMPlanEnhancer:
         plan = resolve_plan(
             dataframe,
             DataParameters(),
-            discoverer=FixedDiscoverer(baseline),
             enhancer=enhancer,
         )
 
@@ -492,7 +485,6 @@ class TestLLMPlanEnhancer:
             "unique_ratio",
             "samples",
         }
-        # The baseline's guess that company is a full name never reaches the model.
         assert set(classification_payload) == {"discovery_context", "entity_catalog", "column_profiles"}
         assert "heuristic" not in classification_messages[0]["content"]
         assert "disposition" not in json.dumps(classification_model.model_json_schema())
@@ -527,26 +519,12 @@ class TestLLMPlanEnhancer:
         allowed = email_choices["properties"]["organization"]["anyOf"][0]
         assert allowed.get("enum", [allowed.get("const")]) == ["company"]
 
-    def test_dependency_prompt_omits_baseline_choices_and_prefers_linking_the_same_record(self) -> None:
+    def test_dependency_prompt_prefers_linking_the_same_record(self) -> None:
         dataframe = pd.DataFrame(
             {
                 "company": ["Analytical Engines", "US Navy"],
                 "email": ["ada@example.com", "grace@example.com"],
             }
-        )
-        baseline = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(
-                    column_name="email",
-                    entity_type=EntityType.EMAIL,
-                    depends_on=[
-                        ConditioningColumn(
-                            column_name="company",
-                            entity_type=EntityType.ORGANIZATION,
-                        )
-                    ],
-                )
-            ]
         )
         enhancer, transport = _enhancer(
             [
@@ -558,7 +536,6 @@ class TestLLMPlanEnhancer:
         resolve_plan(
             dataframe,
             DataParameters(),
-            discoverer=FixedDiscoverer(baseline),
             enhancer=enhancer,
         )
 

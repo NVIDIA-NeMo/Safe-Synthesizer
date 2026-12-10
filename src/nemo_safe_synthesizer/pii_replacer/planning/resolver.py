@@ -60,8 +60,6 @@ if TYPE_CHECKING:
 __all__ = [
     "ClassifiedPlan",
     "ColumnProfile",
-    "HeuristicPlanDiscoverer",
-    "PlanDiscoverer",
     "PlanDiscoveryInput",
     "PlanEnhancer",
     "ResolvedColumns",
@@ -129,47 +127,12 @@ class ClassifiedPlan:
     plan: PiiReplacementPlan
 
 
-class PlanDiscoverer(ABC):
-    """Internal seam for producing the heuristic baseline plan."""
-
-    @abstractmethod
-    def discover(self, discovery_input: PlanDiscoveryInput) -> PiiReplacementPlan:
-        """Return a context-free valid baseline plan."""
-
-
 class PlanEnhancer(ABC):
-    """Internal seam for revising a heuristic baseline plan."""
+    """Internal seam for LLM classification; ``LLMPlanEnhancer`` is the real one, and tests pass fakes."""
 
     @abstractmethod
-    def enhance(
-        self,
-        discovery_input: PlanDiscoveryInput,
-        baseline: PiiReplacementPlan,
-    ) -> PiiReplacementPlan:
-        """Return a context-free valid replacement for ``baseline``."""
-
     def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
-        """Return every column's classification and the plan.
-
-        This default reads the classifications off ``enhance``'s plan: each target's entity type
-        and each dependency's, with the user's fixed classifications; other columns get none.
-        """
-        plan = self.enhance(discovery_input, PiiReplacementPlan())
-        found: dict[str, ColumnClassification] = {
-            fixed.column_name: fixed for fixed in discovery_input.fixed_classifications
-        }
-        for spec in plan.columns_to_replace:
-            found.setdefault(
-                spec.column_name,
-                ColumnClassification(column_name=spec.column_name, entity_type=spec.entity_type, pattern=spec.pattern),
-            )
-            for dependency in spec.depends_on:
-                if dependency.entity_type is not None:
-                    found.setdefault(
-                        dependency.column_name,
-                        ColumnClassification(column_name=dependency.column_name, entity_type=dependency.entity_type),
-                    )
-        return ClassifiedPlan(classifications=tuple(found.values()), plan=plan)
+        """Return every column's classification and the replacement plan built from them."""
 
 
 class DependencyMappingDiscoverer(Protocol):
@@ -182,14 +145,6 @@ class DependencyMappingDiscoverer(Protocol):
         catalog: Mapping[EntityType, tuple[str, ...]],
     ) -> DataToSamplerValueMapping:
         """Return sparse mappings for non-identity dependency values."""
-
-
-class HeuristicPlanDiscoverer(PlanDiscoverer):
-    """Initial no-op heuristic adapter, ready for later rule discovery."""
-
-    def discover(self, discovery_input: PlanDiscoveryInput) -> PiiReplacementPlan:
-        """Return an empty plan for later heuristic discovery."""
-        return PiiReplacementPlan()
 
 
 def _stable_samples(series: pd.Series) -> tuple[str, ...]:
