@@ -15,7 +15,7 @@ import pytest
 from datasets import Dataset
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.columns import ValueType
+from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
@@ -40,7 +40,7 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     records_to_jsonl,
     write_parquet,
 )
-from nemo_safe_synthesizer.errors import DataError
+from nemo_safe_synthesizer.errors import DataError, InternalError
 from nemo_safe_synthesizer.generation.processors import create_processor
 
 
@@ -444,6 +444,36 @@ class TestRoundTrips:
         write_parquet(pd.DataFrame({"c": [1]}), tmp_path / "training.parquet")
         assert read_saved_profile(tmp_path / "training.parquet") is None
         assert read_saved_profile(tmp_path / "missing.parquet") is None
+
+    def test_saved_profile_takes_flags_from_the_settings(self, tmp_path: Path) -> None:
+        text = pd.DataFrame({"day": ["2024-01-15T10:00:00+05:00", "N/A"], "sex": ["F", "M"]})
+        df, profile = read_columns(text, from_text=True, missing_values=missing_text_values(["N/A"]))
+        write_parquet(df, tmp_path / "training.parquet", metadata=profile.stored_form())
+        settings = {
+            "day": ColumnSettings(entity_type=EntityType.DATE, categorical=False, replace=False, evaluate_quality=False),
+            "sex": ColumnSettings(entity_type=EntityType.GENDER, categorical=True, replace=False, evaluate_quality=True),
+        }
+
+        rebuilt = read_saved_profile(tmp_path / "training.parquet", settings)
+
+        assert rebuilt is not None
+        assert rebuilt.missing_text == profile.missing_text
+        for column in profile.columns:
+            # How each column is stored comes back as saved; counts aren't saved.
+            assert rebuilt[column.name].model_dump(exclude={"stats", *settings[column.name].user_set()}) == (
+                column.model_dump(exclude={"stats", *settings[column.name].user_set()})
+            )
+            assert rebuilt[column.name].stats is None
+        assert (rebuilt["sex"].entity_type, rebuilt["sex"].categorical) == (EntityType.GENDER, True)
+        assert rebuilt["day"].utc_offset == "+05:00"
+        # Parquet reads the fixed offset back as an equal pytz offset, as it did before the metadata.
+        pd.testing.assert_frame_equal(read_parquet(tmp_path / "training.parquet"), df, check_dtype=False)
+
+    def test_unresolved_settings_cannot_rebuild_a_profile(self, tmp_path: Path) -> None:
+        df, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
+        write_parquet(df, tmp_path / "training.parquet", metadata=profile.stored_form())
+        with pytest.raises(InternalError, match="data.columns.c has no resolved"):
+            read_saved_profile(tmp_path / "training.parquet", {"c": ColumnSettings()})
 
     def test_dates_write_back_as_input_text(self, tmp_path: Path) -> None:
         text = pd.DataFrame({"day": ["01/15/2024", ""], "at": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]})

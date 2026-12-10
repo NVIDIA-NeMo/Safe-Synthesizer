@@ -3,8 +3,10 @@
 
 """The dataset profile: each column's value type, read from raw text at load so no value is lost, and its flags.
 
-Columns are classified once, at load, and every later step reads the saved ``DatasetProfile``
-instead of guessing again. Four steps fill in each ``ColumnProfile``; code and docs refer to
+Columns are classified once, at load, and every later step reads the ``DatasetProfile``
+instead of guessing again. A run saves how each column is stored with its training split
+(``DatasetProfile.stored_form``) and its decisions in ``data.columns``; ``read_saved_profile``
+rebuilds the profile from both when a later stage or a resumed run needs it. Four steps fill in each ``ColumnProfile``; code and docs refer to
 them by these names:
 
 - Value type detection (``read_columns``, in this module): reads the raw text and sets ``value_type``, the
@@ -208,6 +210,7 @@ class ColumnProfile(BaseModel):
     ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column flags set
     ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``; until they run, those fields keep
     their defaults.
+    A profile rebuilt from a saved run (``read_saved_profile``) takes those from ``data.columns``.
     """
 
     name: str = Field(description="Column name.")
@@ -377,24 +380,40 @@ PROFILE_METADATA_KEY = b"nemo_safe_synthesizer.dataset_profile"
 """Parquet schema metadata key under which ``DatasetProfile.stored_form`` is saved."""
 
 _STORED_COLUMN_FIELDS = ("name", "value_type", "pattern", "utc_offset", "input_dtype", "from_text")
+_FLAG_FIELDS = ("entity_type", "categorical", "replace", "evaluate_quality")
 
 
-def read_saved_profile(path: Path) -> DatasetProfile | None:
+def read_saved_profile(path: Path, settings: Mapping[str, ColumnSettings] | None = None) -> DatasetProfile | None:
     """Rebuild the dataset profile of a saved run from its training split.
 
     The stored form saved in ``path``'s metadata gives how each column is stored. Entity types
-    and flags keep their defaults, and the profile has no counts, which only classification
-    reads, and that runs before a run is saved.
+    and flags come from ``settings``, the run's resolved ``data.columns``; without it they keep
+    their defaults, for callers that read only how columns are stored. The profile has no counts,
+    which only classification reads, and that runs before a run is saved.
 
     Args:
         path: The run's ``training.parquet``.
+        settings: The run's resolved ``data.columns``, as its saved configuration holds them.
 
     Returns:
         The profile, or None when ``path`` is missing or holds no stored form.
+
+    Raises:
+        InternalError: If ``settings`` leaves a column's entity type or flag ``auto``, or lacks a column.
     """
     if not path.exists() or (stored := read_parquet_metadata(path, PROFILE_METADATA_KEY)) is None:
         return None
-    return DatasetProfile.model_validate_json(stored)
+    profile = DatasetProfile.model_validate_json(stored)
+    if settings is None:
+        return profile
+    columns: list[ColumnProfile] = []
+    for column in profile.columns:
+        column_settings = settings.get(column.name)
+        flags = {name: getattr(column_settings, name, AUTO_STR) for name in _FLAG_FIELDS}
+        if unresolved := [name for name, value in flags.items() if value == AUTO_STR]:
+            raise InternalError(f"data.columns.{column.name} has no resolved {', '.join(unresolved)}")
+        columns.append(ColumnProfile.model_validate({**column.model_dump(), **flags}))
+    return profile.model_copy(update={"columns": columns})
 
 
 def missing_text_values(

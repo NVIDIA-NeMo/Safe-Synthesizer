@@ -449,7 +449,9 @@ class SafeSynthesizer(ConfigBuilder):
         if source_dataset.training.exists():
             logger.info("Loading cached train/test split from training run")
             # The training split persists the original training split for evaluation.
-            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
+            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(
+                source_dataset, saved_config.data.columns
+            )
             if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
             # Mark that we have fully loaded from the saved run, including cached splits.
@@ -1079,6 +1081,7 @@ class SafeSynthesizer(ConfigBuilder):
         # each column's value type from the dataset profile, so resuming reads the same values back.
         # Its metadata holds the profile's stored form, from which resuming rebuilds the profile
         # (see read_saved_profile).
+        # The saved data.columns gives the rebuilt profile's entity types and flags.
         write_parquet(
             self._original_training_df,
             self._workdir.dataset.training,
@@ -1419,11 +1422,14 @@ def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile, locale:
     return df.assign(**{column.name: column_as_text(df[column.name], column, locale)})
 
 
-def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
+def _read_cached_splits(
+    dataset_dir: _DatasetDir, settings: Mapping[str, ColumnSettings]
+) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
     """Read a training run's cached training and test splits and its dataset profile.
 
     The test split is missing when holdout was disabled.
+    ``settings`` is the saved configuration's resolved ``data.columns``.
     """
     training = read_parquet(dataset_dir.training)
     test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-    return training, test, read_saved_profile(dataset_dir.training)
+    return training, test, read_saved_profile(dataset_dir.training, settings)

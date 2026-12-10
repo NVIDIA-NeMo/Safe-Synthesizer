@@ -492,7 +492,8 @@ class TestProcessDataPiiSeparation:
         # Counts still describe the input, and the saved profile has the new value types.
         stats = builder._dataset_profile["patient_id"].stats
         assert stats is not None and stats.unique_count == rows
-        saved = read_saved_profile(fixture_workdir.dataset.training)
+        assert builder._nss_config is not None
+        saved = read_saved_profile(fixture_workdir.dataset.training, builder._nss_config.data.columns)
         assert saved is not None
         assert saved["patient_id"].value_type == ValueType.TEXT
 

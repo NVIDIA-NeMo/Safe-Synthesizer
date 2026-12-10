@@ -218,7 +218,7 @@ class VllmBackend(GeneratorBackend):
         # tokenizer-aware processor once the vLLM engine (and its tokenizer) exists.
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
-        self._dataset_profile = read_saved_profile(self.workdir.source_dataset.training)
+        self._dataset_profile = read_saved_profile(self.workdir.source_dataset.training, self.config.data.columns)
         self._datetime_patterns = _datetime_patterns(self._dataset_profile)
         self._datetime_bounds = _datetime_bounds(self.config)
         self.processor: Processor = create_processor(
