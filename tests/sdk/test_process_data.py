@@ -476,7 +476,8 @@ class TestProcessDataPiiSeparation:
         assert builder._dataset_profile["dob"].pattern == "%m/%d/%Y"
         assert pd.api.types.is_datetime64_any_dtype(builder._training_df["dob"])
         assert builder._training_df["dob"].notna().all()
-        saved = read_saved_profile(fixture_workdir.dataset.training)
+        assert builder._nss_config is not None
+        saved = read_saved_profile(fixture_workdir.dataset.training, builder._nss_config.data.columns)
         assert saved is not None
         assert (saved["patient_id"].value_type, saved["dob"].pattern) == (ValueType.INTEGER, "%m/%d/%Y")
 
