@@ -159,6 +159,43 @@ def test_export_leaves_out_training_values_the_report_does_not_show() -> None:
     assert [c.name for c in data.columns] == list(training.columns)
 
 
+def test_every_column_lists_its_profile_and_the_metrics_that_scored_it() -> None:
+    data = build_report_data(_tabular_report())
+
+    columns = {c.name: c for c in data.columns}
+    assert (columns["amount"].value_type, columns["amount"].categorical) == ("decimal", False)
+    assert columns["amount"].scored_by == [
+        "Column Correlation Stability",
+        "Deep Structure Stability",
+        "Column Distribution Stability",
+    ]
+    assert columns["amount"].skip_reason is None
+    assert columns["color"].categorical is True
+    assert "Column Distribution Stability" in columns["color"].scored_by
+    # An email column is short text that is neither categorical nor free text, so no quality metric scores it.
+    assert columns["contact"].entity_type == "email"
+    assert columns["contact"].scored_by == []
+    assert columns["contact"].skip_reason == "Text that is neither categorical nor free text"
+    assert data.left_out_columns == []
+
+
+def test_columns_missing_from_the_synthetic_data_are_named_with_a_reason() -> None:
+    training = _frame(1).assign(notes="kept only in training")
+
+    report = MultimodalReport.from_dataframes(
+        training,
+        _frame(2),
+        _frame(3, rows=50),
+        config=SafeSynthesizerParameters(
+            evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=False)
+        ),
+    )
+    data = build_report_data(report)
+
+    assert [(c.name, c.reason) for c in data.left_out_columns] == [("notes", "Not in the synthetic data")]
+    assert "notes" in report_context(data)["left_out_columns"][0].name
+
+
 def test_transform_columns_show_when_the_only_transformed_column_is_not_evaluated() -> None:
     report = _tabular_report()
     distribution = _component(report, ColumnDistribution)

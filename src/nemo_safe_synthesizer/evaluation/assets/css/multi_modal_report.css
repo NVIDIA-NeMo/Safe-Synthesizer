@@ -1104,49 +1104,63 @@ tbody tr:hover td {
 }
 
 .columns-table th:nth-child(1) {
-    width: 25%;
+    width: 22%;
 }
 
 .columns-table th:nth-child(2) {
-    width: 15%;
+    width: 10%;
 }
 
 .columns-table th:nth-child(3) {
-    width: 16%;
+    width: 10%;
 }
 
 .columns-table th:nth-child(4) {
-    width: 22%;
-}
-
-.columns-table th:nth-child(5) {
-    width: 22%;
-}
-
-.columns-table--with-distribution {
-    min-width: 720px;
-}
-
-.columns-table--with-distribution th:nth-child(1) {
-    width: 22%;
-}
-
-.columns-table--with-distribution th:nth-child(2),
-.columns-table--with-distribution th:nth-child(3) {
     width: 12%;
 }
 
-.columns-table--with-distribution th:nth-child(4) {
-    width: 16%;
+.columns-table th:nth-child(5) {
+    width: 20%;
 }
 
-.columns-table--with-distribution th:nth-child(5),
+.columns-table th:nth-child(6) {
+    width: 26%;
+}
+
+.columns-table--with-distribution {
+    min-width: 820px;
+}
+
+.columns-table--with-distribution th:nth-child(1) {
+    width: 18%;
+}
+
+.columns-table--with-distribution th:nth-child(2) {
+    width: 9%;
+}
+
+.columns-table--with-distribution th:nth-child(3) {
+    width: 9%;
+}
+
+.columns-table--with-distribution th:nth-child(4) {
+    width: 11%;
+}
+
+.columns-table--with-distribution th:nth-child(5) {
+    width: 17%;
+}
+
 .columns-table--with-distribution th:nth-child(6) {
-    width: 19%;
+    width: 22%;
+}
+
+.columns-table--with-distribution th:nth-child(7) {
+    width: 14%;
 }
 
 .columns-table--with-transform {
-    min-width: 960px;
+    min-width: 1080px;
 }
 
 .columns-table--with-transform th,
@@ -1156,63 +1170,98 @@ tbody tr:hover td {
 }
 
 .columns-table--with-transform th:nth-child(1) {
-    width: 14%;
+    width: 12%;
 }
 
-.columns-table--with-transform th:nth-child(2),
-.columns-table--with-transform th:nth-child(3) {
-    width: 8%;
-}
-
-.columns-table--with-transform th:nth-child(4) {
-    width: 10%;
-}
-
-.columns-table--with-transform th:nth-child(5) {
-    width: 10%;
-}
-
-.columns-table--with-transform th:nth-child(6) {
-    width: 24%;
-}
-
-.columns-table--with-transform th:nth-child(7) {
-    width: 11%;
-}
-
-.columns-table--with-transform th:nth-child(8) {
-    width: 15%;
-}
-
-.columns-table--with-distribution.columns-table--with-transform {
-    min-width: 1080px;
-}
-
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(1) {
-    width: 14%;
-}
-
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(2),
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(3) {
+.columns-table--with-transform th:nth-child(2) {
     width: 7%;
 }
 
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(4),
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(5) {
-    width: 9%;
+.columns-table--with-transform th:nth-child(3) {
+    width: 7%;
 }
 
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(6),
-.columns-table--with-distribution.columns-table--with-transform th:nth-child(8) {
-    width: 10%;
+.columns-table--with-transform th:nth-child(4) {
+    width: 8%;
+}
+
+.columns-table--with-transform th:nth-child(5) {
+    width: 12%;
+}
+
+.columns-table--with-transform th:nth-child(6) {
+    width: 16%;
+}
+
+.columns-table--with-transform th:nth-child(7) {
+    width: 18%;
+}
+
+.columns-table--with-transform th:nth-child(8) {
+    width: 8%;
+}
+
+.columns-table--with-transform th:nth-child(9) {
+    width: 12%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform {
+    min-width: 1200px;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(1) {
+    width: 11%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(2) {
+    width: 6%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(3) {
+    width: 6%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(4) {
+    width: 7%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(5) {
+    width: 11%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(6) {
+    width: 15%;
 }
 
 .columns-table--with-distribution.columns-table--with-transform th:nth-child(7) {
-    width: 19%;
+    width: 9%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(8) {
+    width: 15%;
 }
 
 .columns-table--with-distribution.columns-table--with-transform th:nth-child(9) {
-    width: 15%;
+    width: 8%;
+}
+
+.columns-table--with-distribution.columns-table--with-transform th:nth-child(10) {
+    width: 12%;
+}
+
+.scoring-cell {
+    overflow-wrap: anywhere;
+}
+
+.skip-reason {
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.left-out-columns {
+    margin-top: 12px;
+    color: var(--muted);
+    font-size: 13px;
 }
 
 .entity-tags {
