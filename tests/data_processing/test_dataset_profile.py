@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    ColumnProfile,
     DatasetProfile,
     apply_value_types,
     datetimes_to_text,
@@ -130,6 +131,25 @@ class TestValueTypeRules:
 
     def test_unambiguous_day_first_needs_no_locale(self) -> None:
         assert _read_one(["13/02/2024", "01/03/2024"])[1:] == (ValueType.DATETIME, "%d/%m/%Y")
+
+    @pytest.mark.parametrize(
+        ("values", "locale", "value_type", "pattern"),
+        [
+            (["1/2/1980", "12/25/1980", "3/14/1975"], None, ValueType.DATETIME, "%-m/%-d/%Y"),
+            # Padded and unpadded formats both print these back; the padded one is kept.
+            (["12/25/1980", "11/30/1980"], None, ValueType.DATETIME, "%m/%d/%Y"),
+            (["12/5/1980", "11/30/1980"], None, ValueType.DATETIME, "%m/%-d/%Y"),
+            (["25/1/1980", "3/12/1980"], None, ValueType.DATETIME, "%-d/%-m/%Y"),
+            (["1/2/1980", "3/4/1980"], None, ValueType.TEXT, None),
+            (["1/2/1980", "3/4/1980"], "en_US", ValueType.DATETIME, "%-m/%-d/%Y"),
+            (["1/2/1980", "3/4/1980"], "en_GB", ValueType.DATETIME, "%-d/%-m/%Y"),
+            (["1/2/1980 9:05", "12/25/1980 13:45"], None, ValueType.DATETIME, "%-m/%-d/%Y %-H:%M"),
+        ],
+    )
+    def test_unpadded_dates_get_unpadded_directives(
+        self, values: list[str], locale: str | None, value_type: ValueType, pattern: str | None
+    ) -> None:
+        assert _read_one(values, locale=locale)[1:] == (value_type, pattern)
 
     def test_mixed_formats_stay_text(self) -> None:
         assert _read_one(["2024-01-15", "01/15/2024"])[1] == ValueType.TEXT
@@ -359,6 +379,19 @@ class TestRoundTrips:
         write_parquet(df, tmp_path / "split.parquet")
         assert datetimes_to_text(read_parquet(tmp_path / "split.parquet"), types).fillna("").equals(text)
 
+    def test_unpadded_dates_write_back_as_input_text(self) -> None:
+        text = pd.DataFrame({"day": ["1/2/1980", "12/25/1980", ""], "at": ["1/2/1980 9:05", "3/14/1975 13:45", ""]})
+        df, types = read_columns(text, from_text=True)
+        assert types["day"].pattern == "%-m/%-d/%Y"
+        assert format_for_output(df, types).to_csv(index=False) == text.to_csv(index=False)
+
+    def test_a_set_unpadded_pattern_reads_and_writes_values(self) -> None:
+        column = ColumnProfile(name="at", value_type=ValueType.DATETIME, pattern="%-m/%-d/%Y %-I:%M %p")
+        profile = DatasetProfile(columns=[column])
+        typed = apply_value_types(pd.DataFrame({"at": ["1/2/1980 9:05 AM", "12/25/1980 12:30 PM", None]}), profile)
+        assert typed["at"].tolist()[:2] == [pd.Timestamp("1980-01-02 09:05"), pd.Timestamp("1980-12-25 12:30")]
+        assert format_for_output(typed, profile)["at"].tolist()[:2] == ["1/2/1980 9:05 AM", "12/25/1980 12:30 PM"]
+
     def test_generated_dates_parse_with_pattern(self) -> None:
         _, types = read_columns(pd.DataFrame({"day": ["01/15/2024", "02/28/2024"]}), from_text=True, locale="en_US")
         typed = apply_value_types(pd.DataFrame({"day": ["03/01/2024", "02/30/2024", None]}), types)
@@ -408,6 +441,11 @@ class TestGeneratedDates:
         assert record.error is not None
         assert record.error[1] == "Invalid date"
         assert "02/30" not in record.error[0]
+
+    def test_unpadded_pattern_checks_generated_dates(self) -> None:
+        schema = {**self._SCHEMA, DATETIME_PATTERNS_KEY: {"day": "%-m/%-d/%Y"}}
+        response = extract_and_validate_records('{"day": "2/28/2024"}\n{"day": "2/30/2024"}\n', schema)
+        assert [record.parsed for record in response.records] == [{"day": "2/28/2024"}, None]
 
     def test_processor_schema_gets_patterns_but_generation_schema_does_not(self) -> None:
         schema = {"type": "object", "properties": {"day": {"type": "string"}}}

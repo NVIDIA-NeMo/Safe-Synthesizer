@@ -3,8 +3,8 @@
 
 """Date string parsing, formatting, and inference utilities.
 
-Supports ISO8601 timezone offsets (via ``strftime_extra`` / ``strptime_extra``),
-permutation-based format inference (``parse_date``, ``infer_from_series``),
+Supports ISO8601 timezone offsets and numbers without a leading zero (via ``strftime_extra`` /
+``strptime_extra``), permutation-based format inference (``parse_date``, ``infer_from_series``),
 and date randomization for PII replacement (``randomize``).
 """
 
@@ -54,22 +54,69 @@ a string containing only date components that hopefully match from ``date_compon
 """
 
 
+UNPADDED_DIRECTIVES = ("%-m", "%-d", "%-H", "%-I")
+"""Month, day, 24-hour and 12-hour directives written without a leading zero, as glibc's ``strftime`` does."""
+
+_UNPADDED_RE = re.compile(r"%%|%-([mdHI])")
+
+
+def padded_format(fmt: str) -> str:
+    """Return ``fmt`` with each unpadded directive in its padded form, such as ``%-m`` as ``%m``.
+
+    ``strptime`` reads ``1`` and ``01`` alike with ``%m``, so the padded form reads both.
+    """
+    return _UNPADDED_RE.sub(lambda match: "%%" if match.group(1) is None else f"%{match.group(1)}", fmt)
+
+
+def strptime_pattern(fmt: str) -> str:
+    """Return a ``strftime_extra`` format that ``strptime`` and ``pd.to_datetime`` accept.
+
+    Unpadded directives such as ``%-m`` become ``%m``, and ``%!z`` (an ISO 8601 offset written
+    ``+05:00`` or ``Z``) becomes ``%z``, which reads both forms.
+    """
+    return padded_format(fmt).replace("%!z", "%z")
+
+
+def _write_unpadded(dt: datetime, fmt: str) -> str:
+    """Return ``fmt`` with each unpadded directive replaced by its number, such as ``%-m`` by ``1`` in January.
+
+    Platform ``strftime`` supports ``%-m`` only with glibc, so these are written here.
+    """
+
+    def number(match: re.Match[str]) -> str:
+        match match.group(1):
+            case "m":
+                return str(dt.month)
+            case "d":
+                return str(dt.day)
+            case "H":
+                return str(dt.hour)
+            case "I":
+                return str(dt.hour % 12 or 12)
+        return "%%"
+
+    return _UNPADDED_RE.sub(number, fmt)
+
+
 def strftime_extra(dt: datetime, fmt: str) -> str:
-    """Formats a datetime object, supporting ISO8601 timezone offsets.
+    """Formats a datetime object, supporting ISO8601 timezone offsets and unpadded numbers.
 
     strftime_extra(dt, fmt) behaves like dt.strftime(fmt), with the exception that it supports
-    the special %!z format directive. %!z is formatted as an ISO8601 UTC offset. For naive datetimes,
+    the special %!z format directive and the unpadded directives %-m, %-d, %-H and %-I, which write
+    the month, day or hour with no leading zero, such as ``1/2/1980`` for ``%-m/%-d/%Y``. %!z is
+    formatted as an ISO8601 UTC offset. For naive datetimes,
     it always expands to the empty string (same as %z); otherwise, it expands to a colon-separated
     ``[+-]hh:mm`` offset or ``Z`` for UTC. For the sake of an easier implementation, %!z is only allowed
     at the end of the format string.
 
     Args:
         dt: the datetime object to format.
-        fmt: the format string to use (which may include %!z).
+        fmt: the format string to use (which may include %!z and unpadded directives).
 
     Returns:
         the formatted datetime.
     """
+    fmt = _write_unpadded(dt, fmt)
     tz_extra_pos = fmt.find("%!z")
     if tz_extra_pos == -1:
         # When %!z isn't used, behave like strftime.
@@ -105,18 +152,19 @@ def _transform_tz_suffix(m):
 
 
 def strptime_extra(date_string: str, fmt: str) -> datetime:
-    """Parses a string as a datetime object, supporting ISO8601 timezone offsets.
+    """Parses a string as a datetime object, supporting ISO8601 timezone offsets and unpadded numbers.
 
     See the documentation on ``strftime_extra`` regarding the semantics of the new ``%!z`` format
-    specifier.
+    specifier. An unpadded directive such as ``%-m`` reads like ``%m``, with or without a leading zero.
 
     Args:
         date_string: the datetime in string format.
-        fmt: the format string to use for parsing (which may include %!z).
+        fmt: the format string to use for parsing (which may include %!z and unpadded directives).
 
     Returns:
         the parsed datetime.
     """
+    fmt = padded_format(fmt)
     tz_extra_pos = fmt.find("%!z")
     if tz_extra_pos == -1:
         # If %!z isn't used, behave like strptime.

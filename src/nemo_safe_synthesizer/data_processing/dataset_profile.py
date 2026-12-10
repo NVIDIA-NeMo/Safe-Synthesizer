@@ -28,7 +28,9 @@ date are ignored. The first rule that matches wins:
   has the same UTC offset, or none. Stored as pandas ``datetime64``, with the format saved as the
   column's pattern. ``datetimes_to_text`` writes the values back exactly as they appeared, for the
   steps that read text: training, the token checks that measure training's text, and output.
-  All-digit values such as ``20240115`` never match.
+  A month, day or hour written without a leading zero, as in ``1/2/1980``, gets an unpadded
+  directive such as ``%-m``, which ``strftime_extra`` writes. All-digit values such as
+  ``20240115`` never match.
 - ``TEXT``: anything else.
 
 Booleans are two labels, so they are TEXT: a CSV's ``yes``/``no`` or ``true``/``false`` stay as
@@ -54,6 +56,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import itertools
 import json
 import math
 import random
@@ -73,7 +76,7 @@ from ..config.columns import ValueType
 from ..config.replace_pii import EntityType
 from ..errors import DataError
 from ..observability import get_logger
-from .actions.dates import strftime_extra
+from .actions.dates import padded_format, strftime_extra, strptime_pattern
 from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
 from .record_utils import read_parquet_metadata
 
@@ -94,7 +97,6 @@ __all__ = [
     "read_saved_profile",
     "restore_input_dtypes",
     "retype_replaced_columns",
-    "strptime_pattern",
 ]
 
 logger = get_logger(__name__)
@@ -117,11 +119,13 @@ _INTEGER_RE = r"-?(?:0|[1-9][0-9]*)"
 _DECIMAL_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
 _NEGATIVE_ZERO_RE = r"-0+(?:\.0+)?"
 _INT64_MIN, _INT64_MAX = np.iinfo(np.int64).min, np.iinfo(np.int64).max
-# The strftime codes pandas puts in a guessed format for the day, month and year. They don't parse anything;
-# reading where they sit in a guessed format tells day-first from month-first formats, and finds
-# year-day-month guesses to drop.
-_DAY_DIRECTIVES = ("%d",)
-_MONTH_DIRECTIVES = ("%m", "%b", "%B")
+# The strftime codes a candidate format, guessed by pandas or made unpadded, has for the day, month and year.
+# They don't parse anything; reading where they sit in a format tells day-first from month-first formats,
+# and finds year-day-month guesses to drop.
+_DAY_DIRECTIVES = ("%d", "%-d")
+_MONTH_DIRECTIVES = ("%m", "%-m", "%b", "%B")
+# The month, day and hour directives of a guessed format, which print a leading zero. Guesses have no ``%%``.
+_PADDED_NUMBER_RE = re.compile(r"(%[mdHI])")
 _YEAR_DIRECTIVES = ("%Y", "%y")
 _TEXT_DTYPES = ("object", "string", "str")
 # A day inside pandas' nanosecond datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
@@ -189,7 +193,8 @@ class ColumnProfile(BaseModel):
     pattern: str | None = Field(
         default=None,
         description=(
-            "How values are written: a strftime format for DATETIME, such as '%m/%d/%Y', and a number pattern "
+            "How values are written: a strftime format for DATETIME, such as '%m/%d/%Y', or '%-m/%-d/%Y' for "
+            "1/2/1980 with no leading zeros, and a number pattern "
             "for DECIMAL, such as '0.00' for two decimal places. None when the values carry their own format."
         ),
     )
@@ -252,8 +257,8 @@ class ColumnProfile(BaseModel):
         text = pd.Series(np.nan, index=values.index, dtype=object)
         pattern = self.pattern
         present = values[~is_missing]
-        if "%!z" in pattern:
-            # Only strftime_extra writes an offset as "+05:00" or "Z".
+        if strptime_pattern(pattern) != pattern:
+            # Only strftime_extra writes an offset as "+05:00" or "Z", and a month, day or hour with no leading zero.
             text[~is_missing] = [strftime_extra(value.to_pydatetime(), pattern) for value in present]
         else:
             text[~is_missing] = present.dt.strftime(pattern).astype(object)
@@ -742,15 +747,6 @@ def _to_input_booleans(text: pd.Series, input_dtype: str) -> pd.Series:
     return flags
 
 
-def strptime_pattern(pattern: str) -> str:
-    """Return a strftime pattern that ``strptime`` and ``pd.to_datetime`` accept.
-
-    ``strftime_extra``'s ``%!z`` (an ISO 8601 offset written ``+05:00`` or ``Z``) becomes ``%z``,
-    which reads both forms.
-    """
-    return pattern.replace("%!z", "%z")
-
-
 def _read_text_column(
     text: pd.Series,
     *,
@@ -1058,16 +1054,22 @@ def _datetime_format(distinct: pd.Series, *, locale: Locale | None) -> str | Non
     """Return the one strftime format that reads and prints back every value exactly, or None.
 
     Candidate formats come from ``guess_datetime_format`` on a sample of values, with and without
-    ``dayfirst``; only formats every sampled value allows are kept. Each must then round trip the
-    whole column. If a day-first and a month-first format both pass, ``locale`` picks one, and with
-    no locale the column stays TEXT.
+    ``dayfirst``, each with every mix of padded and unpadded month, day and hour directives; only
+    formats every sampled value allows are kept. Each must then round trip the whole column. Of
+    passing formats that differ only in padding, the most padded is kept: ``12/25/1980`` gives
+    ``%m/%d/%Y``, and ``1/2/1980`` next to it gives ``%-m/%-d/%Y``. If a day-first and a
+    month-first format both pass, ``locale`` picks one, and with no locale the column stays TEXT.
     """
-    candidates = _candidate_formats(_sample(distinct))
+    sample = _sample(distinct)
+    candidates = _candidate_formats(sample)
     # Checked after the sample, so a column no format fits, such as names, skips this full scan.
     if not candidates or distinct.str.fullmatch(r"[0-9]+").any():
         # All-digit values such as 20240115 can't be told from IDs.
         return None
-    passing = [fmt for fmt in candidates if _round_trips(distinct, fmt)]
+    # A guess comes in up to 32 padding and offset forms; the sample rules out most before the full scan.
+    sampled = pd.Series(sample, dtype=object)
+    candidates = [fmt for fmt in candidates if _round_trips(sampled, fmt)]
+    passing = _most_padded([fmt for fmt in candidates if _round_trips(distinct, fmt)])
     match passing:
         case [only]:
             return only
@@ -1100,8 +1102,34 @@ def _candidate_formats(sample: list[str]) -> list[str]:
 
 
 def _format_variants(fmt: str) -> list[str]:
-    """Return ``fmt`` and, if it ends in ``%z``, its ``%!z`` form, which writes offsets as ``+05:00`` or ``Z``."""
-    return [fmt, fmt[:-2] + "%!z"] if fmt.endswith("%z") else [fmt]
+    """Return ``fmt`` with every mix of padded and unpadded month, day and hour directives.
+
+    pandas guesses ``%m/%d/%Y`` for ``1/2/1980``, which prints ``01/02/1980``; the mix
+    ``%-m/%-d/%Y`` prints it back. A format that ends in ``%z`` also comes in its ``%!z`` form,
+    which writes offsets as ``+05:00`` or ``Z``.
+    """
+    with_offsets = [fmt, fmt[:-2] + "%!z"] if fmt.endswith("%z") else [fmt]
+    variants = []
+    for offset_form in with_offsets:
+        # Splitting on a captured directive puts the directives at the odd positions.
+        parts = _PADDED_NUMBER_RE.split(offset_form)
+        choices = [(part, f"%-{part[1]}") if index % 2 else (part,) for index, part in enumerate(parts)]
+        variants.extend("".join(combination) for combination in itertools.product(*choices))
+    return variants
+
+
+def _most_padded(formats: list[str]) -> list[str]:
+    """Keep, of formats that differ only in padding, the one with the most padded directives.
+
+    Where every month in a column has two digits, as in ``12/25/1980``, ``%m`` and ``%-m`` both
+    print it back; ``%m`` is kept, so a generated January is written ``01``.
+    """
+    most_padded: dict[str, str] = {}
+    for fmt in formats:
+        padded = padded_format(fmt)
+        if padded not in most_padded or fmt.count("%-") < most_padded[padded].count("%-"):
+            most_padded[padded] = fmt
+    return list(most_padded.values())
 
 
 def _is_year_day_month(fmt: str) -> bool:
@@ -1141,7 +1169,7 @@ def _round_trips(distinct: pd.Series, fmt: str) -> bool:
 
 def _is_day_month_swap(first: str, second: str) -> bool:
     """Return whether two formats differ only in whether the day or the month comes first."""
-    swapped = first.replace("%d", "\0").replace("%m", "%d").replace("\0", "%m")
+    swapped = re.sub(r"%(-?)([dm])", lambda match: f"%{match.group(1)}{'m' if match.group(2) == 'd' else 'd'}", first)
     return swapped == second
 
 
@@ -1151,7 +1179,8 @@ def _pick_by_locale(first: str, second: str, locale: Locale | None) -> str | Non
     if month_first is None:
         return None
     for fmt in (first, second):
-        if (fmt.find("%m") < fmt.find("%d")) == month_first:
+        padded = padded_format(fmt)
+        if (padded.find("%m") < padded.find("%d")) == month_first:
             return fmt
     return None
 

@@ -78,6 +78,16 @@ class TestValidatePlan:
 
         validate_plan(dataframe, plan, data_config=DataParameters())
 
+    def test_accepts_unpadded_strftime_pattern(self) -> None:
+        dataframe = pd.DataFrame({"dob": ["1/2/1980", "12/25/1980"]})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%-m/%-d/%Y")
+            ]
+        )
+
+        validate_plan(dataframe, plan, data_config=DataParameters())
+
     @pytest.mark.parametrize("pattern", ["%m/%d/%Y|%d/%m/%Y", "%d %d"])
     def test_rejects_strftime_pattern_with_repeated_directive(self, fixture_pii_df: pd.DataFrame, pattern: str) -> None:
         plan = PiiReplacementPlan(

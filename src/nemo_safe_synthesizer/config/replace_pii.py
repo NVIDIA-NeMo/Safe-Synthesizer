@@ -159,7 +159,8 @@ class PatternSyntax(Enum):
     """Grammar used by ``PiiColumnPlan.pattern`` for an entity type."""
 
     STRFTIME = auto()
-    """Python ``strftime`` codes, e.g. ``%m/%d/%Y`` or ``%d.%m.%y``."""
+    """Python ``strftime`` codes, e.g. ``%m/%d/%Y`` or ``%d.%m.%y``, and ``%-m``, ``%-d``, ``%-H`` and ``%-I``
+    for numbers with no leading zero, e.g. ``%-m/%-d/%Y`` for ``1/2/1980``."""
 
     CHARACTER_MASK = auto()
     """One drawn character per token, e.g. ``pmc-######`` or ``CUST-10[01]###``."""

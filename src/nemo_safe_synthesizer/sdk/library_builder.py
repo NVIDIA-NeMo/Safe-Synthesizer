@@ -23,6 +23,7 @@ from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
+from ..data_processing.actions.dates import strptime_pattern
 from ..data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
@@ -33,7 +34,6 @@ from ..data_processing.dataset_profile import (
     read_saved_profile,
     restore_input_dtypes,
     retype_replaced_columns,
-    strptime_pattern,
 )
 from ..data_processing.record_utils import read_parquet, write_parquet
 from ..data_processing.timeseries_utils import timestamps_as_text
