@@ -361,6 +361,7 @@ execute in order (`config` → `dataframe` → `metadata` → `advisory`).
 | `token_budget` | metadata | Schema prompt, sampled records, and top groups each fit in the model's context window |
 | `dataset.row_count` | advisory | Training split is above a comfort threshold (warning only) |
 | `training.oversampling` | advisory | Sampling fraction is not extreme (warning only) |
+| `columns.undeclared_pii` | advisory | Rule-based classification finds no PII, such as email addresses, in a column `data.columns` gives a kept entity type (warning only) |
 
 If a non-advisory check produces an error, later checks that declare it
 as a `requires` dependency are marked `skipped`. Advisory-stage errors
