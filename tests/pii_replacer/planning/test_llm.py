@@ -781,6 +781,23 @@ class TestLLMPlanEnhancer:
             ["gender", "spouse_gender"],
         ]
 
+    def test_no_dependencies_are_selected_when_replacement_is_off(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada"], "gender": ["F"]})
+        enhancer, transport = _enhancer([_classifications({"first_name": "first_name", "gender": "gender"})])
+
+        classified = enhancer.classify_and_plan(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                group_column=None,
+                protected_columns=frozenset(),
+                column_profiles=_profile_columns(dataframe),
+                select_dependencies=False,
+            )
+        )
+
+        assert [spec.depends_on for spec in classified.plan.columns_to_replace] == [[]]
+        assert len(transport.calls) == 1
+
     def test_dependency_answer_cannot_choose_two_sources_of_one_entity_type(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada"], "gender": ["F"], "spouse_gender": ["M"]})
         enhancer, transport = _enhancer(

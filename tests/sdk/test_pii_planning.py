@@ -223,8 +223,9 @@ def test_plan_columns_with_replacement_off_keeps_replace_as_written(tmp_path: Pa
     assert (off["email"].replace, off["doctor"].replace) == (True, False)
     for name in columns:
         assert (off[name].categorical, off[name].evaluate_quality) == (on[name].categorical, on[name].evaluate_quality)
-    # No sampler is needed with replacement off, so no mapping is asked for.
-    assert off["email"].sampler_values == {}
+    # No run chose the dependencies or the value mapping, so a later run that replaces does.
+    assert (off["email"].depends_on, off["email"].sampler_values) == ("auto", "auto")
+    assert off["doctor"].depends_on == []
 
 
 def test_replace_pii_resolves_and_writes_the_complete_input(tmp_path: Path) -> None:
