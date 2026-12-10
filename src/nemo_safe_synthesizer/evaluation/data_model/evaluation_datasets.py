@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...artifacts.analyzers.field_features import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT, DEFAULT_SQS_REPORT_COLUMNS
+from ...data_processing.dataset_profile import DatasetProfile, apply_value_types, build_profile, converts_text
 from ...evaluation.data_model.evaluation_field import EvaluationField
 from ...evaluation.statistics import stats
 from ...observability import get_logger
@@ -44,6 +45,13 @@ class EvaluationDatasets(BaseModel):
 
     column_statistics: dict[str, ColumnStatistics] | None = Field(
         default=None, description="Per-column PII entity counts and transform metadata."
+    )
+    dataset_profile: DatasetProfile | None = Field(
+        default=None,
+        description=(
+            "The job's dataset profile. Columns it lacks, or every column when it is None, are profiled from the "
+            "training data."
+        ),
     )
     evaluation_fields: list[EvaluationField] = Field(
         default=list(), description="Per-column evaluation metadata and distribution scores."
@@ -108,15 +116,22 @@ class EvaluationDatasets(BaseModel):
         EvaluationDatasets.check_dataframe(self.training, "Training")
         EvaluationDatasets.check_dataframe(self.synthetic, "Synthetic")
 
+        # Every column's type comes from the profile; columns it lacks are profiled from the training data.
+        self.training, self.synthetic, self.test, self.dataset_profile = EvaluationDatasets.profile_frames(
+            self.training, self.synthetic, self.test, self.dataset_profile
+        )
+
         # Make all the evaluation fields.
         column_statistics: dict[str, ColumnStatistics] = self.column_statistics if self.column_statistics else dict()
         evaluation_fields: list[EvaluationField] = []
         for col in self.training.columns:
+            # Datetimes are written with the column's pattern, so the report shows values as the input wrote them.
+            profile = self.dataset_profile[str(col)]
             evaluation_fields.append(
                 EvaluationField.from_series(
                     name=col,
-                    training=self.training[col],
-                    synthetic=self.synthetic[col],
+                    training=profile.format_datetimes(self.training[col]),
+                    synthetic=profile.format_datetimes(self.synthetic[col]),
                     column_statistics=column_statistics.get(col),
                 )
             )
@@ -133,6 +148,32 @@ class EvaluationDatasets(BaseModel):
 
         self.evaluation_fields = evaluation_fields
         return self
+
+    @staticmethod
+    def profile_frames(
+        training: pd.DataFrame,
+        synthetic: pd.DataFrame,
+        test: pd.DataFrame | None,
+        dataset_profile: DatasetProfile | None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
+        """Profile the training columns ``dataset_profile`` lacks, and convert their text in every frame.
+
+        Types come from the training data, as a job's profile comes from its input. A column the
+        profile lacks whose text becomes numbers or datetimes (``converts_text``), such as numbers
+        written as text in a DataFrame passed in directly, is converted in the training, synthetic
+        and test frames alike, so all three hold values of its value type. A synthetic or test
+        column with a value that doesn't convert, such as ``oops`` in a DECIMAL column, stays as
+        written. Every other column is left as it is, so labels such as ``1`` and ``"1"`` stay apart.
+
+        Returns:
+            The training, synthetic and test frames, and a profile of every training column.
+        """
+        new = [str(name) for name in training.columns if dataset_profile is None or str(name) not in dataset_profile]
+        training, profile = build_profile(training, dataset_profile)
+        added = DatasetProfile(columns=[profile[name] for name in new if converts_text(profile[name])])
+        synthetic = _convert_if_every_value_converts(synthetic, added)
+        test = None if test is None else _convert_if_every_value_converts(test, added)
+        return training, synthetic, test, profile
 
     @staticmethod
     def subsample_columns(
@@ -232,6 +273,7 @@ class EvaluationDatasets(BaseModel):
         cols: int = DEFAULT_SQS_REPORT_COLUMNS,
         mandatory_columns: list[str] | None = None,
         enable_sampling: bool = True,
+        dataset_profile: DatasetProfile | None = None,
     ) -> EvaluationDatasets:
         """Build an ``EvaluationDatasets`` with optional column/row subsampling.
 
@@ -248,6 +290,8 @@ class EvaluationDatasets(BaseModel):
             cols: Target column count for subsampling.
             mandatory_columns: Columns to always include in subsampling.
             enable_sampling: When ``False``, skip all subsampling.
+            dataset_profile: The job's dataset profile. Columns it lacks, or every column when it is
+                None, are profiled from ``training``.
 
         Returns:
             A fully initialized ``EvaluationDatasets``.
@@ -264,5 +308,22 @@ class EvaluationDatasets(BaseModel):
             training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic, rows)
 
         return EvaluationDatasets(
-            training=training, synthetic=synthetic, test=test, column_statistics=column_statistics
+            training=training,
+            synthetic=synthetic,
+            test=test,
+            column_statistics=column_statistics,
+            dataset_profile=dataset_profile,
         )
+
+
+def _convert_if_every_value_converts(frame: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
+    """Return ``frame`` with ``profile``'s columns in their value types, keeping as written any column that would lose a value.
+
+    ``apply_value_types`` leaves a value that doesn't convert, such as ``oops`` in a DECIMAL
+    column, blank; that column is kept as written instead, so no present value is lost.
+    """
+    converted = apply_value_types(frame, profile)
+    for name in frame.columns:
+        if str(name) in profile and (converted[name].isna() & frame[name].notna()).any():
+            converted[name] = frame[name]
+    return converted

@@ -79,6 +79,8 @@ __all__ = [
     "ValueType",
     "MissingText",
     "apply_value_types",
+    "build_profile",
+    "converts_text",
     "column_as_text",
     "datetimes_to_text",
     "format_datetimes",
@@ -123,6 +125,7 @@ _DECIMAL_KIND = "object[decimal]"
 _BOOL_KIND = "object[bool]"
 _BOOL_CATEGORY = "category[bool]"
 _BOOL_DTYPES = ("bool", "boolean", _BOOL_KIND, _BOOL_CATEGORY)
+_NESTED_TYPES = (list, dict, set, tuple, np.ndarray)
 
 
 class ValueType(StrEnum):
@@ -427,6 +430,63 @@ def read_columns(
         del series
     result = pd.DataFrame(converted, index=index)
     return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
+
+
+def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tuple[pd.DataFrame, DatasetProfile]:
+    """Return ``df`` with the text columns ``profile`` lacks converted, and a profile of every column.
+
+    Columns ``profile`` lacks, or every column when there is no profile, get value type detection
+    (``read_columns``). Text columns are read with the text rules, so a column of numbers
+    written as text is INTEGER or DECIMAL. Used when evaluation or training runs on DataFrames
+    outside a full job, or on columns added after load.
+
+    Args:
+        df: The data to profile.
+        profile: The saved profile of the job, if any.
+
+    Returns:
+        A pair: ``df`` with each column ``profile`` lacks whose text its new value type reads as
+        numbers or datetimes (``converts_text``) converted, such as ``"10"`` to ``Int64`` 10, while
+        every other column keeps its values; and a profile with one entry per column of ``df``, in
+        ``df``'s column order.
+    """
+    missing = [name for name in df.columns if profile is None or str(name) not in profile]
+    built = DatasetProfile(columns=[])
+    result = df
+    if missing:
+        converted, built = read_columns(_nested_values_as_text(df[missing]), from_text=False)
+        result = df.copy(deep=False)
+        for name in missing:
+            if converts_text(built[str(name)]):
+                result[name] = converted[name]
+    columns = []
+    for name in df.columns:
+        column = profile.get(str(name)) if profile is not None else None
+        columns.append(column if column is not None else built[str(name)])
+    return result, DatasetProfile(columns=columns)
+
+
+def converts_text(column: ColumnProfile) -> bool:
+    """Return whether ``column`` holds text that its value type reads as numbers or datetimes.
+
+    Such a column, like ``"10"`` in a DataFrame passed in directly, must be converted before its
+    values are compared as its type. Other columns' values already fit their type, or stay text.
+    """
+    return column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL, ValueType.DATETIME)
+
+
+def _nested_values_as_text(df: pd.DataFrame) -> pd.DataFrame:
+    """Return ``df`` with lists, dicts and arrays written as text, so their columns can be counted.
+
+    Such values, as in chat transcripts read from JSONL, can't be hashed, so their columns could
+    otherwise not be profiled. As text they are TEXT columns.
+    """
+    result = df.copy(deep=False)
+    for name in df.columns:
+        values = df[name]
+        if values.dtype == object and any(isinstance(value, _NESTED_TYPES) for value in values):
+            result[name] = values.map(lambda value: str(value) if isinstance(value, _NESTED_TYPES) else value)
+    return result
 
 
 def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
