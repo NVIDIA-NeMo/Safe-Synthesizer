@@ -108,6 +108,7 @@ __all__ = [
     "finalize_profile",
     "format_for_output",
     "missing_text_values",
+    "quality_skip_reason",
     "read_columns",
     "read_saved_profile",
     "restore_input_dtypes",
@@ -525,7 +526,8 @@ def finalize_profile(
 
     ``evaluate_quality`` is false for EMPTY and NESTED columns, identifier-like columns (see
     ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
-    DATETIME columns that aren't categorical; true otherwise. Replacement plays no part.
+    DATETIME columns that aren't categorical; true otherwise. Replacement plays no part (see
+    ``quality_skip_reason``).
 
     Args:
         profile: The profile value type detection (``read_columns``) made of the data.
@@ -543,7 +545,7 @@ def finalize_profile(
         decided = column.model_copy(
             update={"entity_type": entity_type, "replace": replace, "categorical": is_categorical}
         )
-        columns.append(decided.model_copy(update={"evaluate_quality": _evaluate_quality(decided)}))
+        columns.append(decided.model_copy(update={"evaluate_quality": quality_skip_reason(decided) is None}))
     return profile.model_copy(update={"columns": columns})
 
 
@@ -630,15 +632,25 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
     return column.value_type == ValueType.INTEGER and stats.unique_count <= MAX_INTEGER_CATEGORIES
 
 
-def _evaluate_quality(column: ColumnProfile) -> bool:
-    """Return whether the quality metrics score a column; see ``finalize_profile`` for the rules."""
-    if column.value_type in (ValueType.EMPTY, ValueType.NESTED) or column.entity_type in IDENTIFIER_ENTITY_TYPES:
-        return False
-    if column.value_type == ValueType.TEXT:
-        return column.categorical or column.entity_type == EntityType.FREE_TEXT
-    if column.value_type == ValueType.DATETIME:
-        return column.categorical
-    return True
+def quality_skip_reason(column: ColumnProfile) -> str | None:
+    """Return why the quality metrics don't score a column by default, or ``None`` when they do.
+
+    ``finalize_profile`` sets ``evaluate_quality`` to whether this returns ``None``. The first rule
+    that matches gives the reason: EMPTY columns, NESTED columns, identifier-like columns (see
+    ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
+    DATETIME columns that aren't categorical. Replacement plays no part.
+    """
+    if column.value_type == ValueType.EMPTY:
+        return "Every value is missing"
+    if column.value_type == ValueType.NESTED:
+        return "Holds lists or objects, which no quality metric compares"
+    if column.entity_type in IDENTIFIER_ENTITY_TYPES:
+        return f"Identifier-like entity type: {column.entity_type.value}"
+    if column.value_type == ValueType.TEXT and not (column.categorical or column.entity_type == EntityType.FREE_TEXT):
+        return "Text that is neither categorical nor free text"
+    if column.value_type == ValueType.DATETIME and not column.categorical:
+        return "Dates aren't scored unless the column is categorical"
+    return None
 
 
 def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:

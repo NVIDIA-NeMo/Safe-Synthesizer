@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.artifacts.base.fields import FieldType
+from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
     EntityType,
@@ -19,9 +20,11 @@ from nemo_safe_synthesizer.config.replace_pii import (
 )
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    ColumnProfile,
     DatasetProfile,
     build_profile,
     finalize_profile,
+    quality_skip_reason,
     read_columns,
 )
 from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
@@ -177,6 +180,29 @@ class TestEvaluateQuality:
         profile = _finalize({"id": list(range(100))}, plan=plan)
         assert profile["id"].entity_type == "unique_identifier"
         assert not profile["id"].evaluate_quality
+
+    @pytest.mark.parametrize(
+        ("value_type", "entity_type", "categorical", "reason"),
+        [
+            (ValueType.EMPTY, EntityType.OTHER, False, "Every value is missing"),
+            (ValueType.NESTED, EntityType.OTHER, False, "Holds lists or objects, which no quality metric compares"),
+            (
+                ValueType.INTEGER,
+                EntityType.UNIQUE_IDENTIFIER,
+                False,
+                "Identifier-like entity type: unique_identifier",
+            ),
+            (ValueType.TEXT, EntityType.OTHER, False, "Text that is neither categorical nor free text"),
+            (ValueType.DATETIME, EntityType.OTHER, False, "Dates aren't scored unless the column is categorical"),
+            (ValueType.TEXT, EntityType.OTHER, True, None),
+            (ValueType.TEXT, EntityType.FREE_TEXT, False, None),
+            (ValueType.DATETIME, EntityType.OTHER, True, None),
+            (ValueType.INTEGER, EntityType.OTHER, False, None),
+        ],
+    )
+    def test_skip_reason(self, value_type, entity_type, categorical, reason):
+        column = ColumnProfile(name="c", value_type=value_type, entity_type=entity_type, categorical=categorical)
+        assert quality_skip_reason(column) == reason
 
 
 @pytest.mark.unit
