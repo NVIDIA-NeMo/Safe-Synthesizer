@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from enum import Enum, auto
 from typing import Any
 
@@ -18,9 +17,8 @@ from ..config.parameters import SafeSynthesizerParameters
 from ..config.time_series import TimeSeriesParameters
 from ..config.types import AUTO_STR
 from ..defaults import PSEUDO_GROUP_COLUMN
-from ..errors import DataError, ParameterError
+from ..errors import DataError, InternalError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
-from .actions.utils import guess_datetime_format
 from .dataset_profile import strptime_pattern
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .timeseries_utils import stable_sort_within_groups
@@ -274,24 +272,22 @@ def _add_elapsed_time_column(
 
 
 def _detect_elapsed_seconds_format(data: pd.DataFrame, ts_config: TimeSeriesParameters, timestamp_col: str) -> bool:
-    """Return whether the timestamp column should be interpreted as elapsed seconds."""
+    """Return whether the timestamp column holds elapsed seconds, checking its values when it does.
+
+    The format comes from the column's settings in ``data.columns`` (see ``_column_timestamp_format``):
+    an INTEGER or DECIMAL timestamp column holds elapsed seconds.
+    """
+    if ts_config.timestamp_format != "elapsed_seconds":
+        return False
     column = data[timestamp_col]
-
-    if ts_config.timestamp_format == "elapsed_seconds":
-        _validate_elapsed_seconds_column(column, timestamp_col)
-        if not pd.api.types.is_numeric_dtype(column):
-            raise TimeSeriesParameterValidationError(
-                TimeSeriesValidationReason.TIMESTAMP_ELAPSED_NON_NUMERIC,
-                f"timestamp_format='elapsed_seconds' requires timestamp column "
-                f"'{timestamp_col}' to be numeric, but got dtype '{column.dtype}'.",
-            )
-        return True
-
-    if ts_config.timestamp_format is None and pd.api.types.is_integer_dtype(column):
-        _validate_elapsed_seconds_column(column, timestamp_col)
-        return True
-
-    return False
+    _validate_elapsed_seconds_column(column, timestamp_col)
+    if not pd.api.types.is_numeric_dtype(column):
+        raise TimeSeriesParameterValidationError(
+            TimeSeriesValidationReason.TIMESTAMP_ELAPSED_NON_NUMERIC,
+            f"The timestamp column '{timestamp_col}' holds elapsed seconds, so it must be numeric, "
+            f"but its dtype is '{column.dtype}'.",
+        )
+    return True
 
 
 def _validate_elapsed_seconds_column(column: pd.Series, timestamp_col: str) -> None:
@@ -299,8 +295,8 @@ def _validate_elapsed_seconds_column(column: pd.Series, timestamp_col: str) -> N
     if pd.api.types.is_bool_dtype(column):
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID,
-            f"timestamp_format='elapsed_seconds' requires timestamp column '{timestamp_col}' "
-            "to contain numeric elapsed seconds, not boolean values.",
+            f"The timestamp column '{timestamp_col}' holds elapsed seconds, so it must hold numbers, "
+            "not boolean values.",
         )
 
     invalid_mask = column.isna()
@@ -310,8 +306,7 @@ def _validate_elapsed_seconds_column(column: pd.Series, timestamp_col: str) -> N
     if bool(invalid_mask.any()):
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID,
-            f"timestamp_format='elapsed_seconds' requires timestamp column '{timestamp_col}' "
-            "to contain finite elapsed-second values.",
+            f"The timestamp column '{timestamp_col}' holds elapsed seconds, so every value must be a finite number.",
         )
 
 
@@ -322,8 +317,7 @@ def _convert_timestamps(
     """Return the data with the timestamp column as datetimes, and the format training writes it with.
 
     A job keeps a DATETIME timestamp column as datetimes, so they are used as they are. Only a
-    timestamp column of text, which value type detection didn't read as dates, is parsed, with
-    the ``timestamp_format`` the user set.
+    timestamp column of text is parsed, with the timestamp column's pattern in ``data.columns``.
     """
     if len(df) == 0:
         raise TimeSeriesDataValidationError(
@@ -331,44 +325,12 @@ def _convert_timestamps(
         )
 
     timestamp_col = ts_config.timestamp_column
-    if timestamp_col is None:
-        raise TimeSeriesParameterValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_NOT_FOUND,
-            "timestamp_column must be set before inferring timestamp format.",
-        )
-
-    first_timestamp = df[timestamp_col].iloc[0]
     timestamp_format = ts_config.timestamp_format
+    if timestamp_col is None or timestamp_format is None:
+        raise InternalError("the timestamp column and its format must be resolved before timestamps are parsed")
 
     if pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
-        if timestamp_format is None:
-            raise TimeSeriesParameterValidationError(
-                TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-                f"Timestamp column '{timestamp_col}' holds datetimes but has no timestamp_format to write them "
-                f"with. Set timestamp_format (e.g. '%Y-%m-%d %H:%M:%S').",
-            )
         return df, timestamp_format
-
-    if timestamp_format is None:
-        # A job sets the format from the dataset profile (``SafeSynthesizer._use_profile_timestamp_format``)
-        # when value type detection read the column as dates, so no format here means it didn't.
-        raise TimeSeriesParameterValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-            f"Timestamp column '{timestamp_col}' was not read as dates or times "
-            f"(first value: '{first_timestamp}'). "
-            f"If the column contains numeric elapsed time values, set timestamp_format='elapsed_seconds'. "
-            f"Otherwise, set timestamp_format to the column's format (e.g. '%Y-%m-%d %H:%M:%S').",
-        )
-    try:
-        datetime.strptime(str(first_timestamp), timestamp_format)
-    except ValueError as exc:
-        inferred_format = guess_datetime_format(str(first_timestamp))
-        suggestion = f" Did you mean: '{inferred_format}'?" if inferred_format is not None else ""
-        raise TimeSeriesParameterValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-            f"Provided timestamp_format '{timestamp_format}' does not match the data. "
-            f"First timestamp value: '{first_timestamp}'.{suggestion}",
-        ) from exc
 
     df[timestamp_col] = pd.to_datetime(df[timestamp_col], format=timestamp_format, errors="coerce")
 
@@ -376,8 +338,8 @@ def _convert_timestamps(
     if nat_count > 0:
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
-            f"Failed to parse {nat_count} timestamp values using format "
-            f"'{timestamp_format}'. Please check your data or provide a valid timestamp_format.",
+            f"Failed to parse {nat_count} values of the timestamp column '{timestamp_col}' with its pattern "
+            f"'{timestamp_format}'. Check the data, or set the column's pattern in data.columns.",
         )
 
     return df, timestamp_format
@@ -574,7 +536,7 @@ def _inspect_time_series_data(
         Normalized data and the group statistics used by later decisions.
     """
     working_df, group_by_col = _resolve_group_column(data, config)
-    ts_config = _with_column_timestamp_format(config)
+    ts_config = _with_column_timestamp_format(config, working_df.columns)
     timestamp_col = ts_config.timestamp_column
     if timestamp_col is None:
         working_df, timestamp_col = _add_elapsed_time_column(
@@ -674,34 +636,46 @@ def _resolve_timestamp_order_columns(config: SafeSynthesizerParameters) -> None:
         config.data.order_training_examples_by = ts_config.timestamp_column
 
 
-def _column_timestamp_format(config: SafeSynthesizerParameters, column: str | None) -> str | None:
-    """Return the timestamp format the timestamp column's settings in ``data.columns`` give, or None.
+def _column_timestamp_format(config: SafeSynthesizerParameters, column: str) -> str:
+    """Return the timestamp format the timestamp column's settings in ``data.columns`` give.
 
     A DATETIME column's ``pattern`` is its strftime format, found by value type detection or set by
-    the user, so the format is never guessed from the first timestamp. An INTEGER or DECIMAL column
-    holds elapsed seconds. A column without settings, as when no profile was made, is left to inference.
+    the user, so the format is never guessed from the values. An INTEGER or DECIMAL column holds
+    elapsed seconds.
+
+    Raises:
+        InternalError: If the column's settings aren't resolved yet; columns are resolved first.
+        TimeSeriesParameterValidationError: If the column is neither dates with a pattern nor numbers.
     """
-    if column is None or column not in config.data.columns:
-        return None
-    settings = config.data.columns[column]
+    settings = config.data.columns.get(column)
+    if settings is None or settings.value_type == AUTO_STR:
+        raise InternalError(f"data.columns.{column} must be resolved before time-series validation")
     if settings.value_type == ValueType.DATETIME and isinstance(settings.pattern, str) and settings.pattern != AUTO_STR:
         return strptime_pattern(settings.pattern)
     if settings.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         return "elapsed_seconds"
-    return None
+    raise TimeSeriesParameterValidationError(
+        TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
+        f"The timestamp column '{column}' is read as {settings.value_type}; a timestamp column must be dates, "
+        "with a pattern, or numbers of elapsed seconds. Set its value_type and pattern in data.columns.",
+    )
 
 
-def _with_column_timestamp_format(config: SafeSynthesizerParameters) -> TimeSeriesParameters:
+def _with_column_timestamp_format(
+    config: SafeSynthesizerParameters, data_columns: Iterable[object]
+) -> TimeSeriesParameters:
     """Return ``config.data.time_series``, or a copy whose format comes from the timestamp column's settings.
 
     A format already resolved on the time-series settings wins; the caller's settings are never changed.
     """
     ts_config = config.data.time_series
-    if ts_config.timestamp_format is not None:
-        return ts_config
+    if (
+        ts_config.timestamp_format is not None
+        or ts_config.timestamp_column is None
+        or ts_config.timestamp_column not in set(data_columns)
+    ):
+        return ts_config  # a missing timestamp column is reported with the other column checks
     column_format = _column_timestamp_format(config, ts_config.timestamp_column)
-    if column_format is None:
-        return ts_config
     resolved = ts_config.model_copy()
     resolved.timestamp_format = column_format
     return resolved
