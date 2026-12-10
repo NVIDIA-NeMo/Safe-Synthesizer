@@ -66,6 +66,20 @@ class TestValueTypeOverrides:
         assert profile["code"].value_type == ValueType.TEXT
         assert list(df["code"]) == ["0012", "12", "7"]
 
+    def test_nested_on_a_text_column_is_a_config_error(self):
+        with pytest.raises(ParameterError, match=r"notes\.value_type is nested, but the column holds text"):
+            _read({"notes": ["a", "b"]}, {"notes": {"value_type": "nested"}})
+
+    def test_a_pii_entity_type_on_a_nested_column_is_a_config_error(self):
+        _, profile = read_columns(pd.DataFrame({"turns": [["hi", "there"], ["bye"]]}), from_text=False)
+        assert profile["turns"].value_type == ValueType.NESTED
+        with pytest.raises(ParameterError, match="full_name"):
+            resolve_column_settings(profile, _settings({"turns": {"entity_type": "full_name"}}))
+        settings, _ = resolve_column_settings(profile, {})
+        assert (settings["turns"].value_type, settings["turns"].entity_type) == (ValueType.NESTED, EntityType.OTHER)
+        with pytest.raises(ParameterError, match="replace: true on a column with value_type nested"):
+            resolve_column_settings(profile, _settings({"turns": {"replace": True}}))
+
     def test_a_strftime_pattern_reads_day_first_dates_without_a_locale(self):
         dates = ["03/04/2024", "04/05/2024", "01/02/2024"]  # day first or month first; no locale to tell
         _, detected = _read({"visit": dates})

@@ -407,7 +407,7 @@ column_classification:
 
 | Field | `auto` means | Values |
 |-------|--------------|--------|
-| `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime` or `empty`; a ZIP code with a leading zero stays `text` |
+| `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime`, `nested` or `empty`; a ZIP code with a leading zero stays `text`, and `nested` holds the lists and dicts of a JSONL or Parquet input, which no PII entity type allows |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](/user-guide/customize-pii-replacement#entity-types) |
 | `pattern` | Detected for dates and numbers; proposed by the LLM for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
 | `categorical` | From the entity type and the counts of distinct values | `true` makes generation keep to `enum_values` and evaluation compare each value's share |
@@ -434,6 +434,7 @@ entity type to `other`, and logs a warning.
 | Combination | Why |
 |-------------|-----|
 | `categorical: true` with `replace: true` | A replaced column holds only fake values, so there are no labels to keep |
+| `value_type: nested` with `replace: true` | PII replacement doesn't rewrite lists and dicts |
 | `enum_values` with `replace: true` | The listed values would be real data in the generation schema |
 | `enum_values` with `categorical: false` | `enum_values` makes a column categorical |
 | An entity type with a value type it can't have, such as `first_name` on an `integer` column | Names, emails and addresses are `text`; IDs, phone numbers and ZIP codes may be `integer`; dates of birth may be `datetime` |

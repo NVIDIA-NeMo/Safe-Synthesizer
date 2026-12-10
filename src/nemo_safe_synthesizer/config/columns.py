@@ -142,7 +142,10 @@ ENTITY_VALUE_TYPES: Mapping[EntityType, frozenset[ValueType]] = {
     EntityType.ORGANIZATION: _TEXT,
     EntityType.OTHER: frozenset(ValueType),
 }
-"""The value types each entity type allows. A ZIP code may be INTEGER when no value has a leading zero."""
+"""The value types each entity type allows. A ZIP code may be INTEGER when no value has a leading zero.
+
+No PII entity type allows NESTED: only ``other`` does, so a list or dict column is never replaced.
+"""
 
 
 class ColumnSettings(NSSBaseModel):
@@ -151,7 +154,7 @@ class ColumnSettings(NSSBaseModel):
     value_type: AutoStrL | ValueType = Field(
         default=AUTO_STR,
         description=(
-            "How the column's values are stored: text, integer, decimal, datetime or empty. auto detects it "
+            "How the column's values are stored: text, integer, decimal, datetime, nested or empty. auto detects it "
             "from the values: for example, a ZIP code with a leading zero, such as 02139, stays text. Set "
             "text to keep a column of digits, such as a code, from being read as a number."
         ),
@@ -362,6 +365,15 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         explain=lambda s: (
             "categorical: true on a replaced column; its values are all fake, so generation has no labels to keep. "
             "Remove categorical: true, or set replace: false"
+        ),
+    ),
+    BannedCombination(
+        name="nested_replaced",
+        fields=("value_type", "replace"),
+        applies=lambda s: s.value_type == ValueType.NESTED and s.replace is True,
+        explain=lambda s: (
+            "replace: true on a column with value_type nested; PII replacement doesn't rewrite lists and dicts. "
+            "Set replace: false, or drop the column from the data"
         ),
     ),
     BannedCombination(

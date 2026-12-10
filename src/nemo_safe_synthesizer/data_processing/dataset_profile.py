@@ -1280,6 +1280,11 @@ def _classify_with_settings(
         if not present.empty:
             raise ParameterError(f"{where}.value_type is empty, but the column has {len(present)} values")
         return ValueType.EMPTY, None, None
+    if wanted == ValueType.NESTED:
+        raise ParameterError(
+            f"{where}.value_type is nested, but the column holds text; nested columns are lists and dicts, as "
+            "JSONL and Parquet inputs hold them. Set value_type to text, or leave it auto"
+        )
     if present.empty:
         return ValueType.EMPTY, None, None
     if wanted == ValueType.DATETIME or (wanted == AUTO_STR and user_pattern is not None and "%" in user_pattern):
