@@ -108,23 +108,22 @@ out is inferred.
   ```
 
 - **Run without an LLM.** Set `column_classification.use_llm: false`. Only
-  rule-based classification runs. It finds emails, IP addresses, card numbers,
-  IDs, dates of birth and free text (see
-  [Column Classification](/user-guide/configuration#column-classification)), so set the
-  `entity_type` of other PII columns, such as names, yourself:
+  rule-based classification runs. It finds common PII by its values or a clear
+  column name (see [Column Classification](/user-guide/configuration#column-classification)),
+  so set the `entity_type` of any PII column it misses yourself, such as a
+  `doctor` column of names:
 
   ```yaml
   column_classification:
     use_llm: false
   data:
     columns:
-      full_name:
-        entity_type: full_name
+      doctor:
+        entity_type: full_name         # the rules don't know this name
         pattern: "{First} {Last}"
-      email:
-        entity_type: email
-        pattern: "{f}.{last}@{domain}"
-        depends_on: [full_name]
+      doctor_email:
+        pattern: "{f}.{last}@{domain}" # the rules find emails by their values
+        depends_on: [doctor]
   ```
 
 A column whose entity type you set is never sent to the LLM. Discovery matches

@@ -512,16 +512,27 @@ type. Rule-based classification always runs on every column whose
 whether PII replacement is on or off, because entity types also decide which
 columns are categorical and which are scored.
 
-The rules need no LLM. They find email addresses, IP addresses and card numbers
-by their values; free text, whose values average more than 2 spaces; IDs, whose
-name says ID, such as `patient_id` or `mrn`, and whose values no two rows share
-(no two groups, when `data.group_training_examples_by` is set); and dates of
-birth, date columns named like `dob`. Every other column is `other` until LLM
-classification revises it.
+The rules need no LLM, and they only fire on clear evidence; a column they
+aren't sure of is `other` until LLM classification revises it. In order, the
+first match wins:
+
+- **Values:** email addresses, IP addresses, card numbers that pass the Luhn
+  check, and UUIDs that no two rows share.
+- **Column names:** `first_name`, `middle_name`, `last_name`, `full_name`,
+  `street_address`, `city`, `state`, `zipcode`, `country`, `gender`,
+  `ethnic_background` and `national_id` from names such as `first_name`,
+  `surname`, `billing_address`, `zip_code`, `sex` or `passport_number`, when the
+  value type allows the entity type. A `phone` column must also hold phone
+  numbers, an `ssn` column 9-digit numbers such as `123-45-6789`, and an
+  `api_key` or `token` column key-like values.
+- **Free text:** values average more than 2 spaces.
+- **IDs:** a name that says ID, such as `patient_id` or `mrn`, and values no two
+  rows share (no two groups, when `data.group_training_examples_by` is set).
+  Dates of birth are date columns named like `dob`.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find emails, IP addresses, card numbers, IDs, dates of birth and free text; with `false`, set the `entity_type` of other PII columns, such as names, in `data.columns` |
+| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find common PII by its values or a clear column name; with `false`, set the `entity_type` of any PII column they miss, such as a `doctor` column of names, in `data.columns` |
 | `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 

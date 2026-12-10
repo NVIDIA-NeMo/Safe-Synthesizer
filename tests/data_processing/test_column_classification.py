@@ -70,11 +70,90 @@ class TestFreeText:
         assert _entity_types({"notes": notes})["notes"] is EntityType.FREE_TEXT
 
     def test_short_text_is_not(self):
-        assert _entity_types({"city": ["New York", "Paris"] * (ROWS // 2)})["city"] is EntityType.OTHER
+        assert _entity_types({"label": ["New York", "Paris"] * (ROWS // 2)})["label"] is EntityType.OTHER
+
+
+@pytest.mark.unit
+class TestColumnNames:
+    @pytest.mark.parametrize(
+        ("name", "entity_type"),
+        [
+            ("first_name", EntityType.FIRST_NAME),
+            ("FirstName", EntityType.FIRST_NAME),
+            ("fname", EntityType.FIRST_NAME),
+            ("middle_name", EntityType.MIDDLE_NAME),
+            ("surname", EntityType.LAST_NAME),
+            ("customer_full_name", EntityType.FULL_NAME),
+            ("billing_address", EntityType.STREET_ADDRESS),
+            ("street", EntityType.STREET_ADDRESS),
+            ("national_id", EntityType.NATIONAL_ID),
+            ("passport_number", EntityType.NATIONAL_ID),
+            ("city", EntityType.CITY),
+            ("state", EntityType.STATE),
+            ("province", EntityType.STATE),
+            ("zip_code", EntityType.ZIPCODE),
+            ("country", EntityType.COUNTRY),
+            ("passport_country", EntityType.COUNTRY),
+            ("sex", EntityType.GENDER),
+            ("Gender", EntityType.GENDER),
+            ("ethnicity", EntityType.ETHNIC_BACKGROUND),
+        ],
+    )
+    def test_a_name_gives_its_entity_type(self, name: str, entity_type: EntityType):
+        assert _entity_types({name: [f"Value{i}" for i in range(ROWS)]})[name] is entity_type
+
+    @pytest.mark.parametrize(
+        "name", ["name", "doctor", "patient_name", "order_state", "trace_id_text", "email_address", "ip_address"]
+    )
+    def test_names_that_are_not_clear_enough_are_other(self, name: str):
+        assert _entity_types({name: ["A", "B"] * (ROWS // 2)})[name] is EntityType.OTHER
+
+    def test_the_value_type_must_allow_the_entity_type(self):
+        assert _entity_types({"first_name": list(range(100, 100 + ROWS))})["first_name"] is EntityType.OTHER
+
+    def test_a_name_rule_runs_before_the_free_text_rule(self):
+        names = [f"Maria del Carmen de la Cruz {i}" for i in range(ROWS)]
+        assert _entity_types({"full_name": names})["full_name"] is EntityType.FULL_NAME
+
+    def test_a_unique_zip_code_is_not_an_id(self):
+        assert _entity_types({"zip_code": [f"{10000 + i}" for i in range(ROWS)]})["zip_code"] is EntityType.ZIPCODE
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [f"(555) 010-{i:04d}" for i in range(ROWS)],
+            [f"+1 555.010.{i:04d}" for i in range(ROWS)],
+            [5550100000 + i for i in range(ROWS)],
+        ],
+    )
+    def test_a_phone_column_needs_phone_numbers(self, values: list[object]):
+        assert _entity_types({"phone": values})["phone"] is EntityType.PHONE_NUMBER
+
+    def test_a_phone_column_of_other_values_is_other(self):
+        assert _entity_types({"phone_model": ["iPhone 15", "Pixel 8"] * (ROWS // 2)})["phone_model"] is EntityType.OTHER
+
+    @pytest.mark.parametrize("values", [[f"123-45-{i:04d}" for i in range(ROWS)], [123450000 + i for i in range(ROWS)]])
+    def test_an_ssn_column_holds_nine_digits_with_or_without_dashes(self, values: list[object]):
+        assert _entity_types({"ssn": values})["ssn"] is EntityType.NATIONAL_ID
+
+    def test_an_ssn_column_of_other_values_is_other(self):
+        assert _entity_types({"ssn_verified": ["yes", "no"] * (ROWS // 2)})["ssn_verified"] is EntityType.OTHER
+
+    def test_an_api_key_column_needs_keys(self):
+        keys = [f"sk-{i:04d}abcdefghijklmnop" for i in range(ROWS)]
+        assert _entity_types({"api_key": keys})["api_key"] is EntityType.API_KEY
+        assert _entity_types({"token_count_label": ["low", "high"] * (ROWS // 2)})["token_count_label"] is (
+            EntityType.OTHER
+        )
 
 
 @pytest.mark.unit
 class TestIdentifiers:
+    def test_unique_uuids_are_ids_whatever_the_name(self):
+        values = [f"123e4567-e89b-12d3-a456-{i:012d}" for i in range(ROWS)]
+        assert _entity_types({"ref_token_x": values})["ref_token_x"] is EntityType.UNIQUE_IDENTIFIER
+        assert _entity_types({"session": values[:2] * (ROWS // 2)})["session"] is EntityType.OTHER
+
     @pytest.mark.parametrize("name", ["patient_id", "patientID", "MRN", "order number", "account-key", "csn"])
     def test_unique_values_with_an_id_name_are_ids(self, name: str):
         assert _entity_types({name: [f"PT-{i:05d}" for i in range(ROWS)]})[name] is EntityType.UNIQUE_IDENTIFIER

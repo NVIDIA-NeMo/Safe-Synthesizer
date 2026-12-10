@@ -9,19 +9,28 @@ this module imports neither. LLM classification, when it runs, revises the answe
 ``pii_replacer.planning.resolver.resolve_columns``), and ``finalize_profile`` and
 ``column_settings.resolve_column_settings`` read them.
 
-The first rule that matches wins:
+The rules favor precision: a rule fires only on clear evidence, and a column no rule is sure of
+is ``other``, for LLM classification or the user to decide. The first rule that matches wins:
 
 1. EMPTY, NESTED and DECIMAL columns are ``other``. A DATETIME column is ``date_of_birth`` when
    its name says so, such as ``dob`` or ``birth_date``, with its pattern as the format, and
    ``other`` otherwise.
-2. Shapes: at least 90% of a sample of distinct values is an email address, an IPv4 or IPv6
-   address (TEXT columns), or a card number that passes the Luhn check (TEXT or INTEGER).
-3. Free text: a TEXT column whose values average more than 2 spaces is ``free_text``.
-4. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn`` or
+2. Value shapes, from the values alone: at least 90% of a sample of distinct values is an email
+   address, an IPv4 or IPv6 address (TEXT columns), or a card number that passes the Luhn check
+   (TEXT or INTEGER). A TEXT column of UUIDs that no two rows share is ``unique_identifier``.
+3. Column names (``NAME_RULES``): a name such as ``first_name``, ``street_address``, ``city`` or
+   ``gender`` gives that entity type, when the value type allows it. Where values could be
+   another kind of number, the values must also have the shape: a ``phone`` column holds phone
+   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789``.
+4. Free text: a TEXT column whose values average more than 2 spaces is ``free_text``.
+5. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn`` or
    ``order_number``, is ``unique_identifier`` when no value is shared: in grouped data, when each
    value belongs to one group, as a patient's ID repeats across their records. A row counter,
    such as ``Unnamed: 0``, is never an ID.
-5. Otherwise ``other``.
+6. Otherwise ``other``.
+
+Column names are read as lowercase words, split at separators and camelCase, so ``patientID``
+is the words ``patient`` and ``id``, and ``name`` below means those words joined by ``_``.
 
 Example:
     df, profile = read_columns(text, from_text=True)
@@ -32,6 +41,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Self
 
 import numpy as np
@@ -46,7 +56,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FREE_TEXT_MIN_MEAN_SPACES",
+    "NAME_RULES",
     "ColumnClassification",
+    "NameRule",
     "classify_columns",
     "row_counter_columns",
 ]
@@ -72,6 +84,24 @@ _IPV6_RE = re.compile(r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}")
 _HEX_LETTER_RE = re.compile(r"[A-Fa-f]")
 _CARD_RE = re.compile(r"(?:\d[ -]?){12,18}\d")
 _NON_DIGIT_RE = re.compile(r"\D")
+_UUID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+_PHONE_RE = re.compile(r"\+?[\d\s\-.()]+")
+_SSN_RE = re.compile(r"\d{3}-?\d{2}-?\d{4}")
+_API_KEY_RE = re.compile(r"[A-Za-z0-9_\-]{20,}")
+_API_KEY_PREFIXES = (
+    "sk-",
+    "pk-",
+    "rk-",
+    "ak-",
+    "ghp_",
+    "gho_",
+    "github_pat_",
+    "xoxb-",
+    "xoxp-",
+    "AKIA",
+    "ASIA",
+    "AIza",
+)
 _NAME_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 
@@ -129,7 +159,8 @@ def _classify(
     df: pd.DataFrame, column: ColumnProfile, *, group: str | None, is_row_counter: bool
 ) -> tuple[EntityType, str | None]:
     value_type = column.value_type
-    words = _name_words(column.name)
+    ordered = _name_words(column.name)
+    words, name = frozenset(ordered), "_".join(ordered)
     if value_type in (ValueType.EMPTY, ValueType.NESTED, ValueType.DECIMAL):
         return EntityType.OTHER, None
     if value_type == ValueType.DATETIME:
@@ -137,8 +168,15 @@ def _classify(
             return EntityType.DATE_OF_BIRTH, column.pattern
         return EntityType.OTHER, None
     values = df[column.name]
-    if shape := _shape(values, value_type):
+    sample = _sample(values)
+    if shape := _shape(sample, value_type):
         return shape, None
+    if value_type == ValueType.TEXT and _share(sample, _is_uuid) and _is_unique(df, column, group=group):
+        return EntityType.UNIQUE_IDENTIFIER, None
+    for rule in NAME_RULES:
+        if value_type in rule.value_types and rule.matches_name(name, words):
+            if rule.shape is None or _share(sample, rule.shape):
+                return rule.entity_type, None
     if value_type == ValueType.TEXT and _mean_spaces(values, column) > FREE_TEXT_MIN_MEAN_SPACES:
         return EntityType.FREE_TEXT, None
     if words & ID_NAME_WORDS and not is_row_counter and _is_unique(df, column, group=group):
@@ -146,11 +184,11 @@ def _classify(
     return EntityType.OTHER, None
 
 
-def _name_words(name: str) -> frozenset[str]:
+def _name_words(name: str) -> tuple[str, ...]:
     """Return a column name's lowercase words, split at separators and camelCase: ``patientID`` is patient, id."""
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
     spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
-    return frozenset(word for word in _NAME_SPLIT_RE.split(spaced.lower()) if word)
+    return tuple(word for word in _NAME_SPLIT_RE.split(spaced.lower()) if word)
 
 
 def _sample(values: pd.Series) -> list[str]:
@@ -159,14 +197,17 @@ def _sample(values: pd.Series) -> list[str]:
     return [value for value in distinct[:SHAPE_SAMPLE_SIZE] if value]
 
 
-def _shape(values: pd.Series, value_type: ValueType) -> EntityType | None:
+def _shape(sample: list[str], value_type: ValueType) -> EntityType | None:
     """Return the entity type whose shape at least ``SHAPE_MIN_SHARE`` of the sampled values have, or None."""
-    checks = _SHAPES.get(value_type, ())
-    sample = _sample(values) if checks else []
-    for entity_type, matches in checks:
-        if sample and sum(1 for value in sample if matches(value)) >= SHAPE_MIN_SHARE * len(sample):
+    for entity_type, matches in _SHAPES.get(value_type, ()):
+        if _share(sample, matches):
             return entity_type
     return None
+
+
+def _share(sample: list[str], matches: Callable[[str], bool]) -> bool:
+    """Return whether at least ``SHAPE_MIN_SHARE`` of the sampled values have the shape ``matches`` checks."""
+    return bool(sample) and sum(1 for value in sample if matches(value)) >= SHAPE_MIN_SHARE * len(sample)
 
 
 def _is_email(value: str) -> bool:
@@ -192,6 +233,31 @@ def _is_card_number(value: str) -> bool:
     return 13 <= len(digits) <= 19 and _passes_luhn(digits)
 
 
+def _is_uuid(value: str) -> bool:
+    return _UUID_RE.fullmatch(value) is not None
+
+
+def _is_phone_number(value: str) -> bool:
+    """Return whether ``value`` is 7 to 15 digits, optionally with ``+``, spaces, dashes, dots or parentheses."""
+    if _PHONE_RE.fullmatch(value) is None:
+        return False
+    return 7 <= len(_NON_DIGIT_RE.sub("", value)) <= 15
+
+
+def _is_ssn(value: str) -> bool:
+    """Return whether ``value`` is 9 digits, written as ``123-45-6789`` or ``123456789``."""
+    return _SSN_RE.fullmatch(value) is not None
+
+
+def _is_api_key(value: str) -> bool:
+    """Return whether ``value`` starts with a known key prefix, or is 20 or more letters and digits with both."""
+    if value.startswith(_API_KEY_PREFIXES):
+        return True
+    return (
+        _API_KEY_RE.fullmatch(value) is not None and any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
+    )
+
+
 def _passes_luhn(digits: str) -> bool:
     total = 0
     for position, character in enumerate(reversed(digits)):
@@ -212,6 +278,87 @@ _SHAPES: dict[ValueType, tuple[tuple[EntityType, Callable[[str], bool]], ...]] =
     ValueType.INTEGER: ((EntityType.CREDIT_DEBIT_CARD, _is_card_number),),
 }
 """The shapes each value type's columns are checked for, in order."""
+
+_TEXT = frozenset({ValueType.TEXT})
+_TEXT_OR_INTEGER = frozenset({ValueType.TEXT, ValueType.INTEGER})
+
+
+@dataclass(frozen=True)
+class NameRule:
+    """A column-name rule: the column gets ``entity_type`` when its name and value type match.
+
+    The name matches when it has a word in ``words``, equals one of ``names``, or contains one of
+    ``contains``, and contains none of ``excludes``. With ``shape``, at least ``SHAPE_MIN_SHARE``
+    of the sampled values must also have that shape.
+    """
+
+    entity_type: EntityType
+    value_types: frozenset[ValueType]
+    words: frozenset[str] = frozenset()
+    names: frozenset[str] = frozenset()
+    contains: tuple[str, ...] = ()
+    excludes: tuple[str, ...] = ()
+    shape: Callable[[str], bool] | None = None
+
+    def matches_name(self, name: str, words: frozenset[str]) -> bool:
+        """Return whether a column name, as ``_``-joined lowercase words and as a set of them, matches."""
+        if any(part in name for part in self.excludes):
+            return False
+        return bool(words & self.words) or name in self.names or any(part in name for part in self.contains)
+
+
+NAME_RULES: tuple[NameRule, ...] = (
+    NameRule(
+        EntityType.FIRST_NAME, _TEXT, names=frozenset({"fname"}), contains=("first_name", "firstname", "given_name")
+    ),
+    NameRule(EntityType.MIDDLE_NAME, _TEXT, names=frozenset({"mname"}), contains=("middle_name", "middlename")),
+    NameRule(
+        EntityType.LAST_NAME,
+        _TEXT,
+        names=frozenset({"lname"}),
+        contains=("last_name", "lastname", "surname", "family_name"),
+    ),
+    NameRule(EntityType.FULL_NAME, _TEXT, contains=("full_name", "fullname")),
+    NameRule(
+        EntityType.STREET_ADDRESS,
+        _TEXT,
+        words=frozenset({"addr"}),
+        contains=("address", "street"),
+        excludes=("ip_address", "ipaddress", "email", "mac_address", "web_address"),
+    ),
+    NameRule(
+        EntityType.PHONE_NUMBER,
+        _TEXT_OR_INTEGER,
+        words=frozenset({"phone", "mobile", "telephone", "fax"}),
+        shape=_is_phone_number,
+    ),
+    NameRule(
+        EntityType.NATIONAL_ID,
+        _TEXT_OR_INTEGER,
+        words=frozenset({"ssn"}),
+        contains=("social_security", "socialsecurity"),
+        shape=_is_ssn,
+    ),
+    NameRule(
+        EntityType.NATIONAL_ID,
+        _TEXT_OR_INTEGER,
+        contains=("national_id", "nationalid", "passport_number", "passport_no", "passport_id", "tax_id", "taxid"),
+    ),
+    NameRule(
+        EntityType.API_KEY,
+        _TEXT,
+        words=frozenset({"token"}),
+        contains=("api_key", "apikey", "secret_key", "access_key"),
+        shape=_is_api_key,
+    ),
+    NameRule(EntityType.CITY, _TEXT, words=frozenset({"city", "town"})),
+    NameRule(EntityType.STATE, _TEXT, names=frozenset({"state"}), words=frozenset({"province"})),
+    NameRule(EntityType.ZIPCODE, _TEXT_OR_INTEGER, words=frozenset({"zip", "zipcode", "postcode", "postal"})),
+    NameRule(EntityType.COUNTRY, _TEXT, words=frozenset({"country"})),
+    NameRule(EntityType.GENDER, _TEXT_OR_INTEGER, names=frozenset({"sex"}), words=frozenset({"gender"})),
+    NameRule(EntityType.ETHNIC_BACKGROUND, _TEXT_OR_INTEGER, words=frozenset({"race", "ethnicity", "ethnic"})),
+)
+"""The column-name rules, checked in order after the value shapes and before the free-text rule."""
 
 
 def _mean_spaces(values: pd.Series, column: ColumnProfile) -> float:
