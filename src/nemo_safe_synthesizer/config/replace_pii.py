@@ -280,7 +280,10 @@ ENTITIES: tuple[Entity, ...] = (
         EntityType.FREE_TEXT,
         action=EntityAction.REPLACE_IN_TEXT,
         can_condition=False,
-        description="Free-form text, such as notes, comments or reviews, with or without personal details.",
+        description=(
+            "Text of several words that no other entity type fits, such as notes, comments, reviews, titles or "
+            "product descriptions, with or without personal details. A column repeating a few labels is other."
+        ),
     ),
     # Identify-only and may condition replacements.
     Entity(

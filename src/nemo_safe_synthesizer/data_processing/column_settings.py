@@ -80,7 +80,7 @@ class Classification:
     """What classification decided for the columns whose ``entity_type`` is ``auto``.
 
     ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
-    where it named an entity. ``patterns`` and ``depends_on`` hold LLM classification's proposals.
+    where it ran. ``patterns`` and ``depends_on`` hold LLM classification's proposals.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
@@ -90,9 +90,7 @@ class Classification:
     @classmethod
     def from_rules(cls, rules: Mapping[str, ColumnClassification]) -> Self:
         """Return the classification rule-based classification (``classify_columns``) made, before any LLM."""
-        return cls(
-            entity_types={name: item.entity_type for name, item in rules.items() if item.entity_type is not None}
-        )
+        return cls(entity_types={name: item.entity_type for name, item in rules.items()})
 
 
 def check_column_names(settings: Mapping[str, ColumnSettings], columns: Iterable[str]) -> None:
