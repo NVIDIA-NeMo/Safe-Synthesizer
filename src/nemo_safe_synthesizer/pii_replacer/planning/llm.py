@@ -840,7 +840,7 @@ class LLMPlanEnhancer(PlanEnhancer):
             if candidate.target_column not in discovery_input.fixed_dependencies
             and (candidate.source_column not in replaceable or candidate.source_column in targets)
         ]
-        if candidates:
+        if candidates and discovery_input.select_dependencies:
             plan = self._select_dependencies(plan, candidates, classified, discovery_input.dataframe)
         return ClassifiedPlan(classifications=tuple(classified), plan=plan)
 
