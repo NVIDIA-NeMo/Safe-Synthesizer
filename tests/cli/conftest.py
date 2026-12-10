@@ -19,8 +19,8 @@ def mock_workdir(tmp_path: Path) -> MagicMock:
     workdir.log_file = tmp_path / "run.log"
     workdir.output_file = tmp_path / "output.csv"
     workdir.source_dataset.path = tmp_path / "source"
-    workdir.source_dataset.training = tmp_path / "source" / "training.csv"
-    workdir.source_dataset.test = tmp_path / "source" / "test.csv"
+    workdir.source_dataset.training = tmp_path / "source" / "training.parquet"
+    workdir.source_dataset.test = tmp_path / "source" / "test.parquet"
     workdir.ensure_directories = MagicMock()
     workdir.phase_dir = MagicMock(return_value=tmp_path / "phase")
     return workdir

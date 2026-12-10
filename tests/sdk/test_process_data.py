@@ -1112,18 +1112,13 @@ class TestLoadFromSavePathHoldoutZero:
     """``load_from_save_path`` and ``process_data`` must handle holdout=0 gracefully.
 
     When ``holdout=0``, the train/test split returns ``test_df=None`` and no
-    test set is produced.  Previously, ``process_data`` would ``touch()`` an
-    empty ``test.csv``, and ``load_from_save_path`` would unconditionally call
-    ``pd.read_csv`` on it, raising ``EmptyDataError``.
+    test set is produced.
 
     These tests verify:
 
-    * ``process_data`` does not write ``test.csv`` when the holdout split
+    * ``process_data`` does not write ``test.parquet`` when the holdout split
       produces no test set.
-    * ``load_from_save_path`` succeeds when ``test.csv`` is absent (new runs
-      with ``holdout=0``).
-    * ``load_from_save_path`` succeeds when ``test.csv`` is an empty 0-byte
-      file (backward compatibility with runs created before the fix).
+    * ``load_from_save_path`` succeeds when ``test.parquet`` is absent.
     """
 
     def _prepare_workdir_no_holdout(
@@ -1153,7 +1148,7 @@ class TestLoadFromSavePathHoldoutZero:
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
     @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")
     @patch("nemo_safe_synthesizer.holdout.holdout.Holdout")
-    def test_process_data_no_test_csv_when_holdout_zero(
+    def test_process_data_no_test_split_when_holdout_zero(
         self,
         mock_holdout_cls,
         mock_resolver_cls,
@@ -1162,11 +1157,11 @@ class TestLoadFromSavePathHoldoutZero:
         fixture_workdir,
         fixture_sample_patient_dataframe,
     ):
-        """No ``test.csv`` is written when the holdout split yields no test set.
+        """No ``test.parquet`` is written when the holdout split yields no test set.
 
         Mocks ``Holdout.train_test_split`` to return ``(train_df, None)`` --
         the same value it returns for ``holdout=0`` -- and asserts that
-        ``process_data`` leaves the dataset directory without a ``test.csv``
+        ``process_data`` leaves the dataset directory without a ``test.parquet``
         file and keeps ``_test_df`` as ``None``.
         """
         train_split = fixture_sample_patient_dataframe.copy()
@@ -1186,7 +1181,7 @@ class TestLoadFromSavePathHoldoutZero:
         assert builder._test_df is None
 
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
-    def test_load_succeeds_without_test_csv(
+    def test_load_succeeds_without_test_split(
         self,
         mock_metadata_cls,
         tmp_path,
