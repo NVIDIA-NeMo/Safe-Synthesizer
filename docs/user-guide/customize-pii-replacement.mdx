@@ -156,12 +156,17 @@ another column's `depends_on`.
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
 | `free_text` | PII inside the text | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
-| `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
+| `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
-`other` means a column has no known meaning. A column the LLM classifies as an
-entity type its value type can't have, such as `first_name` for a column of
-numbers, keeps its value type and becomes `other`, with a warning.
+`unique_identifier` covers any ID of a person or a record, such as a patient,
+account, order or transaction number. `free_text` covers all free-form text,
+such as notes and reviews, with or without PII. There is no entity type for
+dates: a date column has the `datetime` value type, and only `date_of_birth`,
+which is replaced, is an entity type. `other` means a column has no known
+meaning. A column the LLM classifies as an entity type its value type can't
+have, such as `first_name` for a column of numbers, keeps its value type and
+becomes `other`, with a warning.
 
 ## Patterns
 
