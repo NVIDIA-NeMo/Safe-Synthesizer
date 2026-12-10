@@ -17,10 +17,11 @@ class ValueType(StrEnum):
     """Anything else, such as codes, names and free text. Stored as Python strings."""
 
     INTEGER = "integer"
-    """Whole numbers. Stored as pandas ``Int64``."""
+    """Whole numbers, plain or formatted such as ``$1,234``. Stored as pandas ``Int64``."""
 
     DECIMAL = "decimal"
-    """Decimal numbers. Stored as pandas ``Float64``; the pattern says how they are written."""
+    """Decimal numbers, plain or formatted such as ``$1,234.50`` or ``12%``. Stored as pandas ``Float64``; the
+    pattern says how they are written."""
 
     DATETIME = "datetime"
     """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
