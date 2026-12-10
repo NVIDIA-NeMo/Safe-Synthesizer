@@ -19,7 +19,7 @@ from ..config.types import AUTO_STR
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..errors import DataError, InternalError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
-from .dataset_profile import strptime_pattern
+from .actions.dates import strptime_pattern
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .timeseries_utils import stable_sort_within_groups
 from .validation import (
@@ -332,7 +332,7 @@ def _convert_timestamps(
     if pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
         return df, timestamp_format
 
-    df[timestamp_col] = pd.to_datetime(df[timestamp_col], format=timestamp_format, errors="coerce")
+    df[timestamp_col] = pd.to_datetime(df[timestamp_col], format=strptime_pattern(timestamp_format), errors="coerce")
 
     nat_count = int(df[timestamp_col].isna().sum())
     if nat_count > 0:
@@ -651,7 +651,7 @@ def _column_timestamp_format(config: SafeSynthesizerParameters, column: str) -> 
     if settings is None or settings.value_type == AUTO_STR:
         raise InternalError(f"data.columns.{column} must be resolved before time-series validation")
     if settings.value_type == ValueType.DATETIME and isinstance(settings.pattern, str) and settings.pattern != AUTO_STR:
-        return strptime_pattern(settings.pattern)
+        return settings.pattern
     if settings.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         return "elapsed_seconds"
     raise TimeSeriesParameterValidationError(
