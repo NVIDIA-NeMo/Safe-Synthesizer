@@ -105,9 +105,13 @@ We average the first two to provide an overall DPS. We do not factor PII Replay 
 
 This score measures resistance to membership inference attacks -- whether an attacker can tell if a specific record was in the training set. We simulate 360 attacks using a 5% holdout test set from the input data. The score reflects whether an attacker could infer membership above random chance by exploiting differences in the model's responses to training data versus unseen data. Low scores indicate potential memorization risk.
 
+The attack reads each column's role from the column profile, as attribute inference does: number columns that aren't categorical are scaled as numbers, free text is compared by meaning, and every other column, categorical numbers included, is encoded as a label.
+
 ### Attribute Inference Protection
 
 This score measures resistance to attribute inference attacks -- whether sensitive attributes can be predicted based on other attributes in the synthetic data. For a given attribute, a high score indicates that even when other attributes are known, the target attribute is difficult to predict.
+
+The attack reads each column's role from the column profile: categorical columns, dates and other text are compared by exact match, number columns that aren't categorical within a small tolerance, and free text by meaning.
 
 ### PII Replay
 
