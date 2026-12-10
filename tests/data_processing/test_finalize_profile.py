@@ -28,7 +28,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     read_columns,
 )
 from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
-from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import find_text_fields
+from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import column_roles
 from nemo_safe_synthesizer.evaluation.components.sqs_score import SQSScore
 from nemo_safe_synthesizer.evaluation.components.text_structure_similarity import TextStructureSimilarity
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
@@ -281,4 +281,5 @@ class TestEvaluationReadsTheProfile:
     def test_text_columns_keep_the_dataframe_labels(self):
         # The profile names columns as text; callers index df with its own labels.
         df = pd.DataFrame({0: NOTES, 1: ["red", "green"] * 50})
-        assert find_text_fields(df) == [0]
+        text, _, label = column_roles(df, None)
+        assert (text, label) == ([0], [1])
