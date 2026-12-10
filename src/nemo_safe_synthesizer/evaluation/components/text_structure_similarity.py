@@ -13,7 +13,7 @@ from ...config.parameters import SafeSynthesizerParameters
 from ...data_processing.dataset_profile import build_profile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
-from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType, field_type
+from ...evaluation.data_model.evaluation_field import EvaluationField, field_type
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...observability import get_logger
 
@@ -74,9 +74,7 @@ class TextStructureSimilarity(Component):
         evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
     ) -> TextStructureSimilarity:
         """Compute text structure similarity across all text columns."""
-        text_fields = [
-            f.name for f in evaluation_datasets.evaluation_fields if f.training_field_features.type == FieldType.TEXT
-        ]
+        text_fields = evaluation_datasets.get_text_columns()
 
         training_df = evaluation_datasets.training
         synthetic_df = evaluation_datasets.synthetic
@@ -123,6 +121,7 @@ class TextStructureSimilarity(Component):
 
             return TextStructureSimilarity(
                 score=text_statistic_score,
+                scored_columns=[str(field) for field in synthetic_statistics_dict],
                 training_statistics=training_statistics_dict,
                 synthetic_statistics=synthetic_statistics_dict,
             )

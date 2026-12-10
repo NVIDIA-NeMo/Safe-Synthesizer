@@ -159,3 +159,5 @@ def test_get_columns_of_type(fixture_training_df):
     )
     assert set(dataset.get_nominal_columns()) == set(["num_cat", "num_cat_Int64", "small_cat", "boolean"])
     assert dataset.get_text_columns() == ["text"]
+
+
