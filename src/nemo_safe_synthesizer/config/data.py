@@ -106,6 +106,8 @@ class DataParameters(Parameters):
         description=(
             "The dataset's locale, such as 'en_US' or 'de_DE'. When set, it decides whether a date column "
             "such as 01/02/2024 is read day first or month first. When unset, such a column is kept as text."
+            " It also picks the decimal and thousands separators of numbers such as $1,234.50; when unset, "
+            "numbers use '.' for decimals and ',' for thousands."
         ),
     )
 
