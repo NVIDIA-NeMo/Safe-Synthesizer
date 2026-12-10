@@ -450,8 +450,12 @@ class TestRoundTrips:
         df, profile = read_columns(text, from_text=True, missing_values=missing_text_values(["N/A"]))
         write_parquet(df, tmp_path / "training.parquet", metadata=profile.stored_form())
         settings = {
-            "day": ColumnSettings(entity_type=EntityType.DATE, categorical=False, replace=False, evaluate_quality=False),
-            "sex": ColumnSettings(entity_type=EntityType.GENDER, categorical=True, replace=False, evaluate_quality=True),
+            "day": ColumnSettings(
+                entity_type=EntityType.DATE, categorical=False, replace=False, evaluate_quality=False
+            ),
+            "sex": ColumnSettings(
+                entity_type=EntityType.GENDER, categorical=True, replace=False, evaluate_quality=True
+            ),
         }
 
         rebuilt = read_saved_profile(tmp_path / "training.parquet", settings)

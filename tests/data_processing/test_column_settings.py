@@ -17,13 +17,12 @@ from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.column_settings import (
     Classification,
     check_column_names,
-    computed_allowed_values,
     fill_allowed_values,
     replacement_plan,
     resolve_column_settings,
     with_sampler_values,
 )
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.dataset import computed_allowed_values, make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_BOUNDS_KEY,
