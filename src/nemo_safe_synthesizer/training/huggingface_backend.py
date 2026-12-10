@@ -737,7 +737,7 @@ class HuggingFaceBackend(TrainingBackend):
         training_df = dataset_to_pandas(self.training_dataset)
 
         self.params = AutoConfigResolver(
-            timestamps_as_text(training_df, self.params.time_series), self.params
+            timestamps_as_text(training_df, self.params.data.time_series), self.params
         ).resolve()
 
         # Process time series data (sort by timestamp, infer intervals, etc.)
