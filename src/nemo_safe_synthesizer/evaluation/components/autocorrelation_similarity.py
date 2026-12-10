@@ -282,7 +282,12 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
             "groups_only_in_training": missing_training,
             "groups_only_in_synthetic": missing_synthetic,
         }
-        return AutocorrelationSimilarity(score=score, details=details)
+        evaluated = {item["column"] for item in profiles}
+        return AutocorrelationSimilarity(
+            score=score,
+            scored_columns=[str(column) for column in datasets.training.columns if column in evaluated],
+            details=details,
+        )
 
     @staticmethod
     def _unavailable(
