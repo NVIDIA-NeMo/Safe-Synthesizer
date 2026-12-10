@@ -514,6 +514,29 @@ def test_pii_card_says_why_replay_was_not_run() -> None:
     assert "No PII was found" not in html
 
 
+def test_pii_card_keeps_the_detection_failure_when_replay_compares_whole_values(
+    fixture_training_df, fixture_synthetic_df
+) -> None:
+    config = SafeSynthesizerParameters(
+        replace_pii=None, evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False)
+    )
+    # The profile classifies email as PII, so replay compares its whole values without detection.
+    emails = [f"user{i}@example.com" for i in range(len(fixture_training_df))]
+
+    report = profiled_report(
+        training=fixture_training_df.assign(email=emails),
+        synthetic=fixture_synthetic_df.assign(email=emails[: len(fixture_synthetic_df)]),
+        config=config,
+        pii_replay_skipped_reason="PII could not be detected (no GPU)",
+    )
+
+    pii = _context(report)["pii_replacement"]
+    assert pii["groups"]
+    assert pii["replay_note"] == (
+        "PII detection didn't run, so replay compared whole values: PII could not be detected (no GPU)."
+    )
+
+
 def test_pii_card_says_no_pii_was_found_when_detection_found_none() -> None:
     report = _replacement_off_report({}, PIIReplay())
 
