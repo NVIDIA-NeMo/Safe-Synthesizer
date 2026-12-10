@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import json
 import math
 import random
 import re
@@ -68,9 +69,11 @@ from ..errors import DataError
 from ..observability import get_logger
 from .actions.dates import strftime_extra
 from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
+from .record_utils import read_parquet_metadata
 
 __all__ = [
     "DEFAULT_MISSING_TEXT",
+    "PROFILE_METADATA_KEY",
     "ColumnStats",
     "ColumnProfile",
     "DatasetProfile",
@@ -83,6 +86,7 @@ __all__ = [
     "format_for_output",
     "missing_text_values",
     "read_columns",
+    "read_saved_profile",
     "restore_input_dtypes",
     "retype_replaced_columns",
     "strptime_pattern",
@@ -225,7 +229,10 @@ class ColumnProfile(BaseModel):
         default=True,
         description="Whether the value type was decided from the text of the cells, rather than taken from the input.",
     )
-    stats: ColumnStats = Field(description="Counts of the column's values.")
+    stats: ColumnStats | None = Field(
+        default=None,
+        description="Counts of the column's values, read by classification; None in a profile rebuilt from a saved run.",
+    )
 
     def parse_datetimes(self, values: pd.Series) -> pd.Series:
         """Parse a DATETIME column's text with its pattern into pandas datetimes.
@@ -310,15 +317,43 @@ class DatasetProfile(BaseModel):
         """Return the named column's profile, or None when the dataset has no such column."""
         return next((column for column in self.columns if column.name == name), None)
 
-    def save(self, path: Path) -> None:
-        """Write the profile to ``path`` as JSON."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self.model_dump_json(indent=2))
+    def stored_form(self) -> dict[bytes, bytes]:
+        """Return how the saved records are stored, as Parquet schema metadata for ``write_parquet``.
 
-    @classmethod
-    def load(cls, path: Path) -> DatasetProfile:
-        """Read a profile written by ``save``."""
-        return cls.model_validate_json(path.read_text())
+        Saved with the training split: each column's value type, pattern, UTC offset,
+        input dtype and ``from_text``, and the missing texts. These describe the stored records: a
+        column PII replacement made TEXT is stored as TEXT. Entity types, flags and counts are left
+        out; see ``read_saved_profile``.
+        """
+        stored = self.model_dump(
+            mode="json",
+            include={"columns": {"__all__": set(_STORED_COLUMN_FIELDS)}, "missing_text": True},
+        )
+        return {PROFILE_METADATA_KEY: json.dumps(stored).encode()}
+
+
+PROFILE_METADATA_KEY = b"nemo_safe_synthesizer.dataset_profile"
+"""Parquet schema metadata key under which ``DatasetProfile.stored_form`` is saved."""
+
+_STORED_COLUMN_FIELDS = ("name", "value_type", "pattern", "utc_offset", "input_dtype", "from_text")
+
+
+def read_saved_profile(path: Path) -> DatasetProfile | None:
+    """Rebuild the dataset profile of a saved run from its training split.
+
+    The stored form saved in ``path``'s metadata gives how each column is stored. Entity types
+    and flags keep their defaults, and the profile has no counts, which only classification
+    reads, and that runs before a run is saved.
+
+    Args:
+        path: The run's ``training.parquet``.
+
+    Returns:
+        The profile, or None when ``path`` is missing or holds no stored form.
+    """
+    if not path.exists() or (stored := read_parquet_metadata(path, PROFILE_METADATA_KEY)) is None:
+        return None
+    return DatasetProfile.model_validate_json(stored)
 
 
 def missing_text_values(

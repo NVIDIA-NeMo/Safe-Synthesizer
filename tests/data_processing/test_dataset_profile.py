@@ -25,6 +25,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     format_for_output,
     missing_text_values,
     read_columns,
+    read_saved_profile,
     restore_input_dtypes,
     retype_replaced_columns,
 )
@@ -172,6 +173,7 @@ class TestStats:
     def test_counts(self) -> None:
         _, types = read_columns(pd.DataFrame({"c": ["a b", "a b", "c", "", "d e f"]}), from_text=True)
         stats = types["c"].stats
+        assert stats is not None
         assert (stats.non_null_count, stats.null_count, stats.unique_count, stats.singleton_count) == (4, 1, 3, 2)
         assert stats.mean_spaces == pytest.approx(1.0)
 
@@ -302,10 +304,19 @@ class TestRoundTrips:
         write_parquet(df, tmp_path / "split.parquet")
         pd.testing.assert_frame_equal(read_parquet(tmp_path / "split.parquet"), df)
 
-    def test_profile_save_and_load(self, tmp_path: Path) -> None:
-        _, types = read_columns(pd.DataFrame({"day": ["2024-01-15"]}), from_text=True)
-        types.save(tmp_path / "dataset_profile.json")
-        assert DatasetProfile.load(tmp_path / "dataset_profile.json") == types
+    def test_profile_is_saved_with_the_training_split(self, tmp_path: Path) -> None:
+        df, types = read_columns(pd.DataFrame({"day": ["2024-01-15", ""], "n": ["N/A", "1"]}), from_text=True)
+        write_parquet(df, tmp_path / "training.parquet", metadata=types.stored_form())
+        rebuilt = read_saved_profile(tmp_path / "training.parquet")
+        assert rebuilt == types.model_copy(
+            update={"columns": [column.model_copy(update={"stats": None}) for column in types.columns]}
+        )
+        pd.testing.assert_frame_equal(read_parquet(tmp_path / "training.parquet"), df)
+
+    def test_no_saved_profile(self, tmp_path: Path) -> None:
+        write_parquet(pd.DataFrame({"c": [1]}), tmp_path / "training.parquet")
+        assert read_saved_profile(tmp_path / "training.parquet") is None
+        assert read_saved_profile(tmp_path / "missing.parquet") is None
 
     def test_dates_write_back_as_input_text(self, tmp_path: Path) -> None:
         text = pd.DataFrame({"day": ["01/15/2024", ""], "at": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]})
@@ -387,26 +398,16 @@ class TestProfileShape:
             True,
         )
 
-    def test_json_round_trip_includes_every_field(self, tmp_path: Path) -> None:
+    def test_stored_form_leaves_out_flags_and_counts(self) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
         changed = profile.model_copy(
             update={
                 "columns": [profile["c"].model_copy(update={"entity_type": EntityType.GENDER, "categorical": True})]
             }
         )
-        changed.save(tmp_path / "dataset_profile.json")
-        loaded = DatasetProfile.load(tmp_path / "dataset_profile.json")
-        assert loaded == changed
-        assert (loaded["c"].entity_type, loaded["c"].categorical) == (EntityType.GENDER, True)
-
-    def test_older_file_without_later_fields_still_loads(self, tmp_path: Path) -> None:
-        _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
-        data = profile.model_dump(mode="json")
-        for column in data["columns"]:
-            for field in ("entity_type", "categorical", "replace", "evaluate_quality"):
-                del column[field]
-        (tmp_path / "dataset_profile.json").write_text(json.dumps(data))
-        assert DatasetProfile.load(tmp_path / "dataset_profile.json") == profile
+        (stored,) = changed.stored_form().values()
+        column = json.loads(stored)["columns"][0]
+        assert set(column) == {"name", "value_type", "pattern", "utc_offset", "input_dtype", "from_text"}
 
 
 @pytest.mark.unit

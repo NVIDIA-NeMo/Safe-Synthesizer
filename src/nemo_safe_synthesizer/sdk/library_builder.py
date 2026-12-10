@@ -30,6 +30,7 @@ from ..data_processing.dataset_profile import (
     column_as_text,
     datetimes_to_text,
     format_for_output,
+    read_saved_profile,
     restore_input_dtypes,
     retype_replaced_columns,
     strptime_pattern,
@@ -976,15 +977,19 @@ class SafeSynthesizer(ConfigBuilder):
         self._workdir.ensure_directories()
         # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
         # each column's value type from the dataset profile, so resuming reads the same values back.
-        write_parquet(self._original_training_df, self._workdir.dataset.training)
+        # Its metadata holds the profile's stored form, from which resuming rebuilds the profile
+        # (see read_saved_profile).
+        write_parquet(
+            self._original_training_df,
+            self._workdir.dataset.training,
+            metadata=self._dataset_profile.stored_form() if self._dataset_profile is not None else None,
+        )
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
             # inspection only -- we don't need it in the generation or evaluation phase.
             write_parquet(self._training_df, self._workdir.dataset.transformed_training)
         if self._test_df is not None:
             write_parquet(self._test_df, self._workdir.dataset.test)
-        if self._dataset_profile is not None:
-            self._dataset_profile.save(self._workdir.dataset.dataset_profile)
         return self
 
     @traced("SafeSynthesizer.train", category=LogCategory.RUNTIME)
@@ -1319,5 +1324,4 @@ def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.Data
     """
     training = read_parquet(dataset_dir.training)
     test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-    profile_path = dataset_dir.dataset_profile
-    return training, test, DatasetProfile.load(profile_path) if profile_path.exists() else None
+    return training, test, read_saved_profile(dataset_dir.training)

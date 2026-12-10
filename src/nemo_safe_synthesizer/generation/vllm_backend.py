@@ -30,7 +30,7 @@ from ..config.generate import (
     structural_tag_backend_error_message,
 )
 from ..data_processing.dataset import relax_numeric_bounds
-from ..data_processing.dataset_profile import DatasetProfile, ValueType
+from ..data_processing.dataset_profile import DatasetProfile, ValueType, read_saved_profile
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
@@ -216,7 +216,7 @@ class VllmBackend(GeneratorBackend):
         # tokenizer-aware processor once the vLLM engine (and its tokenizer) exists.
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
-        self._dataset_profile = _load_dataset_profile(self.workdir)
+        self._dataset_profile = read_saved_profile(self.workdir.source_dataset.training)
         self._datetime_patterns = _datetime_patterns(self._dataset_profile)
         self.processor: Processor = create_processor(
             self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
@@ -803,12 +803,6 @@ class VllmBackend(GeneratorBackend):
                     extra={"ctx": {"error": f"{exc!r}"}},
                     exc_info=True,
                 )
-
-
-def _load_dataset_profile(workdir: Workdir) -> DatasetProfile | None:
-    """Return the saved dataset profile, or None when the workdir has none."""
-    path = workdir.source_dataset.dataset_profile
-    return DatasetProfile.load(path) if path.exists() else None
 
 
 def _datetime_patterns(profile: DatasetProfile | None) -> dict[str, str]:
