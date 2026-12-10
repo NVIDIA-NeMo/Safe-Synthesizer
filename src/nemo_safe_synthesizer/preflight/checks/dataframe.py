@@ -9,6 +9,7 @@ from pandas.api.types import is_numeric_dtype
 from typing_extensions import override
 
 from ...config.evaluate import TimeSeriesMetricParameters
+from ...data_processing.dataset_profile import build_profile
 from ...data_processing.timeseries_validation import (
     TimeSeriesDataValidationError,
     TimeSeriesParameterValidationError,
@@ -169,7 +170,8 @@ class ConstantColumnCheck(DataFrameCheck):
     """Warn about columns with a single unique value.
 
     Reads each column's distinct-value count from the dataset profile, which counts the full
-    input at load. Without a profile, as outside a job, the check finds nothing.
+    input at load. Columns the profile lacks, or every column outside a job, are profiled from
+    the data.
     """
 
     name = "columns.constant"
@@ -177,11 +179,8 @@ class ConstantColumnCheck(DataFrameCheck):
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
-        if ctx.dataset_profile is None:
-            return
-        names = set(ctx.data.columns)
-        for column in ctx.dataset_profile.columns:
-            if column.name in names and column.stats.unique_count == 1:
+        for column in build_profile(ctx.data, ctx.dataset_profile).columns:
+            if column.stats.unique_count == 1:
                 collector.warning(
                     "constant_column",
                     f"Column '{column.name}' has only 1 unique value — consider dropping it or verifying the data.",

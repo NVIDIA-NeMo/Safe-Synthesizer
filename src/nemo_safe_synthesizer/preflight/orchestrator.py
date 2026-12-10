@@ -187,7 +187,7 @@ def run_preflight(
         inference: PII planning inference settings passed in code, checked in
             place of the ``NSS_INFERENCE_*`` variables.
         dataset_profile: The job's dataset profile, from which DataFrame checks read column
-            statistics, or ``None`` outside a job.
+            statistics, or ``None`` to count them from ``data``.
 
     Returns:
         A structured ``PreflightReport``.

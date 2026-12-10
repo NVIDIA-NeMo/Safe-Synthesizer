@@ -1165,10 +1165,10 @@ class TestTimeSeriesDataShapeCheck:
 
 @pytest.mark.unit
 class TestConstantColumnCheck:
-    def test_no_profile_finds_nothing(self):
+    def test_constant_column_is_flagged(self):
         df = pd.DataFrame({"a": [1, 1, 1], "b": [1, 2, 3]})
         issues = ConstantColumnCheck().run(make_ctx(config=SafeSynthesizerParameters(), data=df))
-        assert not any(i.code == "constant_column" for i in issues)
+        assert any(i.code == "constant_column" for i in issues)
 
     def test_counts_come_from_the_dataset_profile(self):
         """The profile counts the full input, so a column constant only in the training split is not flagged."""
