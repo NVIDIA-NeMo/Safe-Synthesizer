@@ -21,7 +21,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from pydantic import Field
 
-from ...artifacts.analyzers.field_features import FieldType
+from ...config.columns import ValueType
 from ...config.evaluation_report_data import TimeSeriesMetric
 from ...config.parameters import SafeSynthesizerParameters
 from ...defaults import PSEUDO_GROUP_COLUMN
@@ -141,6 +141,8 @@ def select_value_columns(
     timestamp_column: str | None,
     group_column: str | None,
     label: str,
+    *,
+    include_categorical: bool = True,
 ) -> tuple[list[str], str | None, list[str]]:
     """Select numeric value columns eligible for evaluation.
 
@@ -159,6 +161,9 @@ def select_value_columns(
         group_column: Column used only to separate sequences.
         label: Metric name used in the validation error, such as
             ``"autocorrelation"``.
+        include_categorical: Whether automatic selection takes INTEGER and
+            DECIMAL columns the dataset profile marks categorical, such as 0/1
+            flags and small codes.
 
     Returns:
         Selected column names, an optional validation error, and the numeric
@@ -171,10 +176,20 @@ def select_value_columns(
             return [], f"Invalid {label} value columns: " + "; ".join(invalid), []
         return list(dict.fromkeys(value_columns)), None, []
     reserved = {timestamp_column, group_column, PSEUDO_GROUP_COLUMN}
+    profile = datasets.dataset_profile
+    # The profile names columns as text; map back to the DataFrame's own labels.
+    training_columns = {str(name): name for name in datasets.training.columns}
     candidates = sorted(
-        column
-        for column in datasets.get_columns_of_type({FieldType.NUMERIC}, based_on="training")
-        if column not in reserved
+        (
+            training_columns[column.name]
+            for column in (profile.columns if profile is not None else [])
+            if column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
+            and column.evaluate_quality
+            and (include_categorical or not column.categorical)
+            and column.name in training_columns
+            and training_columns[column.name] not in reserved
+        ),
+        key=str,
     )
     columns: list[str] = []
     excluded: list[str] = []
