@@ -514,18 +514,23 @@ aren't sure of is `other` until LLM classification revises it. In order, the
 first match wins:
 
 - **Values:** email addresses, IP addresses, card numbers that pass the Luhn
-  check, and UUIDs that no two rows share.
+  check, and ID-like UUIDs or MAC addresses (see IDs below).
 - **Column names:** `first_name`, `middle_name`, `last_name`, `full_name`,
   `street_address`, `city`, `state`, `zipcode`, `country`, `gender`,
   `ethnic_background` and `national_id` from names such as `first_name`,
   `surname`, `billing_address`, `zip_code`, `sex` or `passport_number`, when the
   value type allows the entity type. A `phone` column must also hold phone
   numbers, an `ssn` column 9-digit numbers such as `123-45-6789`, and an
-  `api_key` or `token` column key-like values.
-- **Free text:** values average more than 2 spaces.
-- **IDs:** a name that says ID, such as `patient_id` or `mrn`, and values no two
-  rows share (no two groups, when `data.group_training_examples_by` is set).
-  Dates of birth are date columns named like `dob`.
+  `api_key` or `token` column key-like values. A column named just `name` is
+  `full_name` only when its values look like people's names and are mostly
+  distinct.
+- **Free text:** values average more than 2 spaces, or the column isn't
+  categorical, most of its distinct values appear once, and its values average
+  at least 1 space and 15 characters, such as short notes.
+- **IDs:** a name that says ID, such as `patient_id`, `mrn` or
+  `patientunitstayid`, and values that pick out few rows: at least half the
+  values are distinct, or, when `data.group_training_examples_by` is set, each
+  value belongs to one group. Dates of birth are date columns named like `dob`.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|

@@ -92,7 +92,6 @@ from ..config.types import AUTO_STR
 from ..errors import DataError, InternalError, ParameterError
 from ..observability import get_logger
 from .actions.dates import padded_format, strftime_extra, strptime_pattern
-from .column_classification import classify_columns
 from .number_patterns import (
     MAX_SIGNIFICANT_DIGITS,
     DetectedNumbers,
@@ -112,6 +111,7 @@ __all__ = [
     "apply_value_types",
     "build_profile",
     "column_as_text",
+    "counts_make_categorical",
     "datetimes_to_text",
     "finalize_profile",
     "format_for_output",
@@ -625,6 +625,9 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> Da
     missing = [name for name in df.columns if profile is None or str(name) not in profile]
     built = DatasetProfile(columns=[])
     if missing:
+        # Rule-based classification reads profiles, so it imports this module; import it here.
+        from .column_classification import classify_columns
+
         converted, read = read_columns(df[missing], from_text=False)
         converted.columns = [str(name) for name in converted.columns]
         rules = classify_columns(converted, read)
@@ -665,6 +668,18 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return False
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
+    return counts_make_categorical(column)
+
+
+def counts_make_categorical(column: ColumnProfile) -> bool:
+    """Return whether a column's counts alone make it categorical, as rule 3 in ``finalize_profile`` says.
+
+    With ``n`` rows: at most ``√n`` distinct values (a blank counts as one) and at most ``∛n``
+    values that appear once, or an INTEGER column with at most 10 distinct values.
+
+    Raises:
+        InternalError: If the profile was rebuilt from a saved run, which keeps no counts.
+    """
     stats = _counts(column)
     rows = stats.non_null_count + stats.null_count
     distinct = stats.unique_count + (1 if stats.null_count else 0)

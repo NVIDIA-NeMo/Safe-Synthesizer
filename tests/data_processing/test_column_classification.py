@@ -55,6 +55,10 @@ class TestShapes:
         values = [f"user{i}@example.com" for i in range(ROWS // 2)] + [f"user {i}" for i in range(ROWS // 2)]
         assert _entity_types({"contact": values})["contact"] is EntityType.OTHER
 
+    def test_mac_addresses_are_ids_not_ipv6(self):
+        macs = [f"00:1B:44:11:3A:{i:02X}" for i in range(ROWS)]
+        assert _entity_types({"device": macs})["device"] is EntityType.UNIQUE_IDENTIFIER
+
     def test_times_are_not_ipv6(self):
         assert _entity_types({"start": [f"12:{i:02d}:00" for i in range(ROWS)]})["start"] is EntityType.OTHER
 
@@ -68,6 +72,14 @@ class TestFreeText:
     def test_values_averaging_more_than_two_spaces_are_free_text(self):
         notes = [f"patient {i} said the visit went well" for i in range(ROWS)]
         assert _entity_types({"notes": notes})["notes"] is EntityType.FREE_TEXT
+
+    def test_short_notes_that_rarely_repeat_are_free_text(self):
+        notes = [f"Saw Dr. Lee {i}" if i % 2 else f"Clinic visit {i}" for i in range(ROWS)]
+        assert _entity_types({"provider": notes})["provider"] is EntityType.FREE_TEXT
+
+    def test_labels_that_repeat_are_not_free_text(self):
+        labels = [f"Support Ticket {i % 50}" for i in range(ROWS * 5)]  # 50 labels, 4 rows each
+        assert _entity_types({"document_type": labels})["document_type"] is EntityType.OTHER
 
     def test_short_text_is_not(self):
         assert _entity_types({"label": ["New York", "Paris"] * (ROWS // 2)})["label"] is EntityType.OTHER
@@ -114,6 +126,21 @@ class TestColumnNames:
     def test_a_name_rule_runs_before_the_free_text_rule(self):
         names = [f"Maria del Carmen de la Cruz {i}" for i in range(ROWS)]
         assert _entity_types({"full_name": names})["full_name"] is EntityType.FULL_NAME
+
+    def test_a_name_column_of_people_is_full_name(self):
+        names = [f"Ann L{chr(97 + i % 26)}{chr(97 + i // 26)}" for i in range(ROWS)]  # Ann Laa, Ann Lba, ...
+        assert _entity_types({"Name": names})["Name"] is EntityType.FULL_NAME
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [f"Product {i}" for i in range(ROWS)],  # digits
+            [f"Acme {chr(65 + i % 26)}{chr(97 + i // 26)} Inc" for i in range(ROWS)],  # organizations
+            ["Ann Lee", "Bo Chan"] * (ROWS // 2),  # repeats
+        ],
+    )
+    def test_a_name_column_of_other_values_is_other(self, values: list[str]):
+        assert _entity_types({"name": values})["name"] is EntityType.OTHER
 
     def test_a_unique_zip_code_is_not_an_id(self):
         assert _entity_types({"zip_code": [f"{10000 + i}" for i in range(ROWS)]})["zip_code"] is EntityType.ZIPCODE
@@ -182,9 +209,21 @@ class TestIdentifiers:
         assert found["patient_id"] is EntityType.UNIQUE_IDENTIFIER
         assert found["visit_code"] is EntityType.OTHER  # the same code in many groups
 
-    def test_without_the_group_column_a_repeating_id_is_not_unique(self):
-        found = _entity_types({"patient_id": [f"PT-{i // 4:05d}" for i in range(ROWS)]})
-        assert found["patient_id"] is EntityType.OTHER
+    def test_without_a_group_column_an_id_may_repeat_a_little(self):
+        visits = [f"PT-{i // 2:05d}" for i in range(ROWS)]  # half the values are distinct
+        assert _entity_types({"patient_id": visits})["patient_id"] is EntityType.UNIQUE_IDENTIFIER
+
+    def test_without_a_group_column_a_code_shared_by_many_rows_is_not_an_id(self):
+        wards = [f"W-{i // 4:03d}" for i in range(ROWS)]  # a quarter of the values are distinct
+        assert _entity_types({"ward_id": wards})["ward_id"] is EntityType.OTHER
+
+    @pytest.mark.parametrize("name", ["patientunitstayid", "uniquepid", "customerid"])
+    def test_run_together_id_names_are_ids(self, name: str):
+        assert _entity_types({name: [f"{100000 + i}" for i in range(ROWS)]})[name] is EntityType.UNIQUE_IDENTIFIER
+
+    @pytest.mark.parametrize("name", ["valid", "covid", "android", "paid"])
+    def test_words_ending_in_id_are_not_id_names(self, name: str):
+        assert _entity_types({name: [f"{100000 + i}" for i in range(ROWS)]})[name] is EntityType.OTHER
 
 
 @pytest.mark.unit
