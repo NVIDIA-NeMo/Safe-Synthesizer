@@ -23,16 +23,14 @@ from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
 from ..data_processing.dataset_profile import (
-    ColumnProfile,
     DatasetProfile,
     ValueType,
     apply_value_types,
-    column_as_text,
+    convert_replaced_columns,
     datetimes_to_text,
     format_for_output,
     read_saved_profile,
     restore_input_dtypes,
-    retype_replaced_columns,
     strptime_pattern,
 )
 from ..data_processing.record_utils import read_parquet, write_parquet
@@ -505,7 +503,7 @@ class SafeSynthesizer(ConfigBuilder):
         from ..pii_replacer.planning import resolve_replacement_config
 
         resolved = resolve_replacement_config(
-            self._with_text_dates(dataframe),
+            dataframe,
             replace_pii,
             config.data,
             config.time_series,
@@ -607,18 +605,17 @@ class SafeSynthesizer(ConfigBuilder):
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
-        # Replacement reads and writes dates as text; the replaced data is an output, so its dates stay text.
-        text_input = self._with_text_dates(dataframe)
         result = TabularPiiReplacer(
             resolved,
             data_config=config.data,
             time_series=config.time_series,
-        ).replace(text_input)
+        ).replace(dataframe)
         self._nss_config = config.model_copy(update={"replace_pii": result.resolved_config})
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
-        typed, profile = self._replaced_with_profile(result)
+        typed = self._replaced_with_value_types(result)
+        profile = self._dataset_profile
         if profile is None:
             output = typed
         elif self._input_frame is not None:
@@ -667,21 +664,17 @@ class SafeSynthesizer(ConfigBuilder):
                 written[name] = text[name]
         return written
 
-    def _replaced_with_profile(self, result: TransformResult) -> tuple[pd.DataFrame, DatasetProfile | None]:
-        """Return standalone replacement's records in their profile's value types, and the profile that describes them.
-
-        Columns replacement rewrote get value types as in ``process_data``; the saved profile is not
-        changed, since a standalone run trains nothing.
-        """
+    def _replaced_with_value_types(self, result: TransformResult) -> pd.DataFrame:
+        """Return standalone replacement's records in their profile's value types, as ``process_data`` reads them."""
         if self._dataset_profile is None:
-            return result.transformed_df, None
+            return result.transformed_df
         assert isinstance(self._data_source, pd.DataFrame)
-        return retype_replaced_columns(
+        return convert_replaced_columns(
             result.transformed_df,
             self._data_source,
             self._dataset_profile,
             _replaced_columns(result),
-            date_patterns=_plan_date_patterns(result),
+            plan_patterns=_plan_patterns(result),
         )
 
     @overload
@@ -693,8 +686,9 @@ class SafeSynthesizer(ConfigBuilder):
     def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
         """Return ``df`` with its DATETIME columns written as text in the input's format.
 
-        DATETIME columns are stored as datetimes. PII replacement and PII detection, preflight,
-        autoconfig and training read dates as text, so each gets this view. Evaluation reads the
+        DATETIME columns are stored as datetimes. The only steps meant to read dates as text get
+        this view: training, autoconfig's token budget, and preflight's token and record-length
+        checks, which must measure the same text the model trains on. Every other step reads the
         datetimes.
         """
         if df is None or self._dataset_profile is None:
@@ -708,28 +702,18 @@ class SafeSynthesizer(ConfigBuilder):
         return apply_value_types(df, self._dataset_profile)
 
     def _with_replaced_value_types(self, result: TransformResult) -> pd.DataFrame:
-        """Return PII-replaced records in their profile's value types, deciding the replaced columns' value types by rule.
-
-        Replacement writes dates as text, and can write a column another way than the input, such
-        as ``PT-456503`` in an INTEGER column. The profile takes the replaced columns' new value types and
-        patterns (see ``retype_replaced_columns``), so generation checks and writes them as the model
-        learned them.
-        """
+        """Return PII-replaced records in their profile's value types; see ``convert_replaced_columns``."""
         df = result.transformed_df
         if self._dataset_profile is None:
             return df
-        before = self._dataset_profile
         assert self._original_training_df is not None
-        df, self._dataset_profile = retype_replaced_columns(
-            df, self._original_training_df, before, _replaced_columns(result), date_patterns=_plan_date_patterns(result)
+        return convert_replaced_columns(
+            df,
+            self._original_training_df,
+            self._dataset_profile,
+            _replaced_columns(result),
+            plan_patterns=_plan_patterns(result),
         )
-        for column in before.columns:
-            if self._dataset_profile[column.name].value_type != column.value_type:
-                # The column became TEXT. The original splits still hold the input's dtype; write them as the
-                # input did, so evaluation compares text with text.
-                self._original_training_df = _with_column_as_text(self._original_training_df, column)
-                self._test_df = _with_column_as_text(self._test_df, column)
-        return df
 
     def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
@@ -895,7 +879,7 @@ class SafeSynthesizer(ConfigBuilder):
                 self._nss_config.replace_pii,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
-            ).replace(self._with_text_dates(original_training_df), check_pattern_coverage=False)
+            ).replace(original_training_df, check_pattern_coverage=False)
             self._training_df = self._with_replaced_value_types(replacement_result)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
@@ -1131,8 +1115,7 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._column_statistics is None
                 and self._pii_replay_skipped_reason is None
             ):
-                # Detection reads dates as text, as PII replacement does, so PII replay matches the same values.
-                self._detect_pii_for_replay(self._with_text_dates(self._original_training_df))
+                self._detect_pii_for_replay(self._original_training_df)
             # Evaluation reads each column in its profile's value type, so DATETIME columns are datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
@@ -1294,27 +1277,12 @@ def _replaced_columns(result: TransformResult) -> set[str]:
     return {name for name, stats in result.column_statistics.items() if stats.is_transformed}
 
 
-def _plan_date_patterns(result: TransformResult) -> dict[str, str]:
-    """Return the replacement plan's strftime pattern for each column it writes dates in."""
+def _plan_patterns(result: TransformResult) -> dict[str, str]:
+    """Return the replacement plan's pattern, such as ``PT-######`` or ``%Y-%m-%d``, for each column that has one."""
     plan = result.resolved_config.inline_plan
     if plan is None:
         return {}
-    return {
-        column.column_name: column.pattern
-        for column in plan.columns_to_replace
-        if column.pattern is not None and "%" in column.pattern
-    }
-
-
-@overload
-def _with_column_as_text(df: pd.DataFrame, column: ColumnProfile) -> pd.DataFrame: ...
-@overload
-def _with_column_as_text(df: None, column: ColumnProfile) -> None: ...
-def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile) -> pd.DataFrame | None:
-    """Return ``df`` with one column written as text the way the input wrote it."""
-    if df is None or column.name not in df.columns:
-        return df
-    return df.assign(**{column.name: column_as_text(df[column.name], column)})
+    return {column.column_name: column.pattern for column in plan.columns_to_replace if column.pattern is not None}
 
 
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
