@@ -99,6 +99,7 @@ class PlanDiscoveryInput:
     ``fixed_classifications``. ``fixed_patterns`` names the columns whose pattern the user set,
     which are never proposed or repaired. ``kept_columns`` are never replacement targets, as
     for ``replace: false``. A target in ``fixed_dependencies`` keeps the ``depends_on`` the user set.
+    With ``select_dependencies`` false, as when PII replacement is off, no dependencies are chosen.
     """
 
     dataframe: pd.DataFrame
@@ -110,6 +111,7 @@ class PlanDiscoveryInput:
     fixed_patterns: frozenset[str] = frozenset()
     kept_columns: frozenset[str] = frozenset()
     fixed_dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    select_dependencies: bool = True
 
     @property
     def profiles_to_classify(self) -> tuple[ColumnProfile, ...]:
@@ -290,7 +292,8 @@ def resolve_columns(
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
        gets built-in entries for common spellings and, with the LLM, entries for the rest. With
-       replacement off, ``sampler_values`` left ``auto`` resolve to ``{}`` and no mapping is asked for.
+       replacement off, no dependencies are selected and no mapping is asked for: ``depends_on`` of
+       replaced columns and ``sampler_values`` left ``auto`` stay ``auto`` for a later run that replaces.
 
     The LLM starts at most once, the first time a step needs it, and stops before this returns.
 
@@ -319,6 +322,7 @@ def resolve_columns(
     auto_columns = frozenset(
         column.name for column in profile.columns if data_config.settings_for(column.name).entity_type == AUTO_STR
     )
+    replacing = config.replace_pii is not None
     with ExitStack() as stack:
         session = _LLMSession(stack, config.column_classification, inference)
         classification = Classification()
@@ -326,7 +330,7 @@ def resolve_columns(
         if used_llm:
             classifier = enhancer or session.enhancer()
             classified = classifier.classify_and_plan(
-                _discovery_input(df, profile, data_config, protected, auto_columns)
+                _discovery_input(df, profile, data_config, protected, auto_columns, select_dependencies=replacing)
             )
             classification = _classification(df, classified, auto_columns, data_config.group_training_examples_by)
         elif not llm_allowed and auto_columns:
@@ -335,12 +339,11 @@ def resolve_columns(
                 extra={"columns": len(auto_columns)},
             )
         settings, decided = resolve_column_settings(
-            profile, user, classification=classification, protected_columns=protected
+            profile, user, classification=classification, protected_columns=protected, replacing=replacing
         )
         plan = replacement_plan(settings)
         replace_pii = config.replace_pii
         if replace_pii is None:
-            settings = with_sampler_values(settings, {})
             return ResolvedColumns(settings=settings, profile=decided, plan=plan, replace_pii=None, used_llm=used_llm)
 
         validate_plan(
@@ -403,6 +406,8 @@ def _discovery_input(
     data_config: DataParameters,
     protected: frozenset[str],
     auto_columns: frozenset[str],
+    *,
+    select_dependencies: bool,
 ) -> PlanDiscoveryInput:
     """Return LLM classification's input: every column's evidence and the settings the user fixed."""
     user = data_config.columns
@@ -431,6 +436,7 @@ def _discovery_input(
         fixed_dependencies={
             name: tuple(settings.depends_on) for name, settings in user.items() if isinstance(settings.depends_on, list)
         },
+        select_dependencies=select_dependencies,
     )
 
 

@@ -249,7 +249,7 @@ class TestResolveColumns:
         assert resolved.plan.data_to_sampler_value_mapping["race"] == {"Latino": ["hispanic"]}
         assert resolved.plan.data_to_sampler_value_mapping["sex"]["X"] == ["female", "male"]
 
-    def test_replacement_off_skips_value_mapping_and_writes_empty_sampler_values(self) -> None:
+    def test_replacement_off_skips_value_mapping_and_leaves_sampler_values_auto(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["F", "X"]})
         config = _config(
             {"first_name": {"entity_type": "first_name", "depends_on": ["sex"]}, "sex": {"entity_type": "gender"}},
@@ -260,9 +260,11 @@ class TestResolveColumns:
 
         assert resolved.replace_pii is None
         assert {name: column.sampler_values for name, column in resolved.settings.items()} == {
-            "first_name": {},
-            "sex": {},
+            "first_name": "auto",
+            "sex": "auto",
         }
+        # The user's depends_on is kept as written.
+        assert resolved.settings["first_name"].depends_on == ["sex"]
         assert resolved.settings["first_name"].replace is True
 
     def test_row_counters_keep_the_rule_entity_type(self) -> None:
