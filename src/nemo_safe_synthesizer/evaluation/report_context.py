@@ -319,6 +319,8 @@ def _pii_replay_note(replay: PIIReplayMetric | None) -> str | None:
     if replay is None:
         return None
     if reason := replay.skipped_reason:
+        if replay.entries:
+            return f"PII detection didn't run, so replay compared whole values: {reason}."
         return f"PII replay was not run: {reason}."
     if replay.enabled is False:
         return "PII replay was turned off with evaluation.pii_replay_enabled."

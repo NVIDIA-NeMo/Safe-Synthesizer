@@ -145,7 +145,7 @@ class MultimodalReport(EvaluationReport):
         components.append(data_privacy_score)
 
         pii_replay = PIIReplay(skipped_reason=pii_replay_skipped_reason)
-        if config is not None and config.get("pii_replay_enabled") and column_statistics:
+        if config is not None and config.get("pii_replay_enabled"):
             # PII Replay requires full df's. Make a one-off dataset for that call.
             pii_replay = PIIReplay.from_evaluation_datasets(
                 EvaluationDatasets.from_dataframes(
@@ -160,6 +160,9 @@ class MultimodalReport(EvaluationReport):
                 ),
                 config=config,
             )
+            # Replay still compares whole values after automatic detection failed; keep the failure in the report.
+            if pii_replay_skipped_reason is not None:
+                pii_replay = pii_replay.model_copy(update={"skipped_reason": pii_replay_skipped_reason})
         components.append(pii_replay)
 
         dataset_statistics = DatasetStatistics.from_evaluation_datasets(evaluation_datasets)
