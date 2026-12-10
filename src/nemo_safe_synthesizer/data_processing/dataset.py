@@ -13,16 +13,18 @@ from contextlib import suppress
 import numpy as np
 import pandas as pd
 
+from ..config.columns import ValueType
 from .dataset_profile import DatasetProfile, build_profile
 
-JSON_TYPE_MAP = {
-    "str": "string",
-    "int": "integer",
-    "float": "number",
-    "bool": "boolean",
-    "list": "array",
-    "dict": "object",
+JSON_TYPES = {
+    ValueType.TEXT: ["string"],
+    ValueType.INTEGER: ["integer"],
+    ValueType.DECIMAL: ["number"],
+    ValueType.DATETIME: ["string"],
+    ValueType.NESTED: ["array", "object"],
+    ValueType.EMPTY: [],
 }
+"""The JSON types of each value type's values as training records hold them; dates are text."""
 
 # schema detection parameters
 STRING_LENGTH_MULTIPLE = 1.5
@@ -76,13 +78,16 @@ def make_json_schema(
     """Generate a JSON schema from the given DataFrame.
 
     A column the dataset profile marks categorical gets an enum of the values in ``df``, so
-    generation accepts only values seen in training. Other columns get their JSON type, numeric
-    range or string length bounds. See https://json-schema.org for the schema specification.
+    generation accepts only values seen in training. Other columns get the JSON type of their
+    value type (``JSON_TYPES``), plus ``null`` when they have blanks, and, without blanks, a
+    numeric range or string length bounds. See https://json-schema.org for the schema
+    specification.
 
     Args:
         df: DataFrame to derive a JSON schema from, such as the replaced training split.
-        profile: The job's dataset profile, which says which columns are categorical. Columns
-            it lacks, or every column when it is None, are profiled from ``df``.
+        profile: The job's dataset profile, which gives each column's value type and says which
+            columns are categorical. Columns it lacks, or every column when it is None, are
+            profiled from ``df``.
         string_length_multiple: Multiplier applied to observed string lengths
             to set ``minLength`` (divided) and ``maxLength`` (multiplied)
             bounds in the schema.
@@ -92,27 +97,21 @@ def make_json_schema(
         and ``required`` keys.
     """
     schema = {"type": "object", "properties": {}, "required": []}
-    categorical = {column.name for column in build_profile(df, profile).columns if column.categorical}
+    columns = build_profile(df, profile).columns
 
-    for col in df.columns:
+    for col, column in zip(df.columns, columns, strict=True):
         series = df[col]
-        col_schema = _enum_schema(series) if str(col) in categorical else {}
+        col_schema = _enum_schema(series) if column.categorical else {}
 
         if not col_schema:
-            # Missing values are typed as "null" below; nullable columns would otherwise report pd.NA as a string.
-            col_types = [
-                JSON_TYPE_MAP.get(t, "string") for t in series.dropna().apply(lambda x: type(x).__name__).unique()
-            ]
-
-            col_types = list(set(col_types))
-
+            col_types = list(JSON_TYPES[column.value_type])
             if series.isna().any():
                 col_types.append("null")
 
             if set(col_types).issubset(["integer", "number"]):
                 col_schema.update(
                     {
-                        "type": col_types[0],  # actual element instead of list
+                        "type": col_types[0],
                         "minimum": float(series.min()),
                         "maximum": float(series.max()),
                     }
