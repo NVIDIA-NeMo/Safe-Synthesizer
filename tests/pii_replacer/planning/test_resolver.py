@@ -164,9 +164,10 @@ class TestResolveColumns:
         assert resolved.used_llm
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is True
-        assert resolved.settings["patient_id"].entity_type is EntityType.OTHER
+        # The LLM found no entity in patient_id, so the rule answer stands: an ID that repeats a little.
+        assert resolved.settings["patient_id"].entity_type is EntityType.UNIQUE_IDENTIFIER
         assert resolved.profile["email"].entity_type is EntityType.EMAIL
-        assert _targets(resolved.plan) == ["name", "email"]
+        assert _targets(resolved.plan) == ["patient_id", "name", "email"]
         assert all(
             column.user_set() == frozenset(SETTING_FIELDS) or column.enum_values == "auto"
             for column in resolved.settings.values()
@@ -209,8 +210,9 @@ class TestResolveColumns:
         assert fixture_fake_local_servers == []
         assert resolved.settings["notes"].entity_type is EntityType.FREE_TEXT
         assert resolved.settings["email"].entity_type is EntityType.EMAIL
-        assert resolved.settings["name"].entity_type is EntityType.OTHER
-        assert _targets(resolved.plan) == ["email", "notes"]
+        assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
+        assert resolved.settings["event_index"].entity_type is EntityType.OTHER
+        assert _targets(resolved.plan) == ["patient_id", "name", "email", "notes"]
 
     def test_kept_columns_are_not_replacement_targets(self, fixture_patient_df: pd.DataFrame) -> None:
         classifier = ScriptedClassifier({"name": EntityType.FULL_NAME, "email": EntityType.EMAIL}, _EMAIL_PLAN)
@@ -220,7 +222,7 @@ class TestResolveColumns:
 
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is False
-        assert _targets(resolved.plan) == ["email"]
+        assert _targets(resolved.plan) == ["patient_id", "email"]
 
     def test_user_depends_on_is_kept(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Alan"], "sex": ["female", "male"]})
