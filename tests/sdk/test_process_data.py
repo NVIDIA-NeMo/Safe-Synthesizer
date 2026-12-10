@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from nemo_safe_synthesizer.cli.artifact_structure import Workdir
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
     EntityType,
@@ -31,7 +32,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import ValueType, read_saved_profile
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_saved_profile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.results import GenerateJobResults
 from nemo_safe_synthesizer.generation.utils import GenerationStatus

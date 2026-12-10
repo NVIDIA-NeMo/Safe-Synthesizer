@@ -25,12 +25,13 @@ from .. import utils
 from ..cli.artifact_structure import Workdir
 from ..cli.wandb_setup import log_observability_event
 from ..config import SafeSynthesizerParameters
+from ..config.columns import ValueType
 from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
 )
 from ..data_processing.dataset import relax_numeric_bounds
-from ..data_processing.dataset_profile import DatasetProfile, ValueType, read_saved_profile
+from ..data_processing.dataset_profile import DatasetProfile, read_saved_profile
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
