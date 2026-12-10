@@ -714,7 +714,8 @@ class SafeSynthesizer(ConfigBuilder):
         DATETIME columns are stored as datetimes. The only steps meant to read dates as text get
         this view: training, autoconfig's token budget, and preflight's token and record-length
         checks, which must measure the same text the model trains on. Every other step reads the
-        datetimes.
+        datetimes. A time-series timestamp column stays datetimes, for time-series validation;
+        ``timestamps_as_text`` writes it with its format where the text is measured.
         """
         if df is None or self._dataset_profile is None:
             return df
