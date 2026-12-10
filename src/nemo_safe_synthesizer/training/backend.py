@@ -24,6 +24,7 @@ from ..cli.artifact_structure import Workdir
 from ..config import SafeSynthesizerParameters
 from ..data_processing.actions.data_actions import ActionExecutor
 from ..data_processing.assembler import TrainingExamples
+from ..data_processing.dataset_profile import DatasetProfile
 from ..llm.metadata import ModelMetadata
 from ..observability import get_logger
 from ..privacy.dp_transformers.dp_utils import (
@@ -100,6 +101,8 @@ class TrainingBackend(metaclass=abc.ABCMeta):
             ``preprocess`` phase runs on the training DataFrame before
             tokenization in ``prepare_training_data``.
         workdir: Working directory for artifacts; required.
+        dataset_profile: The job's dataset profile, which says which columns are categorical, or
+            ``None`` to profile the training data.
 
     Raises:
         ValueError: If ``workdir`` is not provided.
@@ -168,6 +171,7 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         callbacks: list[TrainerCallback] | None = None,
         action_executor: ActionExecutor | None = None,
         workdir: Workdir | None = None,
+        dataset_profile: DatasetProfile | None = None,
         *args,
         **kwargs,
     ):
@@ -182,6 +186,7 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         self.generation_eval = generation_eval
         self.callbacks = callbacks or []
         self.action_executor = action_executor
+        self.dataset_profile = dataset_profile
         if not workdir:
             raise ValueError("workdir is required")
         self.workdir = workdir

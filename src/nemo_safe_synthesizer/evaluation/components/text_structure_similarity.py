@@ -9,8 +9,10 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from ...artifacts.analyzers.field_features import FieldType
+from ...artifacts.analyzers.field_features import field_type
+from ...artifacts.base.fields import FieldType
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import build_profile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_field import EvaluationField
@@ -236,12 +238,15 @@ class TextStructureSimilarity(Component):
         """
         try:
             count_df_fields = []
+            # The counts are classified like data columns: few distinct counts are compared as categories.
+            profile = build_profile(training_statistics.per_record_statistics)
             for col in training_statistics.per_record_statistics.columns:
                 count_df_fields.append(
                     EvaluationField.from_series(
                         col,
                         training=training_statistics.per_record_statistics[col],
                         synthetic=synthetic_statistics.per_record_statistics[col],
+                        field_type=field_type(profile[str(col)]),
                     )
                 )
             count_average_divergence = EvaluationField.get_average_divergence(count_df_fields)

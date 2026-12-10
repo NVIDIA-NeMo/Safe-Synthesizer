@@ -3,16 +3,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import numpy as np
 import pandas as pd
 from category_encoders.count import CountEncoder
 from pydantic import ConfigDict, Field
 
-from ...artifacts.analyzers.field_features import (
-    FieldType,
-    describe_field,
-)
+from ...artifacts.analyzers.field_features import field_type
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import build_profile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_field import EvaluationField
@@ -49,13 +49,14 @@ class DeepStructure(Component):
         Returns:
             A ``DeepStructure`` with PCA dataframes and the stability score.
         """
-        tabular_columns = evaluation_datasets.get_tabular_columns(based_on="both")
+        tabular_columns = evaluation_datasets.get_tabular_columns()
         if not tabular_columns:
             return DeepStructure(score=EvaluationScore(notes="No columns detected for PCA."))
 
         training_pca, synthetic_pca = DeepStructure._calculate_pca(
             evaluation_datasets.training.reindex(columns=tabular_columns),
             evaluation_datasets.synthetic.reindex(columns=tabular_columns),
+            categorical_columns=evaluation_datasets.get_nominal_columns(),
         )
 
         principal_component_stability = DeepStructure.get_principal_component_stability(
@@ -133,51 +134,40 @@ class DeepStructure(Component):
     def _prep_datasets_for_joined_pca(
         training_df: pd.DataFrame,
         synthetic_df: pd.DataFrame,
+        categorical_columns: Collection[str],
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Preprocess dataframes for joined PCA.
 
-        Splits columns into numeric and categorical, fills missing values,
-        frequency-encodes categoricals, and drops text/other columns that
-        would distort the PCA projection.
+        Frequency-encodes the categorical columns and fills missing values in the others, which
+        are numeric. Callers pass only the columns the profile marks categorical or numeric:
+        unique text or ID columns would distort the results now that the count encoding is
+        projected onto the synthetic set. Encoded separately, every row of such a column got 1 in
+        both sets and added nothing; encoded jointly, the training column is all 1s and the
+        synthetic column all 0s, because every synthetic value is unseen.
 
         Args:
             training_df: Training dataframe (used to fit encoders and PCA).
             synthetic_df: Synthetic dataframe (transformed only).
+            categorical_columns: Columns the dataset profile marks categorical; every other
+                column is numeric.
 
         Returns:
             Tuple of (preprocessed training, preprocessed synthetic) ready
             for ``compute_joined_pcas``.
         """
-        # Identify field types
-        training_field_types = [describe_field(name, training_df[name]).type for name in training_df.columns]
-        synthetic_field_types = [describe_field(name, synthetic_df[name]).type for name in synthetic_df.columns]
-        # Only keep columns that are numeric or categorical.
-        # Added this because unique text columns or unique ID columns would distort the results
-        # now that we are projecting the count encoding to the synthetic set.
-        # When we were encoding them separately, every row would get a value of 1 on both dfs
-        # and that column effectively would not contribute to the PCA calculation;
-        # in the new joined calculation, the column in the training set would be a 1s,
-        # but the column in the synthetic set would be all 0s, because they are all out of distribution.
-        categorical_columns = [
+        # Columns of all blanks were dropped before this; keep the training column order.
+        categorical = set(categorical_columns)
+        categorical_columns = [name for name in training_df.columns if name in categorical]
+        # A numeric column whose synthetic copy holds non-numbers can't be projected, so it is left out.
+        numeric_columns = [
             name
-            for name, field_type in zip(training_df.columns, training_field_types)
-            if field_type in [FieldType.CATEGORICAL, FieldType.BINARY]
+            for name in training_df.columns
+            if name not in categorical
+            and name in synthetic_df.columns
+            and pd.api.types.is_numeric_dtype(training_df[name])
+            and pd.api.types.is_numeric_dtype(synthetic_df[name])
         ]
-        numeric_columns_training = [
-            name
-            for name, field_type in zip(training_df.columns, training_field_types)
-            if field_type == FieldType.NUMERIC
-        ]
-        numeric_columns_synthetic = [
-            name
-            for name, field_type in zip(synthetic_df.columns, synthetic_field_types)
-            if field_type == FieldType.NUMERIC
-        ]
-        # Keep the training column order; set order changes between processes.
-        numeric_synthetic = set(numeric_columns_synthetic)
-        numeric_columns = [name for name in numeric_columns_training if name in numeric_synthetic]
         # TODO: use embeddings to represent text columns
-        # TODO: try to include more "OTHER" columns and handle column type mismatch
 
         if len(categorical_columns) + len(numeric_columns) == 0:
             return pd.DataFrame(), pd.DataFrame()
@@ -194,7 +184,9 @@ class DeepStructure(Component):
         return training_df, synthetic_df
 
     @staticmethod
-    def _calculate_pca(training_df: pd.DataFrame, synthetic_df: pd.DataFrame) -> tuple:
+    def _calculate_pca(
+        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, categorical_columns: Collection[str]
+    ) -> tuple:
         """Compute PCA projections for training and synthetic dataframes.
 
         Subsamples, preprocesses, and runs joined PCA. Returns ``(None, None)``
@@ -203,6 +195,8 @@ class DeepStructure(Component):
         Args:
             training_df: Tabular training dataframe.
             synthetic_df: Tabular synthetic dataframe.
+            categorical_columns: Columns the dataset profile marks categorical; every other
+                column is numeric.
 
         Returns:
             Tuple of (training PCA dataframe, synthetic PCA dataframe).
@@ -235,7 +229,7 @@ class DeepStructure(Component):
 
             # Fill in missing values and encode categorical columns to numeric values
             training_subsample_prepped, synthetic_subsample_prepped = DeepStructure._prep_datasets_for_joined_pca(
-                training_subsample, synthetic_subsample
+                training_subsample, synthetic_subsample, categorical_columns
             )
 
             training_ss_rows, training_ss_cols = training_subsample_prepped.shape
@@ -269,8 +263,14 @@ class DeepStructure(Component):
 
         try:
             sum_pca_distances = 0.0
+            profile = build_profile(training_pca)
             pca_df_fields = [
-                EvaluationField.from_series(field, training=training_pca[field], synthetic=synthetic_pca[field])
+                EvaluationField.from_series(
+                    field,
+                    training=training_pca[field],
+                    synthetic=synthetic_pca[field],
+                    field_type=field_type(profile[str(field)]),
+                )
                 for field in training_pca.columns
             ]
             for field in pca_df_fields:

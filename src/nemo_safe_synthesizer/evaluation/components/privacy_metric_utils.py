@@ -11,27 +11,29 @@ import torch
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-from ...artifacts.analyzers.field_features import describe_field
+from ...artifacts.analyzers.field_features import field_type
+from ...artifacts.base.fields import FieldType
+from ...data_processing.dataset_profile import DatasetProfile, build_profile
 
 
-def find_text_fields(df: pd.DataFrame) -> list[str]:
-    """Identify columns in ``df`` whose content is free-form text.
+def find_text_fields(df: pd.DataFrame, dataset_profile: DatasetProfile | None = None) -> list[str]:
+    """Return the columns of ``df`` that hold free-form text, as the dataset profile says.
 
-    Each column is passed through ``describe_field``; those classified
-    as ``"text"`` are returned.
+    A column is free text when its profile's ``field_type`` is ``TEXT``: free text that isn't
+    categorical. Columns the profile lacks, or every column with no profile, are profiled from ``df``.
 
     Args:
         df: DataFrame whose columns are inspected.
+        dataset_profile: The job's dataset profile, if any.
 
     Returns:
-        Column names classified as free-form text.
+        Column names of free-form text, in ``df``'s column order.
     """
-    text_fields: list[str] = []
-    for col in df.columns:
-        field_info = describe_field(col, df[col])
-        if field_info.type.value == "text":
-            text_fields.append(col)
-    return text_fields
+    profile = build_profile(df, dataset_profile)
+    # The profile has one entry per column of df, in order; return df's own labels, which need not be text.
+    return [
+        name for name, column in zip(df.columns, profile.columns, strict=True) if field_type(column) == FieldType.TEXT
+    ]
 
 
 def divide_tabular_text(df: pd.DataFrame, text_fields: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:

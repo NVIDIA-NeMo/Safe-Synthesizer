@@ -48,6 +48,23 @@ SQS comprises five metrics:
 
 The first three metrics apply to numeric and categorical columns; the last two apply to free-text columns. We calculate overall SQS as a weighted average of the five scores based on the number of numeric, categorical, and text columns. We show metrics with no applicable columns as N/A.
 
+### Which Columns Are Scored
+
+Each column's type is decided once, when the data is loaded. Generation and evaluation both use it, and the training and synthetic copies of a column always get the same type.
+
+- **Categorical**: the column has few distinct values for its size. With n records, that means at most √n distinct values (a blank counts as one), with at most ∛n of them appearing only once. A whole-number column with at most 10 distinct values, such as ratings from 1 to 5 or a 0/1 flag, is also categorical. Columns the PII replacement plan marks as gender, ethnic background, state, or country always are, and so is a pandas `category` column. Columns that PII replacement replaces, columns it marks as unique identifiers, and free text never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
+- **Numeric**: other whole-number and decimal columns. The metrics compare histograms.
+- **Free text**: text columns that the PII replacement plan marks as free text, or whose values average more than two spaces. The text metrics score them.
+
+The quality metrics don't score:
+
+- empty columns;
+- columns the PII replacement plan marks as identifier-like: IDs, phone, national ID, and card numbers, API keys, IP addresses, and dates of birth;
+- other text columns, such as names, codes, and short labels with too many distinct values to be categorical;
+- date and time columns that aren't categorical.
+
+The privacy metrics still use these columns. Without PII replacement, no column is marked as an identifier, so a column of numeric IDs is scored as numeric.
+
 ### Column Correlation Stability
 
 We compute correlations for every numeric and categorical column pair in the training and synthetic data, then average the absolute differences. Lower average difference = higher score.
