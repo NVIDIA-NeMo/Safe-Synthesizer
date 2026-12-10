@@ -326,7 +326,8 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
         # Value is already in seconds (int for now and float for future)
         return int(float(str(value)))
 
-    # Parse using strptime format
+    # The column's pattern may write a month with no leading zero (%-m); its padded form reads either.
+    time_format = strptime_pattern(time_format)
     dt = datetime.strptime(str(value), time_format)
 
     # If the format includes date components, return epoch seconds.
@@ -391,7 +392,7 @@ def parse_date_bound(text: str, pattern: str | None) -> datetime | None:
     """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601; None if neither reads it."""
     parsers = [lambda: datetime.fromisoformat(text)]
     if pattern is not None:
-        parsers.insert(0, lambda: datetime.strptime(text, pattern.replace("%!z", "%z")))
+        parsers.insert(0, lambda: datetime.strptime(text, strptime_pattern(pattern)))
     for parse in parsers:
         try:
             return parse().replace(tzinfo=None)

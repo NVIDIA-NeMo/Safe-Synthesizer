@@ -207,17 +207,17 @@ def computed_allowed_values(
 
 def _date_bounds(present: pd.Series, column: ColumnSettings) -> tuple[object, object]:
     """Return a DATETIME column's earliest and latest values, written with its pattern."""
+    from .actions.dates import strftime_extra, strptime_pattern
+
     pattern = column.pattern if isinstance(column.pattern, str) else None
     if not pd.api.types.is_datetime64_any_dtype(present):
-        parsed = pd.to_datetime(present, format=pattern.replace("%!z", "%z") if pattern else None, errors="coerce")
+        parsed = pd.to_datetime(present, format=strptime_pattern(pattern) if pattern else None, errors="coerce")
         present = parsed.dropna()
         if present.empty:
             return None, None
     earliest, latest = present.min(), present.max()
     if pattern is None:
         return earliest.isoformat(), latest.isoformat()
-    from .actions.dates import strftime_extra
-
     return strftime_extra(earliest.to_pydatetime(), pattern), strftime_extra(latest.to_pydatetime(), pattern)
 
 
