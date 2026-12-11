@@ -387,10 +387,11 @@ def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config):
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
 
-    # Regex from older implementation (gretel-2025-02-25 tag), updated formatting:
+    # Regex from older implementation (gretel-2025-02-25 tag), updated formatting. A column named
+    # gender is categorical, so generation keeps it to the values it has:
     assert (
         regex
-        == '(\\{"name":"([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4}){3,9}"(,"age":(((-)?(0|[1-9][0-9]*))(\\.[0-9]+)?([eE][+-][0-9]+)?|null))?(,"gender":("([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*"|null))?\\}\\n)+'
+        == '(\\{"name":"([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4}){3,9}"(,"age":(((-)?(0|[1-9][0-9]*))(\\.[0-9]+)?([eE][+-][0-9]+)?|null))?(,"gender":("F"|"M"|null))?\\}\\n)+'
     )
 
     # Behavior checks: accept required-only and optional combinations

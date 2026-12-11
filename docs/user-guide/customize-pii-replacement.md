@@ -108,21 +108,22 @@ out is inferred.
   ```
 
 - **Run without an LLM.** Set `column_classification.use_llm: false`. Only
-  rule-based classification runs, and it finds few kinds of PII so far, so set
-  the `entity_type` of every PII column yourself:
+  rule-based classification runs. It finds common PII by its values or a clear
+  column name (see [Column Classification](configuration.md#column-classification)),
+  so set the `entity_type` of any PII column it misses yourself, such as a
+  `doctor` column of names:
 
   ```yaml
   column_classification:
     use_llm: false
   data:
     columns:
-      full_name:
-        entity_type: full_name
+      doctor:
+        entity_type: full_name         # the rules don't know this name
         pattern: "{First} {Last}"
-      email:
-        entity_type: email
-        pattern: "{f}.{last}@{domain}"
-        depends_on: [full_name]
+      doctor_email:
+        pattern: "{f}.{last}@{domain}" # the rules find emails by their values
+        depends_on: [doctor]
   ```
 
 A column whose entity type you set is never sent to the LLM. Discovery matches
@@ -156,12 +157,17 @@ another column's `depends_on`.
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
 | `free_text` | PII inside the text | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
-| `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
+| `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
-`other` means a column has no known meaning. A column the LLM classifies as an
-entity type its value type can't have, such as `first_name` for a column of
-numbers, keeps its value type and becomes `other`, with a warning.
+`unique_identifier` covers any ID of a person or a record, such as a patient,
+account, order or transaction number. `free_text` covers all free-form text,
+such as notes and reviews, with or without PII. There is no entity type for
+dates: a date column has the `datetime` value type, and only `date_of_birth`,
+which is replaced, is an entity type. `other` means a column has no known
+meaning. A column the LLM classifies as an entity type its value type can't
+have, such as `first_name` for a column of numbers, keeps its value type and
+becomes `other`, with a warning.
 
 ## Patterns
 

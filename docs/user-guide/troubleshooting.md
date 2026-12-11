@@ -516,6 +516,7 @@ check of its own.
 | `duplicate_columns` | error | `timeseries.shape` | Duplicate column names; rename or remove them |
 | `pseudo_column_collision` | error | `columns.pseudo` | Dataset contains reserved internal column name, or input DataFrame uses unsupported MultiIndex columns |
 | `constant_column` | warning | `columns.constant` | Column has only one unique value |
+| `undeclared_pii` | warning | `columns.undeclared_pii` | Rule-based classification found PII, such as email addresses, in a column `data.columns` lists with a kept entity type such as `other`; set its `entity_type` to the type found, or `auto` |
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
 | `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column is read as text or empty; set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds, in `data.columns` |

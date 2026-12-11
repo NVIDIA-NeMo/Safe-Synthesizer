@@ -451,7 +451,7 @@ class TestRoundTrips:
         write_parquet(df, tmp_path / "training.parquet", metadata=profile.stored_form())
         settings = {
             "day": ColumnSettings(
-                entity_type=EntityType.DATE, categorical=False, replace=False, evaluate_quality=False
+                entity_type=EntityType.OTHER, categorical=False, replace=False, evaluate_quality=False
             ),
             "sex": ColumnSettings(
                 entity_type=EntityType.GENDER, categorical=True, replace=False, evaluate_quality=True

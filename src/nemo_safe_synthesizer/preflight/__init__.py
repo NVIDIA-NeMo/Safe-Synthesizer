@@ -30,6 +30,7 @@ from .checks import (
     TimeSeriesValueColumnCheck,
     TimestampColumnCheck,
     TokenBudgetCheck,
+    UndeclaredPiiCheck,
     VRAMHeadroomCheck,
 )
 from .orchestrator import CRASH_CODE, run_preflight
@@ -86,6 +87,7 @@ __all__ = [
     "TimeSeriesDataShapeCheck",
     "TimeSeriesValueColumnCheck",
     "TimestampColumnCheck",
+    "UndeclaredPiiCheck",
     "TokenBudgetCheck",
     "VRAMHeadroomCheck",
     "build_registry",
