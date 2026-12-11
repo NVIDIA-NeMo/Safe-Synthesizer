@@ -242,7 +242,12 @@ class GenerateParameters(Parameters, BaseModel):
         int | None,
         Field(
             title="seed",
-            description="Optional seed for the vLLM engine RNG (set once at engine init, not per request). When None, vLLM's default (0) is used.",
+            ge=0,
+            le=2**32 - 1,
+            description=(
+                "Optional seed for the vLLM engine RNG (set once at engine init, not per request). "
+                "Must be in [0, 2**32 - 1]. When None, vLLM's default (0) is used."
+            ),
         ),
     ] = None
 

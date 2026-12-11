@@ -158,8 +158,14 @@ class TestGenerationSeed:
     def test_default_is_none(self) -> None:
         assert GenerateParameters().seed is None
 
-    def test_accepts_integer_seed(self) -> None:
-        assert GenerateParameters(seed=42).seed == 42
+    @pytest.mark.parametrize("seed", [0, 42, 2**32 - 1])
+    def test_accepts_valid_integer_seed(self, seed: int) -> None:
+        assert GenerateParameters(seed=seed).seed == seed
+
+    @pytest.mark.parametrize("seed", [-1, 2**32])
+    def test_rejects_out_of_range_seed(self, seed: int) -> None:
+        with pytest.raises(ValidationError):
+            GenerateParameters(seed=seed)
 
     def test_from_params_accepts_seed(self) -> None:
         params = SafeSynthesizerParameters.from_params(generation={"seed": 42})
