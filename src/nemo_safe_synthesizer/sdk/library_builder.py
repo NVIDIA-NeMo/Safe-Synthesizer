@@ -212,7 +212,7 @@ def _build_telemetry_event(
             pii_plan_source = ss._pii_plan_source or _pii_plan_source(cfg)
             pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(cfg, pii_plan_source, ss._inference)
     dp_enabled = cfg is not None and cfg.privacy is not None and cfg.privacy.dp_enabled
-    ts_enabled = cfg is not None and cfg.data.time_series.is_timeseries
+    ts_enabled = cfg is not None and cfg.data.is_timeseries
     group_by = cfg is not None and cfg.data.group_training_examples_by is not None
     model = sanitize_model_for_telemetry(cfg.training.pretrained_model if cfg is not None else None)
 
@@ -281,7 +281,7 @@ class SafeSynthesizer(ConfigBuilder):
         results = builder.results
 
     ``train()`` uses ``HuggingFaceBackend``. ``generate()`` chooses
-    ``TimeseriesBackend`` when ``config.data.time_series.is_timeseries`` is true and
+    ``TimeseriesBackend`` when ``config.data.is_timeseries`` is true and
     ``VllmBackend`` otherwise. Stepwise callers must call ``save_results()``
     themselves after ``evaluate()``; ``run()`` does this automatically.
 
@@ -760,8 +760,8 @@ class SafeSynthesizer(ConfigBuilder):
         config = self._nss_config
         if config is None:
             return
-        name = config.data.time_series.timestamp_column
-        column = self._profile.get(name) if config.data.time_series.is_timeseries and name else None
+        name = config.data.timestamp_column
+        column = self._profile.get(name) if config.data.is_timeseries and name else None
         if column is None or column.value_type not in (ValueType.TEXT, ValueType.EMPTY):
             return
         raise ParameterError(
@@ -1140,7 +1140,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         assert self._workdir is not None
         # Select backend based on time_series configuration
-        if self._nss_config.data.time_series.is_timeseries:
+        if self._nss_config.data.is_timeseries:
             backend: type[VllmBackend] = TimeseriesBackend
         else:
             backend = VllmBackend

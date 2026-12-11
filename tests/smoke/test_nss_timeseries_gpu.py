@@ -32,7 +32,6 @@ def test_nss_timeseries_train_and_generate(fixture_local_tinyllama_dir, fixture_
         lora_r=8,
         holdout=0,
         is_timeseries=True,
-        timestamp_column="timestamp",
         timestamp_interval_seconds=60,
         group_training_examples_by="group_id",
         order_training_examples_by="timestamp",

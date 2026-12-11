@@ -89,8 +89,8 @@ out is inferred.
   each column an entity type, and `replace` follows it: names, contact details,
   IDs and free text are replaced; context such as gender, city or state is
   kept. Row counters, such as a saved `Unnamed: 0` index column, are never
-  replaced as IDs, and neither are the columns named in
-  `data.order_training_examples_by` and `data.time_series.timestamp_column`.
+  replaced as IDs, and neither is the column named in
+  `data.order_training_examples_by`, the time-series timestamp column.
   The grouping column can be replaced, so identifiers such as patient IDs are
   anonymized.
 - **Correct one column.** List it with only the field to change. Its other

@@ -19,7 +19,6 @@ from ..config import (
     PreflightParameters,
     ReplacePiiConfig,
     SafeSynthesizerParameters,
-    TimeSeriesParameters,
     TrainingHyperparams,
 )
 from ..config.column_classification import ColumnClassificationParameters
@@ -186,21 +185,6 @@ class ConfigBuilder:
             This builder instance with generation settings applied.
         """
         self._generation_config = self._overlay_section(GenerateParameters, self._generation_config, config, kwargs)
-        return self
-
-    def with_time_series(self, config: TimeSeriesParameters | RawConfig | None = None, **kwargs: object) -> Self:
-        """Configure time-series synthesis settings, in ``data.time_series``.
-
-        Args:
-            config: Time-series configuration object or raw mapping. Fields that neither it
-                nor ``kwargs`` set keep their current values.
-            **kwargs: Field-level overrides (e.g. ``timestamp_column``).
-
-        Returns:
-            This builder instance with time-series synthesis settings applied.
-        """
-        time_series = self._overlay_section(TimeSeriesParameters, self._data_config.time_series, config, kwargs)
-        self._data_config = self._data_config.model_copy(update={"time_series": time_series})
         return self
 
     def with_column_classification(

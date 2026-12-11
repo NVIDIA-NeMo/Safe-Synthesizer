@@ -296,7 +296,7 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
             A scored component, or an unavailable component with explanatory
             notes and whatever diagnostics could be computed.
         """
-        timestamp_column = config.data.time_series.timestamp_column if config is not None else None
+        timestamp_column = config.data.timestamp_column if config is not None else None
         group_column, group_error = resolve_group_column(datasets, config)
         if group_error is not None:
             return WindowGroupMIA._build_unavailable(group_error, {})

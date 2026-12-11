@@ -57,11 +57,16 @@ class SafeSynthesizerParameters(Parameters):
     ``schema_version`` is 4 for this release and is written into every saved configuration. It
     continues the numbering of the earlier ``replace_pii.schema_version``, which was 3.
     Configurations that use settings moved in version 4, such as ``replace_pii.replacement_plan``
-    or the top-level ``time_series``, are rejected with an error naming each setting's new place.
+    or ``time_series``, are rejected with an error naming each setting's new place.
     """
 
     moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
-        {"time_series": "the top-level time_series section moved to data.time_series"}
+        {
+            "time_series": (
+                "the top-level time_series section moved into data: set data.is_timeseries and "
+                "data.timestamp_interval_seconds; the timestamp column is data.order_training_examples_by"
+            )
+        }
     )
 
     schema_version: Literal[4] = Field(
@@ -205,18 +210,18 @@ class SafeSynthesizerParameters(Parameters):
                 not ``1``.
         """
         dp_enabled = self.privacy is not None and self.privacy.dp_enabled
-        is_timeseries = self.data.time_series.is_timeseries
+        is_timeseries = self.data.is_timeseries
 
         if self.evaluation.enabled and self.evaluation.time_series.enabled is True and not is_timeseries:
             raise ParameterError(
-                "Time-series evaluation requires data.time_series.is_timeseries=True. "
+                "Time-series evaluation requires data.is_timeseries=True. "
                 "Set evaluation.time_series.enabled=False or enable time-series mode."
             )
 
         if dp_enabled and is_timeseries:
             raise ParameterError(
                 "Differential privacy is not supported in time-series mode. "
-                "Set data.time_series.is_timeseries=False or privacy.dp_enabled=False."
+                "Set data.is_timeseries=False or privacy.dp_enabled=False."
             )
 
         max_seq = self.data.max_sequences_per_example
@@ -249,29 +254,8 @@ class SafeSynthesizerParameters(Parameters):
         return self
 
     @model_validator(mode="after")
-    def check_timeseries_order_column(self) -> Self:
-        """Reject time-series configs whose timestamp and order columns contradict.
-
-        Raises:
-            ParameterError: If time-series mode sets both
-                ``data.time_series.timestamp_column`` and
-                ``data.order_training_examples_by`` to different columns.
-        """
-        if not self.data.time_series.is_timeseries:
-            return self
-        timestamp_column = self.data.time_series.timestamp_column
-        order_column = self.data.order_training_examples_by
-        if timestamp_column is not None and order_column is not None and timestamp_column != order_column:
-            raise ParameterError(
-                f"data.time_series.timestamp_column ({timestamp_column!r}) and data.order_training_examples_by "
-                f"({order_column!r}) must name the same column in time-series mode. Set only one of them, "
-                "or set both to the same column."
-            )
-        return self
-
-    @model_validator(mode="after")
     def check_timeseries_group_column(self) -> Self:
-        if self.data.time_series.is_timeseries:
+        if self.data.is_timeseries:
             if self.data.group_training_examples_by is None:
                 warnings.warn(
                     "is_timeseries=True without group_training_examples_by: "
@@ -282,11 +266,11 @@ class SafeSynthesizerParameters(Parameters):
 
     @property
     def time_series_evaluation_enabled(self) -> bool:
-        """Whether time-series metrics run, resolving an unset gate from ``data.time_series.is_timeseries``."""
+        """Whether time-series metrics run, resolving an unset gate from ``data.is_timeseries``."""
         if not self.evaluation.enabled:
             return False
         enabled = self.evaluation.time_series.enabled
-        return self.data.time_series.is_timeseries if enabled is None else enabled
+        return self.data.is_timeseries if enabled is None else enabled
 
     @classmethod
     @override

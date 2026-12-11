@@ -633,7 +633,7 @@ class HuggingFaceBackend(TrainingBackend):
         Returns:
             The processed DataFrame (potentially sorted and with timestamp column).
         """
-        is_time_series = bool(self.params.data.time_series.is_timeseries)
+        is_time_series = bool(self.params.data.is_timeseries)
 
         if not is_time_series:
             return df
@@ -669,12 +669,12 @@ class HuggingFaceBackend(TrainingBackend):
         metadata = self.model_metadata.timeseries_metadata
         if metadata is None:
             return
-        ts_config = self.params.data.time_series
+        data_config = self.params.data
         self.model_metadata.timeseries_metadata = metadata.model_copy(
             update={
-                "timestamp_format": ts_config.timestamp_format,
-                "start_timestamp": ts_config.start_timestamp,
-                "stop_timestamp": ts_config.stop_timestamp,
+                "timestamp_format": data_config.timestamp_format,
+                "start_timestamp": data_config.start_timestamp,
+                "stop_timestamp": data_config.stop_timestamp,
             }
         )
 
@@ -693,8 +693,8 @@ class HuggingFaceBackend(TrainingBackend):
             dataset=Dataset.from_pandas(training_df, preserve_index=False),
             tokenizer=self.tokenizer,
             cache_file_path=self.training_output_dir,
-            is_timeseries=self.params.data.time_series.is_timeseries,
-            timestamp_column=self.params.data.time_series.timestamp_column,
+            is_timeseries=self.params.data.is_timeseries,
+            timestamp_column=self.params.data.timestamp_column,
             # DATETIME columns stay datetimes, so grouped records sort by date; the assembler writes
             # each date with its column's pattern as it builds the JSON lines.
             datetime_patterns=self.dataset_profile.datetime_patterns(),
@@ -775,7 +775,7 @@ class HuggingFaceBackend(TrainingBackend):
         # Number of records, if group_training_examples_by is None, or else number of groups
         self.true_dataset_size = len(assembler.training_dataset)
 
-        if self.params.data.time_series.is_timeseries:
+        if self.params.data.is_timeseries:
             self.model_metadata.timeseries_group_values = (
                 assembler._get_timeseries_group_values()  # ty: ignore[unresolved-attribute]
             )
