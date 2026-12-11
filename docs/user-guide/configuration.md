@@ -261,7 +261,7 @@ for the full API reference.
 | `generation.num_records` | `1000` | Number of synthetic records to generate | Match or exceed input dataset size for best quality |
 | `generation.temperature` | `0.9` | Sampling temperature; lower values produce more predictable, less varied output | 0.7--1.1 typical; lower if output is noisy, higher if too repetitive |
 | `generation.top_p` | `1.0` | Nucleus sampling probability | Leave at 1.0; lower (e.g. 0.9) to reduce tail tokens |
-| `generation.seed` | `null` | Optional integer seed in `[0, 2^32 - 1]` for the vLLM engine RNG, applied when the engine starts; defaults to vLLM's `0` when unset | Set a different seed for each generation run from the same training job (for example, `101`, `102`). Reusing a seed makes batches generated from the same adapter repeat each other's rows |
+| `generation.seed` | `null` | Optional seed for the vLLM engine RNG, applied when the engine starts; defaults to vLLM's `0` when unset | Set a different seed for each generation run from the same training job (for example, `101`, `102`). Reusing a seed makes batches generated from the same adapter repeat each other's rows |
 | `generation.repetition_penalty` | `1.0` | Penalty for repeated tokens; increase slightly if generation produces repetitive output | 1.0--1.15 typical; start at 1.05 if repetition is a problem |
 | `generation.patience` | `3` | Consecutive bad batches before stopping | Leave at default |
 | `generation.invalid_fraction_threshold` | `0.8` | Invalid record fraction that triggers the patience counter | Leave at default |
