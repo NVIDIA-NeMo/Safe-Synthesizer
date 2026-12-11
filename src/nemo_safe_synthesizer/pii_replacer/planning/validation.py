@@ -14,6 +14,7 @@ import pandas as pd
 from ...config.data import DataParameters
 from ...config.replace_pii import (
     ENTITY_BY_TYPE,
+    MIN_PATTERN_COVERAGE,
     EntityType,
     PatternSyntax,
     PiiColumnPlan,
@@ -40,10 +41,6 @@ __all__ = [
     "validate_plan",
     "value_matches_pattern",
 ]
-
-# A column has one pattern, so it must describe nearly every value; the small
-# tolerance only absorbs stray malformed cells.
-MIN_PATTERN_COVERAGE = 0.99
 
 
 def get_protected_columns(data_config: DataParameters) -> frozenset[str]:

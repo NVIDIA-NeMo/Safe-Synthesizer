@@ -34,6 +34,11 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
    ``Unnamed: 0``, is never an ID.
 6. Otherwise ``other``.
 
+``column_mask`` reads the character mask a column's values share, such as ``CUST-10[01]###``.
+``column_settings.resolve_column_settings`` gives it to every TEXT column whose entity type, from
+the rules, LLM classification or the user, is one of ``MASK_ENTITY_TYPES``, so its replacements
+keep the column's format.
+
 Column names are read as lowercase words, split at separators and camelCase, so ``patientID``
 is the words ``patient`` and ``id``, and ``name`` below means those words joined by ``_``.
 
@@ -44,6 +49,7 @@ Example:
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -54,11 +60,14 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..config.columns import ValueType
-from ..config.replace_pii import EntityType, validate_pattern_eligibility
+from ..config.replace_pii import MIN_PATTERN_COVERAGE, EntityType, validate_pattern_eligibility
+from .character_masks import compile_character_mask, infer_character_mask, parse_character_mask
 from .dataset_profile import ColumnProfile, DatasetProfile, counts_make_categorical
 
 __all__ = [
     "FREE_TEXT_MIN_MEAN_SPACES",
+    "MASK_ENTITY_TYPES",
+    "column_mask",
     "NAME_RULES",
     "ColumnClassification",
     "NameRule",
@@ -76,7 +85,12 @@ ID_MIN_DISTINCT_SHARE = 0.5
 """Share of an ungrouped ID column's non-empty values that must be distinct."""
 
 SHAPE_SAMPLE_SIZE = 1000
-"""Distinct values the shape rules check."""
+"""Distinct values the shape rules check, and the most a character mask is read from."""
+
+MASK_ENTITY_TYPES = frozenset(
+    {EntityType.UNIQUE_IDENTIFIER, EntityType.API_KEY, EntityType.CREDIT_DEBIT_CARD, EntityType.PHONE_NUMBER}
+)
+"""Entity types whose TEXT columns get a character mask read from their values (``column_mask``)."""
 
 SHAPE_MIN_SHARE = 0.9
 """Share of the sampled values that must have a shape for the column to get its entity type."""
@@ -218,6 +232,48 @@ def _classify(
     if _has_id_name(words) and not is_row_counter and _picks_out_few_rows(df, column, group=group):
         return EntityType.UNIQUE_IDENTIFIER, None
     return EntityType.OTHER, None
+
+
+def column_mask(values: pd.Series) -> str | None:
+    """Return the character mask a TEXT column's values share, or None when no mask fits them.
+
+    The mask is read (``infer_character_mask``) from a fixed random sample of the distinct values,
+    so values sorted by ID don't all share a prefix the rest of the column lacks. It must match at
+    least ``MIN_PATTERN_COVERAGE`` of the non-empty values and, when every value is distinct, be
+    able to print more values than the column has, so each gets its own replacement. A column of
+    UUIDs gets none, since replacement writes a random UUID for each.
+
+    Example:
+        ``column_mask(pd.Series(["CUST-100000", "CUST-100007", ...]))`` is ``"CUST-10[01]###"``
+        for 200 such IDs.
+    """
+    present = values.dropna().astype(str)
+    if _share(_sample(values), _is_uuid):
+        return None  # replacement already writes a random UUID for each
+    # Blank values are left unreplaced, so plan validation doesn't count them against the pattern.
+    text = present[present.str.strip() != ""]
+    if text.empty:
+        return None
+    distinct = pd.Series(pd.unique(text))
+    sample = distinct.sample(n=min(len(distinct), SHAPE_SAMPLE_SIZE), random_state=0).tolist()
+    mask = infer_character_mask(sample)
+    if mask is None:
+        return None
+    matcher, _ = compile_character_mask(mask)
+    if matcher is None or sum(matcher.fullmatch(value) is not None for value in text) < MIN_PATTERN_COVERAGE * len(
+        text
+    ):
+        return None
+    # Each value of an all-distinct column needs its own replacement, which differs from it ignoring case.
+    if present.str.casefold().nunique() == len(present) and _folded_mask_size(mask) <= len(present):
+        return None
+    return mask
+
+
+def _folded_mask_size(mask: str) -> int:
+    """Return how many values ``mask`` can print that still differ when letter case is ignored."""
+    parts, _ = parse_character_mask(mask)
+    return math.prod(len({c.casefold() for c in part.choices}) for part in parts or () if part.choices)
 
 
 def _has_id_name(words: frozenset[str]) -> bool:

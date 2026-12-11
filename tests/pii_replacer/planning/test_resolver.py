@@ -133,6 +133,7 @@ def fixture_patient_df() -> pd.DataFrame:
     )
 
 
+_CUSTOMER_IDS = [f"CUST-{100000 + row * 7}" for row in range(200)]
 _EMAIL_PLAN = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
 
 
@@ -283,6 +284,58 @@ class TestResolveColumns:
         assert resolved.settings["Unnamed: 0"].entity_type is EntityType.OTHER
         assert resolved.settings["Unnamed: 0"].replace is False
         assert _targets(resolved.plan) == ["customer_id", "name"]
+
+    def test_rules_give_an_id_column_its_mask(self) -> None:
+        dataframe = pd.DataFrame({"customer_id": _CUSTOMER_IDS})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False))
+
+        assert resolved.settings["customer_id"].pattern == "CUST-10[01]###"
+        assert resolved.plan.columns_to_replace[0].pattern == "CUST-10[01]###"
+
+    def test_a_column_only_the_llm_types_as_an_id_gets_a_mask(self) -> None:
+        dataframe = pd.DataFrame({"account": _CUSTOMER_IDS})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name="account", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="CUST-######")
+            ]
+        )
+        classifier = ScriptedClassifier({"account": EntityType.UNIQUE_IDENTIFIER}, plan)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["account"].pattern == "CUST-10[01]###"
+
+    def test_the_llm_pattern_is_kept_when_no_mask_fits(self) -> None:
+        mixed = [f"CUST-{100000 + row}" for row in range(180)] + [f"C-{row}" for row in range(20)]
+        dataframe = pd.DataFrame({"customer_id": mixed})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(
+                    column_name="customer_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="CUST-######"
+                )
+            ]
+        )
+        classifier = ScriptedClassifier({"customer_id": EntityType.UNIQUE_IDENTIFIER}, plan)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["customer_id"].pattern == "CUST-######"
+
+    def test_a_set_entity_type_gets_a_mask_but_a_set_pattern_wins(self) -> None:
+        dataframe = pd.DataFrame({"ref": _CUSTOMER_IDS, "code": _CUSTOMER_IDS})
+        config = _config(
+            {
+                "ref": {"entity_type": "unique_identifier"},
+                "code": {"entity_type": "unique_identifier", "pattern": "CUST-######"},
+            },
+            use_llm=False,
+        )
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config)
+
+        assert resolved.settings["ref"].pattern == "CUST-10[01]###"
+        assert resolved.settings["code"].pattern == "CUST-######"
 
     def test_unmatched_dependency_values_error_names_sampler_values(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["female", "Q"]})
