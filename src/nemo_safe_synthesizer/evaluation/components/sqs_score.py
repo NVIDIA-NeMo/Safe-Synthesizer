@@ -5,9 +5,7 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from ...artifacts.analyzers.field_features import (
-    FieldType,
-)
+from ...artifacts.base.fields import FieldType
 from ...evaluation.components.column_distribution import ColumnDistribution
 from ...evaluation.components.component import Component
 from ...evaluation.components.composite_score import CompositeScore

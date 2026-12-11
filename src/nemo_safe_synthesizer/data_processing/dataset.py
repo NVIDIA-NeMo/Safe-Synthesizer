@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""DataFrame normalization and JSON schema inference for training data.
+"""JSON schema inference for training data.
 
-Provides utilities for standardizing DataFrames (type coercion, missing-value
-handling) and deriving JSON schemas used for validating generated records.
+Derives the JSON schema that structured generation uses to validate generated records.
 """
 
 from __future__ import annotations
@@ -14,35 +13,20 @@ from contextlib import suppress
 import numpy as np
 import pandas as pd
 
-CONVERT_TO_STR_TYPES = [
-    "mixed",
-    "mixed-integer",
-    "mixed-integer-float",
-    "datetime64",
-    "datetime",
-    "date",
-    "timedelta64",
-    "timedelta",
-    "time",
-]
+from ..config.columns import ValueType
+from .dataset_profile import DatasetProfile, build_profile
 
-CONVERT_TO_FLOAT_TYPES = [
-    "decimal",
-]
-
-
-JSON_TYPE_MAP = {
-    "str": "string",
-    "int": "integer",
-    "float": "number",
-    "bool": "boolean",
-    "list": "array",
-    "dict": "object",
+JSON_TYPES = {
+    ValueType.TEXT: ["string"],
+    ValueType.INTEGER: ["integer"],
+    ValueType.DECIMAL: ["number"],
+    ValueType.DATETIME: ["string"],
+    ValueType.NESTED: ["array", "object"],
+    ValueType.EMPTY: [],
 }
+"""The JSON types of each value type's values as training records hold them; dates are text."""
 
 # schema detection parameters
-SCHEMA_ENUM_MAX_DISTINCT_EXP = 1 / 2
-SCHEMA_ENUM_MAX_SINGLETONS_EXP = 1 / 3
 STRING_LENGTH_MULTIPLE = 1.5
 
 
@@ -80,46 +64,30 @@ def _handle_enum_value(v: object) -> None | int | float | bool | str:
         return str(v)
 
 
-def check_enum_type(
-    series: pd.Series,
-    max_distinct: int | float | None = None,
-    max_singletons: int | float | None = None,
-) -> dict | None:
-    """Return enum schema if the series is an enum, otherwise return None.
-
-    Args:
-        series: Data object to check for enum type.
-        max_distinct: Maximum number of distinct values to be considered an enum.
-        max_singletons: Maximum number of values with a single occurrence to be
-            considered an enum.
-
-    Returns:
-        The enum schema if the series is an enum, otherwise None.
-    """
-    if max_distinct is None:
-        max_distinct = len(series) ** SCHEMA_ENUM_MAX_DISTINCT_EXP
-    if max_singletons is None:
-        max_singletons = len(series) ** SCHEMA_ENUM_MAX_SINGLETONS_EXP
-
-    try:
-        value_counts = series.value_counts(dropna=False)
-    except TypeError:
-        return None  # lists and dicts, as NESTED columns hold, are never an enum
-
-    is_enum = value_counts.count() <= max_distinct and (value_counts == 1).sum() <= max_singletons
-
-    return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]} if is_enum else None
+def _enum_schema(series: pd.Series) -> dict:
+    """Return an enum schema listing every value of ``series``, with ``None`` for a blank, sorted."""
+    value_counts = series.value_counts(dropna=False)
+    return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]}
 
 
-def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LENGTH_MULTIPLE) -> dict:
+def make_json_schema(
+    df: pd.DataFrame,
+    profile: DatasetProfile | None = None,
+    string_length_multiple: float = STRING_LENGTH_MULTIPLE,
+) -> dict:
     """Generate a JSON schema from the given DataFrame.
 
-    Inspects each column to determine its JSON type, numeric range, string
-    length bounds, or enum values. See https://json-schema.org for the
-    schema specification.
+    A column the dataset profile marks categorical gets an enum of the values in ``df``, so
+    generation accepts only values seen in training. Other columns get the JSON type of their
+    value type (``JSON_TYPES``), plus ``null`` when they have blanks, and, without blanks, a
+    numeric range or string length bounds. See https://json-schema.org for the schema
+    specification.
 
     Args:
-        df: DataFrame to derive a JSON schema from.
+        df: DataFrame to derive a JSON schema from, such as the replaced training split.
+        profile: The job's dataset profile, which gives each column's value type and says which
+            columns are categorical. Columns it lacks, or every column when it is None, are
+            profiled from ``df``.
         string_length_multiple: Multiplier applied to observed string lengths
             to set ``minLength`` (divided) and ``maxLength`` (multiplied)
             bounds in the schema.
@@ -129,26 +97,21 @@ def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LE
         and ``required`` keys.
     """
     schema = {"type": "object", "properties": {}, "required": []}
+    columns = build_profile(df, profile).columns
 
-    for col in df.columns:
+    for col, column in zip(df.columns, columns, strict=True):
         series = df[col]
-        col_schema = check_enum_type(series) or {}
+        col_schema = _enum_schema(series) if column.categorical else {}
 
         if not col_schema:
-            # Missing values are typed as "null" below; nullable columns would otherwise report pd.NA as a string.
-            col_types = [
-                JSON_TYPE_MAP.get(t, "string") for t in series.dropna().apply(lambda x: type(x).__name__).unique()
-            ]
-
-            col_types = list(set(col_types))
-
+            col_types = list(JSON_TYPES[column.value_type])
             if series.isna().any():
                 col_types.append("null")
 
             if set(col_types).issubset(["integer", "number"]):
                 col_schema.update(
                     {
-                        "type": col_types[0],  # actual element instead of list
+                        "type": col_types[0],
                         "minimum": float(series.min()),
                         "maximum": float(series.max()),
                     }
@@ -214,44 +177,3 @@ def relax_numeric_bounds(schema: dict) -> dict:
         new_properties[name] = prop
     relaxed["properties"] = new_properties
     return relaxed
-
-
-def normalize_dataframe(df: pd.DataFrame) -> pd.DataFrame:
-    """Ensure DataFrame meets standards for use in Safe Synthesizer models.
-
-    Pandas may be used to construct a lot of odd DataFrames with weird corner
-    cases that can violate assumptions of downstream code and other libraries.
-    This includes differences creating a DataFrame from different sources (like
-    csv vs json vs jsonl) or when a manually crafted DataFrame is provided, such
-    as using SafeSynthesizerDataset for testing. Rather than be defensive in every
-     model where we use SafeSynthesizerDataset, we do some standardization of
-    all DataFrames here.
-
-    Enforced standards, i.e., assumptions models that use SafeSynthesizerDataset may make:
-    - Every column has a single datatype, e.g. all float, all str, or all int,
-      with the exception of missing values in object columns, where we keep the
-      pandas behavior of representing missing with a float numpy.nan for now.
-
-    - Date, time, datetime, and timedelta types are converted to string for
-      downstream consistency between tokenization and schema serialization.
-      Decimal types are converted to float.
-    """
-    column_series = {column_name: normalize_column(df[column_name]) for column_name in df.columns}
-    return pd.DataFrame(column_series)
-
-
-def normalize_column(series: pd.Series) -> pd.Series:
-    """Normalize the given pandas series.
-
-    Args:
-        series: Series to normalize.
-
-    Returns:
-        Normalized series.
-    """
-    series_type = pd.api.types.infer_dtype(series, skipna=True)
-    if series_type in CONVERT_TO_STR_TYPES:
-        return series.astype(str).mask(series.isna(), None)
-    if series_type in CONVERT_TO_FLOAT_TYPES:
-        return series.astype(float).mask(series.isna(), None)
-    return series

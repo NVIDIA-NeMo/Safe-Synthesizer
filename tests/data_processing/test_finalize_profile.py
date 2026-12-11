@@ -1,0 +1,285 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for ``finalize_profile`` and the steps that read its decisions."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+
+import pandas as pd
+import pytest
+
+from nemo_safe_synthesizer.artifacts.base.fields import FieldType
+from nemo_safe_synthesizer.config.columns import ValueType
+from nemo_safe_synthesizer.config.replace_pii import (
+    ConditioningColumn,
+    EntityType,
+    PiiColumnPlan,
+    PiiReplacementPlan,
+)
+from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    ColumnProfile,
+    DatasetProfile,
+    build_profile,
+    finalize_profile,
+    quality_skip_reason,
+    read_columns,
+)
+from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
+from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import column_roles
+from nemo_safe_synthesizer.evaluation.components.sqs_score import SQSScore
+from nemo_safe_synthesizer.evaluation.components.text_structure_similarity import TextStructureSimilarity
+from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
+
+
+def _finalize(
+    columns: Mapping[str, Sequence[object]],
+    *,
+    plan: PiiReplacementPlan | None = None,
+) -> DatasetProfile:
+    """Run ``read_columns`` and ``finalize_profile`` on a CSV-like input whose cells are all text, with blanks as empty strings."""
+    text = pd.DataFrame(
+        {name: ["" if value is None else str(value) for value in values] for name, values in columns.items()}
+    )
+    _, profile = read_columns(text, from_text=True)
+    return finalize_profile(profile, plan=plan)
+
+
+def _plan() -> PiiReplacementPlan:
+    """A plan that replaces a name column, conditioned on a sex column, and rewrites a notes column."""
+    return PiiReplacementPlan(
+        columns_to_replace=[
+            PiiColumnPlan(
+                column_name="name",
+                entity_type=EntityType.FULL_NAME,
+                depends_on=[ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)],
+            ),
+            PiiColumnPlan(column_name="phone", entity_type=EntityType.PHONE_NUMBER),
+            PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
+        ]
+    )
+
+
+NOTES = [f"patient {i} said the visit went well today" for i in range(100)]
+
+
+@pytest.mark.unit
+class TestCategorical:
+    def test_few_values_with_few_singletons_are_categorical(self):
+        # 100 rows: at most 10 distinct values and at most 4 that appear once.
+        profile = _finalize({"color": ["red", "green", "blue", "gray"] * 25})
+        assert profile["color"].categorical
+
+    def test_too_many_distinct_values_are_not_categorical(self):
+        profile = _finalize({"code": [f"c{i % 11}" for i in range(100)]})
+        assert not profile["code"].categorical
+
+    def test_too_many_singletons_are_not_categorical(self):
+        values = ["a"] * 95 + ["b", "c", "d", "e", "f"]
+        assert not _finalize({"code": values})["code"].categorical
+
+    def test_a_blank_counts_as_one_distinct_value(self):
+        # 10 values fit under sqrt(100) = 10; a blank makes 11.
+        values = [f"v{i % 10}" for i in range(100)]
+        assert _finalize({"code": values})["code"].categorical
+        assert not _finalize({"code": values[:-1] + [None]})["code"].categorical
+
+    def test_integer_with_ten_values_is_categorical(self):
+        # 25 rows allow only 5 distinct values, but an INTEGER column of up to 10 values is categorical.
+        values = [i % 8 for i in range(25)]
+        assert _finalize({"rating": values})["rating"].categorical
+        # Negative values don't matter: a scale coded -4..4 is treated like one coded 1..9.
+        assert _finalize({"scale": [i % 9 - 4 for i in range(25)]})["scale"].categorical
+        assert not _finalize({"count": [i % 11 for i in range(25)]})["count"].categorical
+        # A blank isn't counted as an extra value here, only in the sqrt(n) rule.
+        assert _finalize({"rating": values[:-1] + [None]})["rating"].categorical
+
+    def test_empty_column_is_never_categorical(self):
+        assert not _finalize({"empty": [None] * 100})["empty"].categorical
+
+    def test_free_text_is_never_categorical(self):
+        notes = ["the patient said the visit went well", "the patient asked for a second opinion"] * 50
+        profile = _finalize({"notes": notes})
+        assert profile["notes"].entity_type == "free_text"
+        assert not profile["notes"].categorical
+
+    def test_gender_is_always_categorical(self):
+        # A conditioning column of the plan keeps its values; gender is categorical even with many distinct values.
+        sex = [f"s{i}" for i in range(100)]
+        profile = _finalize(
+            {"name": ["Ann Lee"] * 100, "sex": sex, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan()
+        )
+        assert profile["sex"].entity_type == "gender"
+        assert profile["sex"].categorical
+
+    def test_replaced_column_is_never_categorical(self):
+        profile = _finalize(
+            {"name": ["Ann Lee"] * 100, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan()
+        )
+        assert profile["name"].replace
+        assert not profile["name"].categorical
+
+    def test_input_category_column_is_categorical(self):
+        df = pd.DataFrame({"code": pd.Series([f"c{i}" for i in range(100)], dtype="category")})
+        _, profile = read_columns(df, from_text=False)
+        assert finalize_profile(profile)["code"].categorical
+
+    def test_replaced_input_category_column_is_not_categorical(self):
+        df = pd.DataFrame(
+            {
+                "name": pd.Series(["Ann Lee", "Bo Chan"] * 50, dtype="category"),
+                "sex": ["F", "M"] * 50,
+                "phone": ["555"] * 100,
+                "notes": NOTES,
+            }
+        )
+        _, profile = read_columns(df, from_text=False)
+        assert not finalize_profile(profile, plan=_plan())["name"].categorical
+
+
+@pytest.mark.unit
+class TestEvaluateQuality:
+    def test_rules(self):
+        profile = _finalize(
+            {
+                "name": [f"Person {i}" for i in range(100)],
+                "sex": ["F", "M"] * 50,
+                "phone": [f"555-{i:04d}" for i in range(100)],
+                "notes": NOTES,
+                "empty": [None] * 100,
+                "code": [f"c{i}" for i in range(100)],
+                "color": ["red", "green"] * 50,
+                "age": list(range(100)),
+                "price": [f"{i}.5" for i in range(100)],
+                "visit": [f"2024-01-{i % 28 + 1:02d} 10:{i % 60:02d}" for i in range(100)],
+                "month": ["2024-01-01", "2024-02-01"] * 50,
+            },
+            plan=_plan(),
+        )
+        scored = {column.name: column.evaluate_quality for column in profile.columns}
+        assert scored == {
+            "name": False,  # TEXT, neither categorical nor free text (a replaced name)
+            "sex": True,  # categorical
+            "phone": False,  # identifier-like
+            "notes": True,  # free text
+            "empty": False,
+            "code": False,  # TEXT, neither categorical nor free text
+            "color": True,  # categorical TEXT
+            "age": True,  # INTEGER
+            "price": True,  # DECIMAL
+            "visit": False,  # DATETIME that isn't categorical
+            "month": True,  # categorical DATETIME
+        }
+
+    def test_identifier_like_number_is_not_scored(self):
+        plan = PiiReplacementPlan(
+            columns_to_replace=[PiiColumnPlan(column_name="id", entity_type=EntityType.UNIQUE_IDENTIFIER)]
+        )
+        profile = _finalize({"id": list(range(100))}, plan=plan)
+        assert profile["id"].entity_type == "unique_identifier"
+        assert not profile["id"].evaluate_quality
+
+    @pytest.mark.parametrize(
+        ("value_type", "entity_type", "categorical", "reason"),
+        [
+            (ValueType.EMPTY, EntityType.OTHER, False, "Every value is missing"),
+            (ValueType.NESTED, EntityType.OTHER, False, "Holds lists or objects, which no quality metric compares"),
+            (
+                ValueType.INTEGER,
+                EntityType.UNIQUE_IDENTIFIER,
+                False,
+                "Identifier-like entity type: unique_identifier",
+            ),
+            (ValueType.TEXT, EntityType.OTHER, False, "Text that is neither categorical nor free text"),
+            (ValueType.DATETIME, EntityType.OTHER, False, "Dates aren't scored unless the column is categorical"),
+            (ValueType.TEXT, EntityType.OTHER, True, None),
+            (ValueType.TEXT, EntityType.FREE_TEXT, False, None),
+            (ValueType.DATETIME, EntityType.OTHER, True, None),
+            (ValueType.INTEGER, EntityType.OTHER, False, None),
+        ],
+    )
+    def test_skip_reason(self, value_type, entity_type, categorical, reason):
+        column = ColumnProfile(name="c", value_type=value_type, entity_type=entity_type, categorical=categorical)
+        assert quality_skip_reason(column) == reason
+
+
+@pytest.mark.unit
+class TestNestedColumns:
+    def test_nested_columns_are_never_categorical_or_scored(self):
+        df = pd.DataFrame({"tags": [["a"], ["b", "c"]] * 50, "meta": [{"k": 1}, {"k": 2}] * 50})
+        _, profile = read_columns(df, from_text=False)
+        finalized = finalize_profile(profile)
+        for name in ("tags", "meta"):
+            assert not finalized[name].categorical
+            assert not finalized[name].evaluate_quality
+
+
+@pytest.mark.unit
+class TestEntityTypes:
+    def test_without_a_plan_long_text_is_free_text_and_the_rest_other(self):
+        profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
+        assert [column.entity_type for column in profile.columns] == ["free_text", "other", "other"]
+        assert not any(column.replace for column in profile.columns)
+
+    def test_the_plan_wins_over_the_free_text_rule(self):
+        names = [f"Mary Ann de la Cruz {i}" for i in range(100)]  # more than 2 spaces on average
+        profile = _finalize({"name": names, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan())
+        assert profile["name"].entity_type == "full_name"
+        assert profile["notes"].entity_type == "free_text"
+        assert [column.name for column in profile.columns if column.replace] == ["name", "phone", "notes"]
+
+
+@pytest.mark.unit
+class TestGenerationSchema:
+    def test_only_categorical_columns_get_an_enum(self):
+        df = pd.DataFrame({"color": ["red", "green"] * 50, "code": [f"c{i}" for i in range(100)]})
+        _, profile = read_columns(df, from_text=False)
+
+        schema = make_json_schema(df, finalize_profile(profile))
+        assert schema["properties"]["color"] == {"enum": ["green", "red"]}
+        assert "enum" not in schema["properties"]["code"]
+
+    def test_columns_the_profile_lacks_are_profiled_from_the_data(self):
+        df = pd.DataFrame({"color": ["red", "green"] * 50})
+        schema = make_json_schema(df, DatasetProfile(columns=[]))
+        assert schema["properties"]["color"] == {"enum": ["green", "red"]}
+
+
+@pytest.mark.unit
+class TestEvaluationReadsTheProfile:
+    def test_notes_without_a_plan_get_text_metrics(self):
+        training = pd.DataFrame({"notes": NOTES, "color": ["red", "green"] * 50})
+        synthetic = pd.DataFrame({"notes": list(reversed(NOTES)), "color": ["green", "red"] * 50})
+        datasets = EvaluationDatasets.from_dataframes(training, synthetic, dataset_profile=build_profile(training))
+
+        assert datasets.get_text_columns() == ["notes"]
+        text_structure = TextStructureSimilarity.from_evaluation_datasets(datasets)
+        assert text_structure.score.score is not None
+        column_distribution = ColumnDistribution.from_evaluation_datasets(datasets)
+        sqs = SQSScore.from_components([column_distribution, text_structure])
+        assert sqs.score.score is not None
+
+    def test_training_and_synthetic_copies_share_one_type(self):
+        # The synthetic copy looks like free text on its own; the profile of the training data decides.
+        training = pd.DataFrame({"color": ["red", "green"] * 50})
+        synthetic = pd.DataFrame({"color": [f"a b c d {i}" for i in range(100)]})
+        field = EvaluationDatasets.from_dataframes(training, synthetic).evaluation_fields[0]
+        assert field.training_field_features.type == FieldType.CATEGORICAL
+        assert field.synthetic_field_features.type == FieldType.CATEGORICAL
+
+    def test_unscored_columns_get_no_distribution(self):
+        training = pd.DataFrame({"code": [f"c{i}" for i in range(100)], "age": list(range(100))})
+        datasets = EvaluationDatasets.from_dataframes(training, training.copy())
+        fields = {field.name: field for field in datasets.evaluation_fields}
+        assert fields["code"].training_field_features.type == FieldType.OTHER
+        assert fields["code"].distribution_distance is None
+        assert fields["age"].training_field_features.type == FieldType.NUMERIC
+        assert datasets.get_tabular_columns() == ["age"]
+
+    def test_text_columns_keep_the_dataframe_labels(self):
+        # The profile names columns as text; callers index df with its own labels.
+        df = pd.DataFrame({0: NOTES, 1: ["red", "green"] * 50})
+        text, _, label = column_roles(df, None)
+        assert (text, label) == ([0], [1])

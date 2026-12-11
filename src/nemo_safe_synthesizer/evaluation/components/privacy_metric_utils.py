@@ -11,27 +11,36 @@ import torch
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-from ...artifacts.analyzers.field_features import describe_field
+from ...config.columns import ValueType
+from ...config.replace_pii import EntityType
+from ...data_processing.dataset_profile import DatasetProfile, build_profile
 
 
-def find_text_fields(df: pd.DataFrame) -> list[str]:
-    """Identify columns in ``df`` whose content is free-form text.
+def column_roles(df: pd.DataFrame, dataset_profile: DatasetProfile | None) -> tuple[list[str], list[str], list[str]]:
+    """Return the columns the privacy attacks compare as free text, as numbers and as labels, from the profile.
 
-    Each column is passed through ``describe_field``; those classified
-    as ``"text"`` are returned.
-
-    Args:
-        df: DataFrame whose columns are inspected.
+    Free text is a ``free_text`` column that isn't categorical. Numbers are INTEGER and DECIMAL
+    columns that aren't categorical. Every other column, categorical columns and dates included,
+    is a label. ``evaluate_quality`` plays no part, because the privacy attacks use every column.
+    Columns the profile lacks, or every column with no profile, are profiled from ``df``.
 
     Returns:
-        Column names classified as free-form text.
+        The free-text, numeric and label columns, each in ``df``'s column order.
     """
-    text_fields: list[str] = []
-    for col in df.columns:
-        field_info = describe_field(col, df[col])
-        if field_info.type.value == "text":
-            text_fields.append(col)
-    return text_fields
+    profile = build_profile(df, dataset_profile)
+    text: list[str] = []
+    numeric: list[str] = []
+    label: list[str] = []
+    for name, column in zip(df.columns, profile.columns, strict=True):
+        if column.categorical:
+            label.append(name)
+        elif column.entity_type == EntityType.FREE_TEXT:
+            text.append(name)
+        elif column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+            numeric.append(name)
+        else:
+            label.append(name)
+    return text, numeric, label
 
 
 def divide_tabular_text(df: pd.DataFrame, text_fields: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:

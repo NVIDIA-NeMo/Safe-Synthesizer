@@ -200,10 +200,6 @@ def test_aia_text_column_similarity_returns_scalar(monkeypatch: pytest.MonkeyPat
         lambda *_args, **_kwargs: StubEmbedder(),
     )
     monkeypatch.setattr(
-        "nemo_safe_synthesizer.evaluation.components.attribute_inference_protection.find_text_fields",
-        lambda df: [column for column in df.columns if column == "text"],
-    )
-    monkeypatch.setattr(
         AttributeInferenceProtection,
         "_get_synth_nn",
         staticmethod(lambda *_args, **_kwargs: synthetic_df.head(2)),

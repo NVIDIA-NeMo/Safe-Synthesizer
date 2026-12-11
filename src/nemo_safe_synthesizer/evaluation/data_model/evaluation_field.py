@@ -8,14 +8,11 @@ from functools import reduce
 
 import numpy as np
 import pandas as pd
-from pandas.api.types import is_integer_dtype
+from pandas.api.types import is_integer_dtype, is_numeric_dtype
 from pydantic import BaseModel, Field
 
-from ...artifacts.analyzers.field_features import (
-    FieldFeatures,
-    FieldType,
-    describe_field,
-)
+from ...artifacts.analyzers.field_features import describe_values
+from ...artifacts.base.fields import FieldFeatures, FieldType
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...evaluation.statistics import stats
 from ...observability import get_logger
@@ -23,18 +20,16 @@ from ...pii_replacer.transform_result import ColumnStatistics
 
 logger = get_logger(__name__)
 
-HIGHLY_UNIQUE_TYPES = [FieldType.OTHER, FieldType.TEXT, FieldType.EMPTY]
-
 
 class EvaluationField(BaseModel):
     """Per-column evaluation metadata and distribution scores."""
 
     name: str = Field(description="Column name from the original dataframe.")
     training_field_features: FieldFeatures = Field(
-        description="Field type and descriptive statistics for the training column."
+        description="Evaluation type, from the dataset profile, and descriptive statistics for the training column."
     )
     synthetic_field_features: FieldFeatures = Field(
-        description="Field type and descriptive statistics for the synthetic column."
+        description="Evaluation type, the same as the training column's, and descriptive statistics for the synthetic column."
     )
     training_distribution: dict | None = Field(description="Binned distribution dict for the training column.")
     synthetic_distribution: dict | None = Field(description="Binned distribution dict for the synthetic column.")
@@ -51,6 +46,7 @@ class EvaluationField(BaseModel):
         name: str,
         training: pd.Series,
         synthetic: pd.Series,
+        field_type: FieldType,
         column_statistics: ColumnStatistics | None = None,
     ) -> EvaluationField:
         """Build an ``EvaluationField`` from paired training/synthetic column.
@@ -62,27 +58,34 @@ class EvaluationField(BaseModel):
             name: Column name.
             training: Training column data.
             synthetic: Synthetic column data.
+            field_type: How the quality metrics treat the column, from its dataset profile
+                (see ``field_type`` in ``artifacts.analyzers.field_features``). Both copies share it.
             column_statistics: PII entity metadata to attach, if available.
 
         Returns:
             A fully populated ``EvaluationField`` with computed distributions
-            and stability score.
+            and stability score. NUMERIC columns compare histograms and CATEGORICAL columns
+            compare each value's share; other columns, and NUMERIC columns whose synthetic copy
+            holds non-numbers, get no distribution.
         """
-        training_field_features = describe_field(name, training)
-        synthetic_field_features = describe_field(name, synthetic)
-        # TODO This was a config setting to explicitly force fields to be categorical.
-        # if is_categorical:
-        #     training_field_features.type = FieldType.CATEGORICAL
-        #     synthetic_field_features.type = FieldType.CATEGORICAL
+        training_field_features = describe_values(name, training, field_type)
+        synthetic_field_features = describe_values(name, synthetic, field_type)
+        training_distribution = None
+        synthetic_distribution = None
+        distribution_distance = None
+        distribution_stability = None
+        has_values = training_field_features.count > 0 and synthetic_field_features.count > 0
+        # Generated values that aren't numbers, possible only in DataFrames passed in directly, can't be binned.
+        both_numeric = is_numeric_dtype(training) and is_numeric_dtype(synthetic)
 
         # TODO Synthesizer only, but not making conditional until more new config/control is baked up.
-        if training_field_features.type == FieldType.NUMERIC and synthetic_field_features.type == FieldType.NUMERIC:
+        if field_type == FieldType.NUMERIC and has_values and both_numeric:
             bins = stats.get_numeric_distribution_bins(training, synthetic)
             training_distribution = stats.get_numeric_field_distribution(training, bins)
             synthetic_distribution = stats.get_numeric_field_distribution(synthetic, bins)
             distribution_distance = stats.compute_distribution_distance(training_distribution, synthetic_distribution)
             distribution_stability = EvaluationField.get_field_distribution_stability(distribution_distance)
-        else:
+        elif field_type == FieldType.CATEGORICAL and has_values:
             if is_integer_dtype(training) or is_integer_dtype(synthetic):
                 try:
                     # If the other column contains float values or has None values with object dtype,
@@ -93,23 +96,10 @@ class EvaluationField(BaseModel):
                 except ValueError:
                     # The other column has something weird that is not a float, just keep going.
                     pass
-            if (
-                training_field_features.count == 0
-                or synthetic_field_features.count == 0
-                or training_field_features.type in HIGHLY_UNIQUE_TYPES
-                or synthetic_field_features.type in HIGHLY_UNIQUE_TYPES
-            ):
-                training_distribution = None
-                synthetic_distribution = None
-                distribution_distance = None
-                distribution_stability = None
-            else:
-                training_distribution = stats.get_categorical_field_distribution(training)
-                synthetic_distribution = stats.get_categorical_field_distribution(synthetic)
-                distribution_distance = stats.compute_distribution_distance(
-                    training_distribution, synthetic_distribution
-                )
-                distribution_stability = EvaluationField.get_field_distribution_stability(distribution_distance)
+            training_distribution = stats.get_categorical_field_distribution(training)
+            synthetic_distribution = stats.get_categorical_field_distribution(synthetic)
+            distribution_distance = stats.compute_distribution_distance(training_distribution, synthetic_distribution)
+            distribution_stability = EvaluationField.get_field_distribution_stability(distribution_distance)
 
         return EvaluationField(
             name=name,

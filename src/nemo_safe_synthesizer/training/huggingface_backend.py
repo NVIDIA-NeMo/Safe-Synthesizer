@@ -737,7 +737,8 @@ class HuggingFaceBackend(TrainingBackend):
         self._json_columns = _nested_columns(self.workdir, schema_df.columns)
         for name in self._json_columns:
             schema_df[name] = schema_df[name].map(json.loads, na_action="ignore")
-        self.dataset_schema = make_json_schema(schema_df)
+        # The job's profile says which columns are categorical; the allowed values come from the training split.
+        self.dataset_schema = make_json_schema(schema_df, self.dataset_profile)
         self.training_df = training_df
         self.test_df = test_df
 

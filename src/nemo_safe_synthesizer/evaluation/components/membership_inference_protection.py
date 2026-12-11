@@ -17,14 +17,24 @@ from sklearn.preprocessing import QuantileTransformer
 
 from ...config.evaluate import DEFAULT_RECORD_COUNT
 from ...config.parameters import SafeSynthesizerParameters
+from ...data_processing.dataset_profile import DatasetProfile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_score import EvaluationScore, PrivacyGrade
 from ...evaluation.nearest_neighbors import NearestNeighborSearch
 from ...observability import get_logger
-from .privacy_metric_utils import divide_tabular_text, embed_text, find_text_fields
+from .privacy_metric_utils import column_roles, divide_tabular_text, embed_text
 
 logger = get_logger(__name__)
+
+
+def _holding_numbers(df: pd.DataFrame, numeric_columns: list[str]) -> list[str]:
+    """Return the ``numeric_columns`` of ``df`` that hold numbers; the rest are encoded as labels.
+
+    A column the profile reads as numbers holds other values only in DataFrames passed in directly,
+    such as generated values that aren't numbers.
+    """
+    return [column for column in numeric_columns if column in df.columns and pd.api.types.is_numeric_dtype(df[column])]
 
 
 class MembershipInferenceProtection(Component):
@@ -85,6 +95,7 @@ class MembershipInferenceProtection(Component):
             training_df=training_df,
             synthetic_df=synthetic_df,
             test_df=test_df,
+            dataset_profile=evaluation_datasets.dataset_profile,
         )
         return MembershipInferenceProtection(
             score=score,
@@ -96,16 +107,14 @@ class MembershipInferenceProtection(Component):
 
     @staticmethod
     def _normalize(
-        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, test_df: pd.DataFrame
+        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, test_df: pd.DataFrame, numeric_columns: list[str]
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Encode the tabular columns as numbers: ``numeric_columns`` by quantile, every other column as a label."""
         df = pd.concat([training_df, synthetic_df, test_df]).reset_index(drop=True)
 
-        numeric_columns = df.select_dtypes(include=np.number).columns.tolist()
+        numeric_columns = _holding_numbers(df, numeric_columns)
         df[numeric_columns] = df[numeric_columns].fillna(0)  # Fill NaNs with 0 for numeric values
-        nominal_columns = []
-        for column in df.columns:
-            if column not in numeric_columns:
-                nominal_columns.append(column)
+        nominal_columns = [column for column in df.columns if column not in numeric_columns]
         encoder = ce.BinaryEncoder(
             cols=nominal_columns,
             return_df=True,
@@ -127,15 +136,13 @@ class MembershipInferenceProtection(Component):
 
     @staticmethod
     def _normalize_onehot(
-        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, test_df: pd.DataFrame
+        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, test_df: pd.DataFrame, numeric_columns: list[str]
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Like ``_normalize``, with one-hot labels, for when binary encoding fails."""
         df = pd.concat([training_df, synthetic_df, test_df]).reset_index(drop=True).fillna(0)
 
-        numeric_columns = df.select_dtypes(include=np.number).columns.tolist()
-        nominal_columns = []
-        for column in df.columns:
-            if column not in numeric_columns:
-                nominal_columns.append(column)
+        numeric_columns = _holding_numbers(df, numeric_columns)
+        nominal_columns = [column for column in df.columns if column not in numeric_columns]
 
         df_norm = pd.get_dummies(df, columns=nominal_columns)
 
@@ -437,6 +444,7 @@ class MembershipInferenceProtection(Component):
         synthetic_df: pd.DataFrame,
         test_df: pd.DataFrame | None,
         column_name: str | None = None,
+        dataset_profile: DatasetProfile | None = None,
     ) -> tuple[
         EvaluationScore,
         pd.DataFrame | None,
@@ -454,6 +462,8 @@ class MembershipInferenceProtection(Component):
             synthetic_df: Synthetic dataframe.
             test_df: Holdout dataframe (required -- returns unavailable if ``None``).
             column_name: Optional single column to restrict the attack to.
+            dataset_profile: The job's dataset profile, which gives each column's role (see ``column_roles``):
+                free text, number or label.
 
         Returns:
             Tuple of (score, attack summary dataframe, TP counts, FP counts).
@@ -473,7 +483,7 @@ class MembershipInferenceProtection(Component):
                 test_df = test_df.filter([column_name])
                 synthetic_df = synthetic_df.filter([column_name])
 
-            text_fields = find_text_fields(training_df)
+            text_fields, numeric_columns, _ = column_roles(training_df, dataset_profile)
             text_cnt = len(text_fields)
             tabular_cnt = len(training_df.columns) - text_cnt
 
@@ -492,7 +502,6 @@ class MembershipInferenceProtection(Component):
                 training_df_use = training_df.sample(n=training_size_needed, random_state=1)
 
             # Divide the dataframes into text and tabular
-            text_fields = find_text_fields(training_df_use)
             if len(text_fields) > 0:
                 training_df_use, training_df_text = divide_tabular_text(training_df_use, text_fields)
                 test_df, test_df_text = divide_tabular_text(test_df, text_fields)
@@ -502,11 +511,11 @@ class MembershipInferenceProtection(Component):
             if tabular_cnt > 0:
                 try:
                     training_df_norm, synthetic_df_norm, test_df_norm = MembershipInferenceProtection._normalize(
-                        training_df_use, synthetic_df, test_df
+                        training_df_use, synthetic_df, test_df, numeric_columns
                     )
                 except Exception:
                     training_df_norm, synthetic_df_norm, test_df_norm = MembershipInferenceProtection._normalize_onehot(
-                        training_df_use, synthetic_df, test_df
+                        training_df_use, synthetic_df, test_df, numeric_columns
                     )
                 # Create nearest neighbor index on the synthetic tabular data (torch GPU or sklearn CPU fallback)
                 nn_index = NearestNeighborSearch(n_neighbors=len(synthetic_df_norm))
