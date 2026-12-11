@@ -56,8 +56,8 @@ def _finalize(
     check_column_names(user, profile_names(profile))
     rules = classify_columns(df, profile)  # resolve_column_settings ignores rule answers for fields the user set
     classification = Classification.from_rules(rules)
-    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user, classification))
-    _, decided = resolve_column_settings(profile, user, classification=classification)
+    df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user, classification))
+    _, decided = resolve_column_settings(profile, user, data=df, classification=classification)
     return decided
 
 

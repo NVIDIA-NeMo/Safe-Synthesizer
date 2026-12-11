@@ -35,6 +35,11 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
    ``Unnamed: 0``, is never an ID.
 6. Otherwise ``other``.
 
+``column_mask`` reads the character mask a column's values share, such as ``CUST-10[01]###``.
+``column_settings.resolve_column_settings`` gives it to every TEXT column whose entity type, from
+the rules, LLM classification or the user, is one of ``MASK_ENTITY_TYPES``, so its replacements
+keep the column's format.
+
 Column names are read as lowercase words, split at separators and camelCase, so ``patientID``
 is the words ``patient`` and ``id``, and ``name`` below means those words joined by ``_``.
 
@@ -55,12 +60,21 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..config.columns import ValueType
-from ..config.replace_pii import EntityType, validate_pattern_eligibility
+from ..config.replace_pii import (
+    ENTITIES,
+    MIN_PATTERN_COVERAGE,
+    EntityType,
+    PatternSyntax,
+    validate_pattern_eligibility,
+)
+from .character_masks import infer_character_mask, mask_capacity_shortfall, mask_coverage
 from .dataset_profile import ColumnProfile, DatasetProfile, counts_make_categorical
 from .value_shapes import is_ipv4, is_ipv6, is_luhn_valid
 
 __all__ = [
     "FREE_TEXT_MIN_MEAN_SPACES",
+    "MASK_ENTITY_TYPES",
+    "column_mask",
     "NAME_RULES",
     "ColumnClassification",
     "RuleClassification",
@@ -79,7 +93,13 @@ ID_MIN_DISTINCT_SHARE = 0.5
 """Share of an ungrouped ID column's non-empty values that must be distinct."""
 
 SHAPE_SAMPLE_SIZE = 1000
-"""Distinct values the shape rules check."""
+"""Distinct values the shape rules check, and the most a character mask is read from."""
+
+MASK_ENTITY_TYPES = frozenset(
+    entity.entity_type for entity in ENTITIES if entity.pattern_syntax is PatternSyntax.CHARACTER_MASK
+)
+"""Entity types whose TEXT columns get a character mask read from their values (``column_mask``): those
+whose patterns are character masks, such as IDs, API keys, card and phone numbers."""
 
 SHAPE_MIN_SHARE = 0.9
 """Share of the sampled values that must have a shape for the column to get its entity type."""
@@ -231,6 +251,37 @@ def _classify(
     if _has_id_name(ordered) and not is_row_counter and _picks_out_few_rows(df, column, group=group):
         return EntityType.UNIQUE_IDENTIFIER, None
     return EntityType.OTHER, None
+
+
+def column_mask(values: pd.Series) -> str | None:
+    """Return the character mask a TEXT column's values share, or None when no mask fits them.
+
+    The mask is read (``infer_character_mask``) from a fixed random sample of the distinct values,
+    so values sorted by ID don't all share a prefix the rest of the column lacks. It must match at
+    least ``MIN_PATTERN_COVERAGE`` of the non-empty values and be able to print more values than
+    the column has distinct non-blank values, so each gets its own replacement, even when rows
+    repeat. A column of UUIDs gets none, since replacement writes a random UUID for each.
+
+    Example:
+        ``column_mask(pd.Series(["CUST-100000", "CUST-100007", ...]))`` is ``"CUST-10[01]###"``
+        for 200 such IDs.
+    """
+    present = values.dropna().astype(str)
+    if _share(_sample(values), _is_uuid):
+        return None  # replacement already writes a random UUID for each
+    # Blank values are left unreplaced, so plan validation doesn't count them against the pattern.
+    text = present[present.str.strip() != ""]
+    if text.empty:
+        return None
+    distinct = pd.Series(pd.unique(text))
+    sample = distinct.sample(n=min(len(distinct), SHAPE_SAMPLE_SIZE), random_state=0).tolist()
+    mask = infer_character_mask(sample)
+    if mask is None:
+        return None
+    coverage = mask_coverage(mask, text)
+    if coverage is None or coverage < MIN_PATTERN_COVERAGE or mask_capacity_shortfall(mask, text) is not None:
+        return None
+    return mask
 
 
 def _has_id_name(words: tuple[str, ...]) -> bool:
