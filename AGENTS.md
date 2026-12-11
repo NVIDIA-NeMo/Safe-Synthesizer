@@ -72,7 +72,7 @@ Source code lives in `src/nemo_safe_synthesizer/`:
 | `cli/` | Click CLI, main entry point |
 | `config/` | Pydantic parameter models, SafeSynthesizerParameters; per-column `data.columns` settings and their banned combinations (`columns.py`) |
 | `configurator/` | Pydantic-to-Click mapping, Parameter types, validators |
-| `data_processing/` | Holdout, actions, assembler, records, shared token budget (`budget.py`), shared column validators (`validation.py`), read-once CSV sources (`csv_source.py`), the dataset profile (`dataset_profile.py`), and per-column settings resolution (`column_settings.py`) |
+| `data_processing/` | Holdout, actions, assembler, records, shared token budget (`budget.py`), shared column validators (`validation.py`), read-once CSV sources (`csv_source.py`), the dataset profile (`dataset_profile.py`), per-column settings resolution (`column_settings.py`), and the character-mask pattern grammar (`character_masks.py`) |
 | `evaluation/` | Evaluator, components (privacy, MI, AIA, PII replay), reports |
 | `generation/` | GeneratorBackend, VllmBackend, regex manager, batch gen |
 | `holdout/` | Train/test splitting |
