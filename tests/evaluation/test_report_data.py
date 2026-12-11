@@ -19,7 +19,6 @@ from nemo_safe_synthesizer.config.evaluation_report_data import (
     EvaluationReportData,
 )
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
@@ -86,8 +85,11 @@ def _time_series_report() -> MultimodalReport:
         )
 
     config = SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by="g"),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by="g",
+            is_timeseries=True,
+            order_training_examples_by="time",
+        ),
         evaluation=EvaluationParameters(
             mia_enabled=False,
             aia_enabled=False,

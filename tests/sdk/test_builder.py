@@ -9,11 +9,13 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config import GenerateParameters, SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.columns import ColumnSettings
+from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.evaluation_report_data import EvaluationReportData
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
-    LLMConfig,
     PiiColumnPlan,
     PiiReplacementPlan,
     PiiSamplerBackend,
@@ -89,7 +91,7 @@ def fixture_base_builder() -> SafeSynthesizer:
 def test_pii_replacer_only_builder_rejects_legacy_config(fixture_base_builder: SafeSynthesizer):
     with pytest.raises(
         ParameterError,
-        match="configuration uses the PII replacement v2 schema.*Configure replace_pii.replacement_plan instead",
+        match="configuration uses the PII replacement v2 schema.*Set per-column settings in data.columns instead",
     ):
         fixture_base_builder.with_replace_pii(config={"globals": {}})
 
@@ -404,79 +406,74 @@ class TestTelemetryEmission:
         assert event.model_dump(by_alias=True, mode="json")["piiSamplerBackend"] == expected_backend
 
     @pytest.mark.parametrize(
-        ("replace_pii", "expected_source", "expected_columns_bucket"),
+        ("use_llm", "plan", "expected_source", "expected_columns_bucket"),
         [
-            (ReplacePiiConfig(), "auto_discovery", "undefined"),
-            (ReplacePiiConfig(replacement_plan=PiiReplacementPlan()), "provided", "0"),
+            (True, None, "auto_discovery", "undefined"),
+            (False, PiiReplacementPlan(), "provided", "0"),
             (
-                ReplacePiiConfig(
-                    replacement_plan=PiiReplacementPlan(
-                        columns_to_replace=[
-                            PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL),
-                            PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
-                        ]
-                    )
+                False,
+                PiiReplacementPlan(
+                    columns_to_replace=[
+                        PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL),
+                        PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
+                    ]
                 ),
                 "provided",
                 "1-5",
             ),
         ],
-        ids=["auto-discovery", "inline-empty", "inline-with-free-text"],
+        ids=["llm-before-resolution", "rules-only-empty", "rules-only-with-free-text"],
     )
     def test_build_telemetry_event_reports_pii_plan_source_and_column_bucket(
-        self, replace_pii: ReplacePiiConfig, expected_source: str, expected_columns_bucket: str
+        self, use_llm: bool, plan: PiiReplacementPlan | None, expected_source: str, expected_columns_bucket: str
     ):
         builder = _builder_for_telemetry()
-        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=replace_pii)
+        builder._nss_config = SafeSynthesizerParameters(
+            emit_telemetry=True,
+            column_classification=ColumnClassificationParameters(use_llm=use_llm),
+            replace_pii=ReplacePiiConfig(),
+        )
+        builder._replacement_plan = plan
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 
         assert event.pii_plan_source == expected_source
         assert event.pii_replaced_columns_bucket == expected_columns_bucket
 
-    def test_build_telemetry_event_reports_plan_file_as_provided(self, tmp_path: Path):
-        plan_file = tmp_path / "pii_replacement_plan.yaml"
-        plan_file.write_text("columns_to_replace:\n  - column_name: email\n    entity_type: email\n")
+    def test_build_telemetry_event_prefers_plan_source_recorded_at_resolution(self):
+        # Every entity type was set in data.columns, so LLM classification never ran although use_llm is on.
         builder = _builder_for_telemetry()
-        builder._nss_config = SafeSynthesizerParameters(
-            emit_telemetry=True, replace_pii=ReplacePiiConfig(replacement_plan=str(plan_file))
+        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=ReplacePiiConfig())
+        builder._replacement_plan = PiiReplacementPlan(
+            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
         )
+        builder._pii_plan_source = "provided"
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 
         assert event.pii_plan_source == "provided"
-        assert event.pii_replaced_columns_bucket == "1-5"
         assert (event.pii_planning_llm_mode, event.pii_planning_llm_model) == ("none", "undefined")
-
-    def test_build_telemetry_event_prefers_plan_source_recorded_before_resolution(self):
-        resolved = ReplacePiiConfig(
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-            )
-        )
-        builder = _builder_for_telemetry()
-        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=resolved)
-        builder._pii_plan_source = "auto_discovery"
-
-        event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
-
-        assert event.pii_plan_source == "auto_discovery"
         assert event.pii_replaced_columns_bucket == "1-5"
 
     def test_build_telemetry_event_leaves_plan_source_undefined_for_a_saved_config(self):
-        # run generate loads a config an earlier run already resolved, so whether its plan was discovered is unknown.
-        resolved = ReplacePiiConfig(
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-            )
-        )
+        # run generate loads a config an earlier run already resolved, so whether the LLM classified columns is unknown.
         builder = _builder_for_telemetry()
-        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=resolved)
+        builder._nss_config = SafeSynthesizerParameters(
+            emit_telemetry=True,
+            data=DataParameters(
+                columns={
+                    "email": ColumnSettings(entity_type=EntityType.EMAIL, replace=True),
+                    "visit": ColumnSettings(entity_type=EntityType.OTHER, replace=False),
+                }
+            ),
+            replace_pii=ReplacePiiConfig(),
+        )
         builder._loaded_from_save_path = True
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 
         assert (event.pii_plan_source, event.pii_planning_llm_mode, event.pii_planning_llm_model) == ("undefined",) * 3
+        # The saved, resolved data.columns still says how many columns were replaced.
         assert event.pii_replaced_columns_bucket == "1-5"
 
     @pytest.mark.parametrize(
@@ -488,7 +485,8 @@ class TestTelemetryEmission:
         builder = _builder_for_telemetry()
         builder._nss_config = SafeSynthesizerParameters(
             emit_telemetry=True,
-            replace_pii=ReplacePiiConfig(locale=locale),
+            data=DataParameters(locale=locale),
+            replace_pii=ReplacePiiConfig(),
         )
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
@@ -496,57 +494,57 @@ class TestTelemetryEmission:
         assert event.pii_locale == expected
 
     @pytest.mark.parametrize(
-        ("llm", "replacement_plan", "env", "expected_mode", "expected_model"),
+        ("llm", "use_llm", "env", "expected_mode", "expected_model"),
         [
-            ({}, PiiReplacementPlan(), {}, "none", "undefined"),
-            ({}, "auto_discovery", {}, "local", "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"),
-            ({"model_id": "openai/gpt-oss-120b"}, "auto_discovery", {}, "local", "openai/gpt-oss-120b"),
-            ({"model_id": "acme/unbundled-model"}, "auto_discovery", {}, "invalid", "undefined"),
+            ({}, False, {}, "none", "undefined"),
+            ({}, True, {}, "local", "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"),
+            ({"model_id": "openai/gpt-oss-120b"}, True, {}, "local", "openai/gpt-oss-120b"),
+            ({"model_id": "acme/unbundled-model"}, True, {}, "invalid", "undefined"),
             (
                 {"model_id": "openai/gpt-oss-120b"},
-                "auto_discovery",
+                True,
                 {"NSS_INFERENCE_ENDPOINT": "https://inference.example.com/v1"},
                 "endpoint",
                 "openai/gpt-oss-120b",
             ),
             (
                 {"model_id": "acme/planner-7b"},
-                "auto_discovery",
+                True,
                 {"NSS_INFERENCE_ENDPOINT": "https://inference.example.com/v1"},
                 "endpoint",
                 "acme/planner-7b",
             ),
             (
                 {"model_id": "/srv/alice/models/planner"},
-                "auto_discovery",
+                True,
                 {"NSS_INFERENCE_ENDPOINT": "https://inference.example.com/v1"},
                 "endpoint",
                 "local_path",
             ),
             (
                 {"model_id": "o" * 65 + "/planner"},
-                "auto_discovery",
+                True,
                 {"NSS_INFERENCE_ENDPOINT": "https://inference.example.com/v1"},
                 "endpoint",
                 "other",
             ),
             (
                 {},
-                "auto_discovery",
+                True,
                 {"NSS_INFERENCE_ENDPOINT": "https://inference.example.com/v1"},
                 "invalid",
                 "undefined",
             ),
             (
                 {"model_id": "acme/planner-7b"},
-                "auto_discovery",
+                True,
                 {"NSS_INFERENCE_ENDPOINT": "https://[::1/v1"},
                 "invalid",
                 "undefined",
             ),
         ],
         ids=[
-            "user-supplied-plan",
+            "rules-only",
             "local-default",
             "local-bundled",
             "local-unbundled-model",
@@ -561,8 +559,8 @@ class TestTelemetryEmission:
     def test_build_telemetry_event_reports_pii_planning_llm_mode_and_model(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        llm: dict | None,
-        replacement_plan: PiiReplacementPlan | str,
+        llm: dict[str, object],
+        use_llm: bool,
         env: dict[str, str],
         expected_mode: str,
         expected_model: str,
@@ -572,7 +570,8 @@ class TestTelemetryEmission:
         builder = _builder_for_telemetry()
         builder._nss_config = SafeSynthesizerParameters(
             emit_telemetry=True,
-            replace_pii=ReplacePiiConfig.model_validate({"llm": llm, "replacement_plan": replacement_plan}),
+            column_classification=ColumnClassificationParameters.model_validate({**llm, "use_llm": use_llm}),
+            replace_pii=ReplacePiiConfig(),
         )
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
@@ -583,9 +582,7 @@ class TestTelemetryEmission:
         monkeypatch.delenv("NSS_INFERENCE_ENDPOINT", raising=False)
         builder = _builder_for_telemetry()
         builder._inference = InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="acme/planner-7b")
-        builder._nss_config = SafeSynthesizerParameters(
-            emit_telemetry=True, replace_pii=ReplacePiiConfig(replacement_plan="auto_discovery")
-        )
+        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=ReplacePiiConfig())
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 
@@ -603,9 +600,7 @@ class TestTelemetryEmission:
         profile_path.write_text(f"model_id: {model_id}\nrevision: main\nserved_model_name: alice-private-planner\n")
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", str(profile_path))
         builder = _builder_for_telemetry()
-        builder._nss_config = SafeSynthesizerParameters(
-            emit_telemetry=True, replace_pii=ReplacePiiConfig(llm=LLMConfig())
-        )
+        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=ReplacePiiConfig())
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 

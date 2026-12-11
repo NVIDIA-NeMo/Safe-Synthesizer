@@ -169,7 +169,7 @@ class FreeTextReplacementExecutor:
             original and replacement value in the execution result.
         find_and_replace: Whether to also replace occurrences of known
             structured and detected values that the detector missed.
-        locale: ``replace_pii.locale``, whose name order full names in text are read in.
+        locale: ``data.locale`` (``en_US`` when unset), whose name order full names in text are read in.
     """
 
     def __init__(

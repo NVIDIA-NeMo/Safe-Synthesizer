@@ -7,11 +7,15 @@ from __future__ import annotations
 
 from typing_extensions import override
 
+from ...config.replace_pii import EntityType
+from ...config.types import AUTO_STR
+from ...data_processing.dataset_profile import replaced_by_default
 from ..base import AdvisoryCheck, IssueCollector
 from ..types import DataFrameView
 from ._helpers import resolved_record_count
 
 __all__ = [
+    "KeptPiiCheck",
     "SmallDatasetCheck",
     "OversamplingCheck",
 ]
@@ -59,3 +63,29 @@ class OversamplingCheck(AdvisoryCheck):
                 "extreme_oversampling",
                 f"num_input_records_to_sample is {data_fraction:.1f}x the training split size; risk of overfitting.",
             )
+
+
+class KeptPiiCheck(AdvisoryCheck):
+    """Warn about each column whose entity type is PII but whose ``replace`` setting is false.
+
+    Such a column keeps its real values in training, so the model can learn and repeat them.
+    Keeping them can be intended, as for doctor names, but it is never the default, so a stale
+    ``replace: false`` in an edited ``column_settings.yaml`` is easy to miss. Reads the resolved
+    ``data.columns``; a column whose entity type or ``replace`` is still ``auto`` is skipped.
+    """
+
+    name = "columns.kept_pii"
+    label = "PII columns kept"
+
+    @override
+    def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
+        for name, column in ctx.config.data.columns.items():
+            if column.entity_type == AUTO_STR or column.replace is not False:
+                continue
+            entity_type = EntityType(column.entity_type)
+            if replaced_by_default(entity_type):
+                collector.warning(
+                    "pii_column_kept",
+                    f"{name} ({entity_type.value}) is kept, not replaced: its real values are used for training. "
+                    f"Set data.columns.{name}.replace to true or auto to replace it.",
+                )

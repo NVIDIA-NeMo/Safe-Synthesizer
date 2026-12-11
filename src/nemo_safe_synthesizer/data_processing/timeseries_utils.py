@@ -9,13 +9,15 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from .actions.dates import strftime_extra, strptime_pattern
+
 if TYPE_CHECKING:
-    from ..config.time_series import TimeSeriesParameters
+    from ..config.data import DataParameters
 
-__all__ = ["stable_sort_within_groups", "timestamps_as_text", "unused_column_name"]
+__all__ = ["stable_sort_within_groups", "timestamps_as_text", "unused_column_name", "write_timestamps"]
 
 
-def timestamps_as_text(df: pd.DataFrame, time_series: TimeSeriesParameters) -> pd.DataFrame:
+def timestamps_as_text(df: pd.DataFrame, data_config: DataParameters) -> pd.DataFrame:
     """Return ``df`` with a datetime time-series timestamp column written with ``timestamp_format``.
 
     A job keeps the timestamp column of a time series as datetimes, so time-series validation
@@ -25,16 +27,16 @@ def timestamps_as_text(df: pd.DataFrame, time_series: TimeSeriesParameters) -> p
 
     Args:
         df: Records whose timestamp column may hold datetimes.
-        time_series: The time-series settings, which name the timestamp column and its format.
+        data_config: The data settings, which name the timestamp column and hold its resolved format.
 
     Returns:
         ``df`` itself when there is nothing to write, otherwise a copy with the timestamp column
         as text.
     """
-    column = time_series.timestamp_column
-    timestamp_format = time_series.timestamp_format
+    column = data_config.timestamp_column
+    timestamp_format = data_config.timestamp_format
     if (
-        not time_series.is_timeseries
+        not data_config.is_timeseries
         or column is None
         or column not in df.columns
         or timestamp_format in (None, "elapsed_seconds")
@@ -42,8 +44,23 @@ def timestamps_as_text(df: pd.DataFrame, time_series: TimeSeriesParameters) -> p
     ):
         return df
     result = df.copy(deep=False)
-    result[column] = df[column].dt.strftime(timestamp_format)
+    result[column] = write_timestamps(df[column], timestamp_format)
     return result
+
+
+def write_timestamps(values: pd.Series, timestamp_format: str) -> pd.Series:
+    """Return datetimes written as text with the timestamp column's pattern; missing values stay missing.
+
+    The pattern is the column's own, as ``data.columns`` has it, so a month written without a
+    leading zero (``%-m``) or an ISO 8601 offset (``%!z``) is written the way the input wrote it;
+    only ``strftime_extra`` writes those.
+    """
+    if strptime_pattern(timestamp_format) == timestamp_format:
+        return values.dt.strftime(timestamp_format)
+    present = values.notna()
+    text = pd.Series(None, index=values.index, dtype=object)
+    text[present] = [strftime_extra(value.to_pydatetime(), timestamp_format) for value in values[present]]
+    return text
 
 
 def unused_column_name(preferred: str, columns: list[str]) -> str:

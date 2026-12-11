@@ -2,68 +2,128 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.config.data import DataParameters
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
     EntityType,
-    LLMConfig,
     PiiColumnPlan,
     PiiReplacementPlan,
     PiiSamplerBackend,
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings
 from nemo_safe_synthesizer.pii_replacer.planning import (
-    PlanDiscoverer,
+    ClassifiedPlan,
+    ColumnClassification,
     PlanDiscoveryInput,
     PlanEnhancer,
-    resolve_plan,
-    resolve_replacement_config,
+    resolve_columns,
 )
 from nemo_safe_synthesizer.pii_replacer.planning.resolver import row_counter_columns
 
 from ..conftest import FakeLocalServer
 
-
-class RecordingDiscoverer(PlanDiscoverer):
-    def __init__(self, plan: PiiReplacementPlan | None = None) -> None:
-        self.plan = plan
-        self.inputs: list[PlanDiscoveryInput] = []
-
-    def discover(self, discovery_input: PlanDiscoveryInput) -> PiiReplacementPlan:
-        self.inputs.append(discovery_input)
-        return self.plan or PiiReplacementPlan()
+_LLM_ENHANCER = "nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer"
+_GENDER_CATALOG = {EntityType.GENDER: ("female", "male")}
 
 
-class RecordingEnhancer(PlanEnhancer):
-    def __init__(self, plan: PiiReplacementPlan) -> None:
-        self.plan = plan
-        self.calls: list[tuple[PlanDiscoveryInput, PiiReplacementPlan]] = []
+class ScriptedClassifier(PlanEnhancer):
+    """Stands in for LLM classification: records each input and answers with fixed entity types and a plan."""
 
-    def enhance(
+    def __init__(
         self,
-        discovery_input: PlanDiscoveryInput,
-        baseline: PiiReplacementPlan,
-    ) -> PiiReplacementPlan:
-        self.calls.append((discovery_input, baseline))
-        return self.plan
+        entity_types: Mapping[str, EntityType | None] | None = None,
+        plan: PiiReplacementPlan | None = None,
+        *,
+        servers: list[FakeLocalServer] | None = None,
+    ) -> None:
+        self.entity_types = dict(entity_types or {})
+        self.plan = plan or PiiReplacementPlan()
+        self.servers = servers
+        self.inputs: list[PlanDiscoveryInput] = []
+        self.running_during: dict[str, bool] = {}
+
+    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+        self.inputs.append(discovery_input)
+        if self.servers:
+            self.running_during["classify"] = self.servers[-1].running
+        classifications = [
+            ColumnClassification(column_name=name, entity_type=entity_type)
+            for name, entity_type in self.entity_types.items()
+        ]
+        return ClassifiedPlan(
+            classifications=(*classifications, *discovery_input.fixed_classifications), plan=self.plan
+        )
+
+    def discover_data_to_sampler_value_mapping(
+        self, dataframe: pd.DataFrame, plan: PiiReplacementPlan, catalog: object
+    ) -> dict[str, dict[str, list[str]]]:
+        if self.servers:
+            self.running_during["map"] = self.servers[-1].running
+        return {"sex": {"X": ["female", "male"]}}
 
 
-class PassThroughEnhancer(PlanEnhancer):
-    def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
-        return baseline
+class RecordingMapper:
+    """Value-mapping stand-in that records each call and answers with a fixed mapping."""
+
+    def __init__(self, mapping: dict[str, dict[str, list[str]]]) -> None:
+        self.mapping = mapping
+        self.calls = 0
+
+    def discover_data_to_sampler_value_mapping(
+        self, dataframe: pd.DataFrame, plan: PiiReplacementPlan, catalog: object
+    ) -> dict[str, dict[str, list[str]]]:
+        self.calls += 1
+        return self.mapping
+
+
+class FailingClassifier(PlanEnhancer):
+    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+        raise AssertionError("LLM classification must not run")
+
+    def discover_data_to_sampler_value_mapping(
+        self, dataframe: pd.DataFrame, plan: PiiReplacementPlan, catalog: object
+    ) -> dict[str, dict[str, list[str]]]:
+        raise AssertionError("value mapping must not run")
+
+
+def _profile(dataframe: pd.DataFrame) -> DatasetProfile:
+    return read_columns(dataframe, from_text=False)[1]
+
+
+def _config(
+    columns: Mapping[str, Mapping[str, object]] | None = None,
+    *,
+    replace_pii: ReplacePiiConfig | None = ReplacePiiConfig(sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER)),
+    use_llm: bool = True,
+    **data: object,
+) -> SafeSynthesizerParameters:
+    return SafeSynthesizerParameters.model_validate(
+        {
+            "data": {"columns": dict(columns or {}), **data},
+            "column_classification": ColumnClassificationParameters(use_llm=use_llm),
+            "replace_pii": replace_pii,
+        }
+    )
+
+
+def _targets(plan: PiiReplacementPlan) -> list[str]:
+    return [spec.column_name for spec in plan.columns_to_replace]
 
 
 @pytest.fixture
 def fixture_patient_df() -> pd.DataFrame:
-    """Return grouped patient rows for replacement-plan discovery tests."""
+    """Return grouped patient rows for column resolution tests."""
     return pd.DataFrame(
         {
             "patient_id": [1, 1, 2, 2],
@@ -74,95 +134,179 @@ def fixture_patient_df() -> pd.DataFrame:
     )
 
 
+_EMAIL_PLAN = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
+
+
 @pytest.mark.unit
-class TestResolvePlan:
-    def test_auto_discovery_uses_the_llm_by_default(
-        self,
-        fixture_patient_df: pd.DataFrame,
-        fixture_fake_local_servers: list[FakeLocalServer],
-        monkeypatch: pytest.MonkeyPatch,
+class TestResolveColumns:
+    def test_llm_classification_decides_every_auto_column(self, fixture_patient_df: pd.DataFrame) -> None:
+        classifier = ScriptedClassifier({"name": EntityType.FULL_NAME, "email": EntityType.EMAIL}, _EMAIL_PLAN)
+
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), _config(), enhancer=classifier)
+
+        assert classifier.inputs[0].classify == {"patient_id", "event_index", "name", "email"}
+        assert resolved.used_llm
+        assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
+        assert resolved.settings["name"].replace is True
+        assert resolved.settings["patient_id"].entity_type is EntityType.OTHER
+        assert resolved.profile["email"].entity_type is EntityType.EMAIL
+        assert _targets(resolved.plan) == ["name", "email"]
+        assert all(column.is_resolved() or column.enum_values == "auto" for column in resolved.settings.values())
+
+    def test_user_set_entity_types_are_not_classified_again(self, fixture_patient_df: pd.DataFrame) -> None:
+        classifier = ScriptedClassifier({"email": EntityType.EMAIL})
+        config = _config({"name": {"entity_type": "full_name", "pattern": "{First} {Last}"}})
+
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config, enhancer=classifier)
+
+        discovery_input = classifier.inputs[0]
+        assert discovery_input.classify is not None
+        assert "name" not in discovery_input.classify
+        assert discovery_input.fixed_classifications == (
+            ColumnClassification(column_name="name", entity_type=EntityType.FULL_NAME, pattern="{First} {Last}"),
+        )
+        assert discovery_input.fixed_patterns == {"name"}
+        assert resolved.settings["name"].pattern == "{First} {Last}"
+
+    def test_every_entity_type_set_starts_no_llm(
+        self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
     ) -> None:
-        expected = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-        )
-        enhancer = RecordingEnhancer(expected)
-        monkeypatch.setattr(
-            "nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer",
-            lambda config, settings=None: enhancer,
+        config = _config({name: {"entity_type": "other"} for name in fixture_patient_df.columns})
+
+        resolved = resolve_columns(
+            fixture_patient_df, _profile(fixture_patient_df), config, mapping_discoverer=FailingClassifier()
         )
 
-        result = resolve_plan(fixture_patient_df, ReplacePiiConfig(), DataParameters())
+        assert not resolved.used_llm
+        assert fixture_fake_local_servers == []
+        assert resolved.plan.columns_to_replace == []
 
-        assert result is expected
-        assert len(enhancer.calls) == 1
-        assert len(fixture_fake_local_servers) == 1
-
-    def test_llm_enhancer_receives_heuristic_baseline(self, fixture_patient_df: pd.DataFrame) -> None:
-        baseline = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="name", entity_type=EntityType.FULL_NAME)]
-        )
-        enhanced = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-        )
-        discoverer = RecordingDiscoverer(baseline)
-        enhancer = RecordingEnhancer(enhanced)
-
-        result = resolve_plan(
-            fixture_patient_df,
-            ReplacePiiConfig(llm=LLMConfig()),
-            DataParameters(),
-            discoverer=discoverer,
-            enhancer=enhancer,
-        )
-
-        assert result is enhanced
-        assert len(discoverer.inputs) == 1
-        assert enhancer.calls == [(discoverer.inputs[0], baseline)]
-
-    def test_configured_llm_constructs_default_enhancer(
-        self,
-        fixture_patient_df: pd.DataFrame,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_use_llm_false_uses_rules_only(
+        self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
     ) -> None:
-        expected = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
+        dataframe = fixture_patient_df.assign(notes=["felt fine all week long"] * 4)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False), enhancer=FailingClassifier())
+
+        assert not resolved.used_llm
+        assert fixture_fake_local_servers == []
+        assert resolved.settings["notes"].entity_type is EntityType.FREE_TEXT
+        assert resolved.settings["name"].entity_type is EntityType.OTHER
+        assert _targets(resolved.plan) == ["notes"]
+
+    def test_kept_columns_are_not_replacement_targets(self, fixture_patient_df: pd.DataFrame) -> None:
+        classifier = ScriptedClassifier({"name": EntityType.FULL_NAME, "email": EntityType.EMAIL}, _EMAIL_PLAN)
+        config = _config({"name": {"replace": False}})
+
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config, enhancer=classifier)
+
+        assert classifier.inputs[0].kept_columns == {"name"}
+        assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
+        assert resolved.settings["name"].replace is False
+        assert _targets(resolved.plan) == ["email"]
+
+    def test_user_depends_on_is_kept(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan"], "sex": ["female", "male"]})
+        classifier = ScriptedClassifier({"first_name": EntityType.FIRST_NAME, "sex": EntityType.GENDER})
+        config = _config({"first_name": {"depends_on": ["sex"]}})
+
+        resolved = resolve_columns(
+            dataframe, _profile(dataframe), config, enhancer=classifier, sampler_value_catalog=_GENDER_CATALOG
         )
-        enhancer = RecordingEnhancer(expected)
-        monkeypatch.setenv("NSS_INFERENCE_ENDPOINT", "https://inference.example.com/v1")
-        monkeypatch.setattr(
-            "nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer",
-            lambda config, settings=None: enhancer,
+
+        assert classifier.inputs[0].fixed_dependencies == {"first_name": ("sex",)}
+        assert resolved.settings["first_name"].depends_on == ["sex"]
+        assert [dependency.column_name for dependency in resolved.plan.columns_to_replace[0].depends_on] == ["sex"]
+
+    def test_auto_sampler_values_get_built_ins_and_llm_entries_while_set_ones_are_kept(self) -> None:
+        dataframe = pd.DataFrame(
+            {"first_name": ["Ada", "Alan", "Sam"], "sex": ["F", "M", "X"], "race": ["Latino", "White", "White"]}
+        )
+        mapper = RecordingMapper({"sex": {"X": ["female", "male"]}, "race": {"Latino": ["white"]}})
+        config = _config(
+            {
+                "first_name": {"entity_type": "first_name", "depends_on": ["sex", "race"]},
+                "sex": {"entity_type": "gender"},
+                "race": {"entity_type": "ethnic_background", "sampler_values": {"Latino": ["hispanic"]}},
+            },
+            replace_pii=ReplacePiiConfig(sampler=PiiSamplerConfig(backend=PiiSamplerBackend.NEMOTRON_PERSONAS)),
         )
 
-        result = resolve_plan(
-            fixture_patient_df,
-            ReplacePiiConfig(llm=LLMConfig(model_id="served/model")),
-            DataParameters(),
-        )
-
-        assert result is expected
-        assert len(enhancer.calls) == 1
-
-    def test_inline_plan_bypasses_discovery_but_retains_llm_for_replacement(
-        self,
-        fixture_patient_df: pd.DataFrame,
-    ) -> None:
-        plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
-        discoverer = RecordingDiscoverer()
-        enhancer = RecordingEnhancer(PiiReplacementPlan())
-        config = ReplacePiiConfig(replacement_plan=plan, llm=LLMConfig())
-
-        result = resolve_plan(
-            fixture_patient_df,
+        resolved = resolve_columns(
+            dataframe,
+            _profile(dataframe),
             config,
-            DataParameters(),
-            discoverer=discoverer,
-            enhancer=enhancer,
+            mapping_discoverer=mapper,
+            sampler_value_catalog={**_GENDER_CATALOG, EntityType.ETHNIC_BACKGROUND: ("hispanic", "white")},
         )
 
-        assert result is plan
-        assert discoverer.inputs == []
-        assert enhancer.calls == []
+        assert mapper.calls == 1
+        assert resolved.settings["sex"].sampler_values == {"F": ["female"], "M": ["male"], "X": ["female", "male"]}
+        assert resolved.settings["race"].sampler_values == {"Latino": ["hispanic"]}
+        assert resolved.plan.data_to_sampler_value_mapping["race"] == {"Latino": ["hispanic"]}
+        assert resolved.plan.data_to_sampler_value_mapping["sex"]["X"] == ["female", "male"]
+
+    def test_replacement_off_skips_value_mapping_and_leaves_sampler_values_auto(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["F", "X"]})
+        config = _config(
+            {"first_name": {"entity_type": "first_name", "depends_on": ["sex"]}, "sex": {"entity_type": "gender"}},
+            replace_pii=None,
+        )
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config, mapping_discoverer=FailingClassifier())
+
+        assert resolved.replace_pii is None
+        assert {name: column.sampler_values for name, column in resolved.settings.items()} == {
+            "first_name": "auto",
+            "sex": "auto",
+        }
+        # The user's depends_on is kept as written.
+        assert resolved.settings["first_name"].depends_on == ["sex"]
+        assert resolved.settings["first_name"].replace is True
+
+    def test_row_counters_keep_the_rule_entity_type(self) -> None:
+        dataframe = pd.DataFrame(
+            {"Unnamed: 0": [2, 0, 1], "customer_id": [1001, 1002, 1003], "name": ["Ada", "Grace", "Alan"]}
+        )
+        classifier = ScriptedClassifier(
+            {
+                "Unnamed: 0": EntityType.UNIQUE_IDENTIFIER,
+                "customer_id": EntityType.UNIQUE_IDENTIFIER,
+                "name": EntityType.FIRST_NAME,
+            }
+        )
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["Unnamed: 0"].entity_type is EntityType.OTHER
+        assert resolved.settings["Unnamed: 0"].replace is False
+        assert _targets(resolved.plan) == ["customer_id", "name"]
+
+    def test_unmatched_dependency_values_error_names_sampler_values(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["female", "Q"]})
+        config = _config(
+            {"first_name": {"entity_type": "first_name", "depends_on": ["sex"]}, "sex": {"entity_type": "gender"}},
+            use_llm=False,
+        )
+
+        with pytest.raises(ParameterError, match=r"counted by column: 'sex' \(1\)\. Set sampler_values"):
+            resolve_columns(dataframe, _profile(dataframe), config, sampler_value_catalog=_GENDER_CATALOG)
+
+    def test_a_set_pattern_below_coverage_warns_and_is_kept(self, caplog: pytest.LogCaptureFixture) -> None:
+        dataframe = pd.DataFrame({"phone": [f"555-{row:04d}" for row in range(90)] + ["(555) 000-0000"] * 10})
+        config = _config({"phone": {"entity_type": "phone_number", "pattern": "###-####"}}, use_llm=False)
+
+        with caplog.at_level(logging.WARNING):
+            resolved = resolve_columns(dataframe, _profile(dataframe), config)
+
+        assert "pattern '###-####' covers only 90.0% of non-null values" in caplog.text
+        assert resolved.plan.columns_to_replace[0].pattern == "###-####"
+
+    def test_unknown_column_names_are_an_error(self, fixture_patient_df: pd.DataFrame) -> None:
+        with pytest.raises(ParameterError, match="not in the data: \\['nmae'\\]"):
+            resolve_columns(
+                fixture_patient_df, _profile(fixture_patient_df), _config({"nmae": {"replace": False}}, use_llm=False)
+            )
 
     def test_profiles_select_a_stable_bounded_set_in_dataframe_order(self) -> None:
         dataframe = pd.DataFrame(
@@ -173,23 +317,13 @@ class TestResolvePlan:
             }
         )
         shuffled = dataframe.sample(frac=1, random_state=7)
-        discoverer = RecordingDiscoverer()
-        data_config = DataParameters(
-            group_training_examples_by="patient_id",
-            order_training_examples_by="event_index",
-        )
+        classifier = ScriptedClassifier()
+        config = _config(group_training_examples_by="patient_id", order_training_examples_by="event_index")
 
-        resolve_plan(dataframe, ReplacePiiConfig(), data_config, discoverer=discoverer, enhancer=PassThroughEnhancer())
-        first_input = discoverer.inputs[0]
-        resolve_plan(
-            shuffled,
-            ReplacePiiConfig(),
-            data_config,
-            discoverer=discoverer,
-            enhancer=PassThroughEnhancer(),
-        )
-        second_input = discoverer.inputs[1]
+        resolve_columns(dataframe, _profile(dataframe), config, enhancer=classifier)
+        resolve_columns(shuffled, _profile(shuffled), config, enhancer=classifier)
 
+        first_input, second_input = classifier.inputs
         first_profiles = {profile.column_name: profile for profile in first_input.column_profiles}
         second_profiles = {profile.column_name: profile for profile in second_input.column_profiles}
         assert first_input.group_column == "patient_id"
@@ -200,57 +334,6 @@ class TestResolvePlan:
         assert set(first_samples) == set(second_samples)
         assert first_samples == tuple(value for value in dataframe["name"] if value in set(first_samples))
         assert second_samples == tuple(value for value in shuffled["name"] if value in set(second_samples))
-
-    def test_discovery_input_uses_no_group_column_for_record_consistency(
-        self,
-        fixture_patient_df: pd.DataFrame,
-    ) -> None:
-        discoverer = RecordingDiscoverer()
-
-        resolve_plan(
-            fixture_patient_df,
-            ReplacePiiConfig(),
-            DataParameters(),
-            discoverer=discoverer,
-            enhancer=PassThroughEnhancer(),
-        )
-
-        assert discoverer.inputs[0].group_column is None
-
-    def test_auto_discovery_skips_row_counter_columns(self) -> None:
-        dataframe = pd.DataFrame(
-            {"Unnamed: 0": [2, 0, 1], "customer_id": [1001, 1002, 1003], "name": ["Ada", "Grace", "Alan"]}
-        )
-        discovered = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(column_name=column, entity_type=entity_type)
-                for column, entity_type in (
-                    ("Unnamed: 0", EntityType.UNIQUE_IDENTIFIER),
-                    ("customer_id", EntityType.UNIQUE_IDENTIFIER),
-                    ("name", EntityType.FULL_NAME),
-                )
-            ]
-        )
-
-        plan = resolve_plan(
-            dataframe,
-            ReplacePiiConfig(),
-            DataParameters(),
-            discoverer=RecordingDiscoverer(discovered),
-            enhancer=PassThroughEnhancer(),
-        )
-
-        assert [spec.column_name for spec in plan.columns_to_replace] == ["customer_id", "name"]
-
-    def test_explicit_plans_may_replace_row_counter_columns(self) -> None:
-        dataframe = pd.DataFrame({"row": [1, 2, 3]})
-        plan = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="row", entity_type=EntityType.UNIQUE_IDENTIFIER)]
-        )
-
-        resolved = resolve_plan(dataframe, ReplacePiiConfig(replacement_plan=plan), DataParameters())
-
-        assert [spec.column_name for spec in resolved.columns_to_replace] == ["row"]
 
     @pytest.mark.parametrize(
         ("values", "is_counter"),
@@ -268,215 +351,88 @@ class TestResolvePlan:
 
 
 @pytest.mark.unit
-class TestResolvePlanWithLocalServer:
-    def test_server_runs_for_enhancement_and_stops_before_validation(
-        self,
-        fixture_patient_df: pd.DataFrame,
-        fixture_fake_local_servers: list[FakeLocalServer],
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
+class TestResolveColumnsWithLocalServer:
+    def test_classification_and_value_mapping_share_one_server(
+        self, fixture_fake_local_servers: list[FakeLocalServer], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        expected = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
+        dataframe = pd.DataFrame({"name": ["Ada", "Alan"], "sex": ["Female", "X"]})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(
+                    column_name="name",
+                    entity_type=EntityType.FIRST_NAME,
+                    depends_on=[ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)],
+                )
+            ]
+        )
+        classifier = ScriptedClassifier(
+            {"name": EntityType.FIRST_NAME, "sex": EntityType.GENDER}, plan, servers=fixture_fake_local_servers
         )
         seen: dict[str, object] = {}
 
-        def make_enhancer(config: LLMConfig, settings: InferenceSettings | None = None) -> PlanEnhancer:
+        def make_enhancer(
+            config: ColumnClassificationParameters, settings: InferenceSettings | None = None
+        ) -> PlanEnhancer:
             seen["settings"] = settings
-            seen["running_during_enhance"] = fixture_fake_local_servers[0].running
-            return RecordingEnhancer(expected)
+            return classifier
 
-        def record_validation(*args: object, **kwargs: object) -> None:
-            seen["running_during_validation"] = fixture_fake_local_servers[0].running
+        monkeypatch.setattr(_LLM_ENHANCER, make_enhancer)
 
-        monkeypatch.setattr("nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer", make_enhancer)
-        monkeypatch.setattr("nemo_safe_synthesizer.pii_replacer.planning.resolver.validate_plan", record_validation)
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), sampler_value_catalog=_GENDER_CATALOG)
 
-        result = resolve_plan(
-            fixture_patient_df,
-            ReplacePiiConfig(llm=LLMConfig()),
-            DataParameters(),
+        assert len(fixture_fake_local_servers) == 1
+        assert seen["settings"] == fixture_fake_local_servers[0].inference_settings(
+            max_workers=ColumnClassificationParameters().max_workers
         )
-
-        assert result is expected
-        assert seen["settings"] == fixture_fake_local_servers[0].inference_settings(max_workers=LLMConfig().max_workers)
-        assert seen["running_during_enhance"] is True
-        assert seen["running_during_validation"] is False
+        assert classifier.running_during == {"classify": True, "map": True}
         assert not fixture_fake_local_servers[0].running
+        assert resolved.plan.data_to_sampler_value_mapping == {"sex": {"X": ["female", "male"]}}
 
-    def test_server_stops_when_enhancement_fails(
+    def test_server_stops_when_classification_fails(
         self,
         fixture_patient_df: pd.DataFrame,
         fixture_fake_local_servers: list[FakeLocalServer],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        class FailingEnhancer(PlanEnhancer):
-            def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
+        class BrokenClassifier(PlanEnhancer):
+            def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
                 raise RuntimeError("inference failed")
 
-        monkeypatch.setattr(
-            "nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer",
-            lambda config, settings=None: FailingEnhancer(),
-        )
+        monkeypatch.setattr(_LLM_ENHANCER, lambda config, settings=None: BrokenClassifier())
 
         with pytest.raises(RuntimeError, match="inference failed"):
-            resolve_plan(fixture_patient_df, ReplacePiiConfig(llm=LLMConfig()), DataParameters())
+            resolve_columns(fixture_patient_df, _profile(fixture_patient_df), _config())
 
         assert len(fixture_fake_local_servers) == 1
         assert not fixture_fake_local_servers[0].running
 
-    def test_explicit_plan_starts_no_server(
-        self,
-        fixture_patient_df: pd.DataFrame,
-        fixture_fake_local_servers: list[FakeLocalServer],
+    def test_caller_supplied_classifier_starts_no_server(
+        self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
     ) -> None:
-        config = ReplacePiiConfig(
-            replacement_plan=PiiReplacementPlan(
-                columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
-            )
-        )
-
-        resolve_plan(fixture_patient_df, config, DataParameters())
+        resolve_columns(fixture_patient_df, _profile(fixture_patient_df), _config(), enhancer=ScriptedClassifier())
 
         assert fixture_fake_local_servers == []
-
-    def test_caller_supplied_enhancer_starts_no_server(
-        self,
-        fixture_patient_df: pd.DataFrame,
-        fixture_fake_local_servers: list[FakeLocalServer],
-    ) -> None:
-        resolve_plan(
-            fixture_patient_df,
-            ReplacePiiConfig(llm=LLMConfig()),
-            DataParameters(),
-            enhancer=RecordingEnhancer(PiiReplacementPlan()),
-        )
-
-        assert fixture_fake_local_servers == []
-
-
-def test_discovered_plan_below_pattern_coverage_fails() -> None:
-    dataframe = pd.DataFrame({"phone": [f"555-{row:04d}" for row in range(90)] + ["(555) 000-0000"] * 10})
-    plan = PiiReplacementPlan(
-        columns_to_replace=[PiiColumnPlan(column_name="phone", entity_type=EntityType.PHONE_NUMBER, pattern="###-####")]
-    )
-
-    with pytest.raises(ParameterError, match="covers 90.0%"):
-        resolve_plan(
-            dataframe,
-            ReplacePiiConfig(),
-            DataParameters(),
-            discoverer=RecordingDiscoverer(),
-            enhancer=RecordingEnhancer(plan),
-        )
-
-
-class _RecordingLlm(PlanEnhancer):
-    """Stands in for LLMPlanEnhancer; records whether the managed server was running for each LLM step."""
-
-    def __init__(self, plan: PiiReplacementPlan, servers: list[FakeLocalServer]) -> None:
-        self.plan = plan
-        self.servers = servers
-        self.running_during: dict[str, bool] = {}
-
-    def enhance(self, discovery_input: PlanDiscoveryInput, baseline: PiiReplacementPlan) -> PiiReplacementPlan:
-        self.running_during["enhance"] = self.servers[-1].running
-        return self.plan
-
-    def discover_data_to_sampler_value_mapping(
-        self,
-        dataframe: pd.DataFrame,
-        plan: PiiReplacementPlan,
-        catalog: object,
-    ) -> dict[str, dict[str, list[str]]]:
-        self.running_during["map"] = self.servers[-1].running
-        return {"sex": {"X": ["female", "male"]}}
-
-
-def _plan_needing_a_value_mapping() -> PiiReplacementPlan:
-    return PiiReplacementPlan(
-        columns_to_replace=[
-            PiiColumnPlan(
-                column_name="name",
-                entity_type=EntityType.FIRST_NAME,
-                depends_on=[ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)],
-            )
-        ]
-    )
-
-
-@pytest.mark.unit
-class TestResolveReplacementConfigWithLocalServer:
-    def test_plan_enhancement_and_value_mapping_share_one_server(
-        self,
-        fixture_fake_local_servers: list[FakeLocalServer],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        dataframe = pd.DataFrame({"name": ["Ada", "Alan"], "sex": ["Female", "X"]})
-        llm = _RecordingLlm(_plan_needing_a_value_mapping(), fixture_fake_local_servers)
-        monkeypatch.setattr(
-            "nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer", lambda config, settings=None: llm
-        )
-
-        resolved = resolve_replacement_config(
-            dataframe,
-            ReplacePiiConfig(llm=LLMConfig()),
-            DataParameters(),
-            sampler_value_catalog={EntityType.GENDER: ("female", "male")},
-        )
-
-        assert len(fixture_fake_local_servers) == 1
-        assert llm.running_during == {"enhance": True, "map": True}
-        assert not fixture_fake_local_servers[0].running
-        assert resolved.inline_plan is not None
-        assert resolved.inline_plan.data_to_sampler_value_mapping == {"sex": {"X": ["female", "male"]}}
-
-    def test_value_mapping_alone_runs_in_its_own_server_session(
-        self,
-        fixture_fake_local_servers: list[FakeLocalServer],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        dataframe = pd.DataFrame({"name": ["Ada", "Alan"], "sex": ["Female", "X"]})
-        llm = _RecordingLlm(_plan_needing_a_value_mapping(), fixture_fake_local_servers)
-        monkeypatch.setattr(
-            "nemo_safe_synthesizer.pii_replacer.planning.llm.LLMPlanEnhancer", lambda config, settings=None: llm
-        )
-
-        resolve_replacement_config(
-            dataframe,
-            ReplacePiiConfig(llm=LLMConfig()),
-            DataParameters(),
-            enhancer=RecordingEnhancer(_plan_needing_a_value_mapping()),
-            sampler_value_catalog={EntityType.GENDER: ("female", "male")},
-        )
-
-        assert len(fixture_fake_local_servers) == 1
-        assert llm.running_during == {"map": True}
-        assert not fixture_fake_local_servers[0].running
-
-
-def _email_plan() -> PiiReplacementPlan:
-    return PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
-
-
-def _name_plan(mapping: dict[str, dict[str, list[str]]], *, with_race: bool = True) -> PiiReplacementPlan:
-    depends_on = [ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)]
-    if with_race:
-        depends_on.append(ConditioningColumn(column_name="race", entity_type=EntityType.ETHNIC_BACKGROUND))
-    return PiiReplacementPlan(
-        columns_to_replace=[
-            PiiColumnPlan(column_name="name", entity_type=EntityType.FIRST_NAME, depends_on=depends_on)
-        ],
-        data_to_sampler_value_mapping=mapping,
-    )
 
 
 _PEOPLE = pd.DataFrame({"name": ["Ada", "Alan"], "sex": ["Female", "Male"], "race": ["Latino", "White"]})
 
 
+def _name_columns(sex_values: dict[str, list[str]] | None = None, *, with_race: bool = True) -> dict[str, dict]:
+    columns: dict[str, dict] = {
+        "name": {"entity_type": "first_name", "depends_on": ["sex", "race"] if with_race else ["sex"]},
+        "sex": {"entity_type": "gender", **({"sampler_values": sex_values} if sex_values else {})},
+    }
+    columns["race"] = (
+        {"entity_type": "ethnic_background", "sampler_values": {"Latino": ["hispanic"]}}
+        if with_race
+        else {"entity_type": "other"}
+    )
+    return columns
+
+
 @pytest.mark.unit
 class TestSamplerFallback:
-    def test_missing_persona_data_switches_a_discovered_plan_to_faker(
+    def test_missing_persona_data_switches_to_faker(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -485,17 +441,16 @@ class TestSamplerFallback:
     ) -> None:
         caplog.set_level(logging.WARNING)
         monkeypatch.setenv("NSS_NEMOTRON_PERSONAS_PATH", str(tmp_path))
-
-        resolved = resolve_replacement_config(
-            fixture_patient_df,
-            ReplacePiiConfig(locale="fr_FR"),
-            DataParameters(),
-            enhancer=RecordingEnhancer(_email_plan()),
+        config = _config(
+            {"email": {"entity_type": "email"}}, replace_pii=ReplacePiiConfig(), use_llm=False, locale="fr_FR"
         )
 
-        assert resolved.sampler.backend is PiiSamplerBackend.FAKER
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config)
+
+        assert resolved.replace_pii is not None
+        assert resolved.replace_pii.sampler.backend is PiiSamplerBackend.FAKER
         # Recorded as set, so the saved configuration names Faker and a rerun does not switch again.
-        assert "sampler" in resolved.model_fields_set
+        assert "sampler" in resolved.replace_pii.model_fields_set
         assert "no Nemotron-Personas data for locale 'fr_FR'" in caplog.text
 
     def test_present_persona_data_keeps_the_default_sampler(
@@ -504,74 +459,54 @@ class TestSamplerFallback:
         (tmp_path / "datasets").mkdir()
         (tmp_path / "datasets" / "fr_FR.parquet").touch()
         monkeypatch.setenv("NSS_NEMOTRON_PERSONAS_PATH", str(tmp_path))
-
-        resolved = resolve_replacement_config(
-            fixture_patient_df,
-            ReplacePiiConfig(locale="fr_FR"),
-            DataParameters(),
-            enhancer=RecordingEnhancer(_email_plan()),
+        config = _config(
+            {"email": {"entity_type": "email"}}, replace_pii=ReplacePiiConfig(), use_llm=False, locale="fr_FR"
         )
 
-        assert resolved.sampler.backend is PiiSamplerBackend.NEMOTRON_PERSONAS
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config)
 
-    def test_a_written_plan_switches_to_faker_when_the_sampler_is_not_set(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-        fixture_patient_df: pd.DataFrame,
-    ) -> None:
-        caplog.set_level(logging.WARNING)
-        monkeypatch.setenv("NSS_NEMOTRON_PERSONAS_PATH", str(tmp_path))
-
-        resolved = resolve_replacement_config(
-            fixture_patient_df, ReplacePiiConfig(replacement_plan=_email_plan()), DataParameters()
-        )
-
-        assert resolved.sampler.backend is PiiSamplerBackend.FAKER
-        assert "no Nemotron-Personas data for locale 'en_US'" in caplog.text
+        assert resolved.replace_pii is not None
+        assert resolved.replace_pii.sampler.backend is PiiSamplerBackend.NEMOTRON_PERSONAS
 
     def test_a_set_sampler_is_kept_when_persona_data_is_missing(
         self, tmp_path: Path, fixture_patient_df: pd.DataFrame
     ) -> None:
         sampler = PiiSamplerConfig(nemotron_personas_path=str(tmp_path))
-
-        resolved = resolve_replacement_config(
-            fixture_patient_df, ReplacePiiConfig(sampler=sampler, replacement_plan=_email_plan()), DataParameters()
+        config = _config(
+            {"email": {"entity_type": "email"}}, replace_pii=ReplacePiiConfig(sampler=sampler), use_llm=False
         )
 
-        assert resolved.sampler == sampler
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config)
 
-    def test_a_discovered_plan_mapping_ethnicity_does_not_switch_to_faker(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+        assert resolved.replace_pii is not None
+        assert resolved.replace_pii.sampler == sampler
+
+    def test_mapping_ethnicity_does_not_switch_to_faker(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NSS_NEMOTRON_PERSONAS_PATH", str(tmp_path))
-        enhancer = RecordingEnhancer(_name_plan({"race": {"Latino": ["hispanic"]}}))
+        config = _config(_name_columns(), replace_pii=ReplacePiiConfig(), use_llm=False)
 
         with pytest.raises(ParameterError, match="maps ethnicity values for 'race', which need Nemotron-Personas"):
-            resolve_replacement_config(_PEOPLE, ReplacePiiConfig(), DataParameters(), enhancer=enhancer)
+            resolve_columns(_PEOPLE, _profile(_PEOPLE), config)
 
-    def test_a_written_plan_mapping_ethnicity_does_not_switch_to_faker(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("NSS_NEMOTRON_PERSONAS_PATH", str(tmp_path))
-        config = ReplacePiiConfig(replacement_plan=_name_plan({"race": {"Latino": ["hispanic"]}}))
+    def test_a_seed_is_drawn_when_unset(self, fixture_patient_df: pd.DataFrame) -> None:
+        config = _config({"email": {"entity_type": "email"}}, use_llm=False)
 
-        with pytest.raises(ParameterError, match="maps ethnicity values for 'race', which need Nemotron-Personas"):
-            resolve_replacement_config(_PEOPLE, config, DataParameters())
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config)
+
+        assert resolved.replace_pii is not None
+        assert resolved.replace_pii.seed is not None
 
 
 @pytest.mark.unit
 class TestMappingMatchesTheSampler:
-    def test_every_mismatch_in_a_discovered_plan_is_reported_with_the_sampler(self) -> None:
-        config = ReplacePiiConfig(sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER))
-        enhancer = RecordingEnhancer(_name_plan({"sex": {"Female": ["femme"]}, "race": {"Latino": ["hispanic"]}}))
+    def test_every_mismatch_is_reported_with_the_sampler(self) -> None:
+        config = _config(_name_columns({"Female": ["femme"]}), use_llm=False)
 
         with pytest.raises(ParameterError) as excinfo:
-            resolve_replacement_config(_PEOPLE, config, DataParameters(), enhancer=enhancer)
+            resolve_columns(_PEOPLE, _profile(_PEOPLE), config)
 
         message = str(excinfo.value)
-        assert "does not match the faker (locale en_US) sampler" in message
+        assert "don't match the faker (locale en_US) sampler" in message
         assert "column 'sex' maps to femme, which this sampler does not accept (it accepts female, male)" in message
         assert "column 'race' maps ethnic_background values, which this sampler does not have" in message
 
@@ -579,7 +514,9 @@ class TestMappingMatchesTheSampler:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NSS_NEMOTRON_PERSONAS_PATH", str(tmp_path))
-        enhancer = RecordingEnhancer(_name_plan({"sex": {"Female": ["femme"]}}, with_race=False))
+        config = _config(
+            _name_columns({"Female": ["femme"]}, with_race=False), replace_pii=ReplacePiiConfig(), use_llm=False
+        )
 
         with pytest.raises(ParameterError, match="used because no Nemotron-Personas data was found"):
-            resolve_replacement_config(_PEOPLE, ReplacePiiConfig(), DataParameters(), enhancer=enhancer)
+            resolve_columns(_PEOPLE, _profile(_PEOPLE), config)

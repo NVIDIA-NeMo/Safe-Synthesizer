@@ -306,7 +306,7 @@ Accepts the same common options and synthesis parameter override syntax as `run`
     `run generate` reloads the trained run's saved configuration. Only
     `generation` and `evaluation` overrides (and `emit_telemetry`) supplied via
     `--config` or `--section__field` flags take effect; fields you do not set
-    keep their saved values. `training`, `data`, `privacy`, and `time_series`
+    keep their saved values. `training`, `data` (time-series settings included), and `privacy`
     are always inherited from the trained run and cannot be changed at generate
     time, since they describe how the adapter was produced.
 
@@ -322,10 +322,11 @@ safe-synthesizer run replace-pii \
   --output-file pii_replaced.csv
 ```
 
-Add `--plan-only` to write the replacement plan for review without replacing
-any rows. Both forms write `pii_replacement_plan.yaml` and
-`safe-synthesizer-config.yaml` to the run directory. See
-[Customizing PII Replacement](customize-pii-replacement.md#review-and-reuse-the-plan)
+Add `--plan-only` to write every column's resolved settings for review without
+replacing any rows. Both forms write `column_settings.yaml` and
+`safe-synthesizer-config.yaml`, whose `data.columns` names it, to the run
+directory. See
+[Customizing PII Replacement](customize-pii-replacement.md#review-and-reuse-the-column-settings)
 for the review workflow and SDK equivalents.
 
 ### `run --validate`
@@ -1082,18 +1083,17 @@ See [Configuration Reference -- Evaluation](configuration.md#evaluation) for the
     Time series synthesis is an experimental feature. APIs and behavior may
     change between releases.
 
-Enable time series mode by setting `time_series.is_timeseries: true` and
-providing timestamp configuration. Use `data.group_training_examples_by` to
-group records by entity (e.g., sensor ID) and `data.order_training_examples_by`
-to sort within groups.
+Enable time series mode by setting `data.is_timeseries: true`. The column in
+`data.order_training_examples_by` holds the timestamps, and
+`data.group_training_examples_by` groups records by entity (e.g., sensor ID).
 
 === "CLI"
 
     ```bash
     safe-synthesizer run \
-      --time_series__is_timeseries true \
-      --time_series__timestamp_column timestamp \
-      --time_series__timestamp_interval_seconds 60 \
+      --data__is_timeseries true \
+      --data__order_training_examples_by timestamp \
+      --data__timestamp_interval_seconds 60 \
       --data__group_training_examples_by sensor_id \
       --data-source sensor_data.csv
     ```
@@ -1106,14 +1106,11 @@ to sort within groups.
     synthesizer = (
         SafeSynthesizer()
         .with_data_source("sensor_data.csv")
-        .with_time_series(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            timestamp_interval_seconds=60,
-        )
         .with_data(
             group_training_examples_by="sensor_id",
             order_training_examples_by="timestamp",
+            is_timeseries=True,
+            timestamp_interval_seconds=60,
         )
     )
     ```
@@ -1121,13 +1118,11 @@ to sort within groups.
 === "Config reference"
 
     ```yaml
-    time_series:
-      is_timeseries: true
-      timestamp_column: "timestamp"
-      timestamp_interval_seconds: 60
     data:
       group_training_examples_by: "sensor_id"
       order_training_examples_by: "timestamp"
+      is_timeseries: true
+      timestamp_interval_seconds: 60
     ```
 
 See [Configuration Reference -- Time Series](configuration.md#time-series) for the full parameter table.

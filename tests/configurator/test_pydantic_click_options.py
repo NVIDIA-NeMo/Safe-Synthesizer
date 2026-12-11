@@ -440,8 +440,8 @@ def test_no_replace_pii_flag_on_nss_params():
 
     param_names = {p.name for p in cmd.params}
     assert "no_replace_pii" in param_names
-    assert "no_replace_pii__replacement_plan" not in param_names
-    assert "replace_pii__replacement_plan" in param_names
+    assert "no_replace_pii__sampler" not in param_names
+    assert "replace_pii__seed" in param_names
 
 
 def test_no_privacy_flag_on_nss_params():
@@ -505,9 +505,26 @@ def test_literal_int_override_end_to_end_via_click_runner():
     def cmd(**kwargs):
         captured.update(parse_overrides(kwargs))
 
-    result = CliRunner().invoke(cmd, ["--replace_pii__schema_version", "3"])
+    result = CliRunner().invoke(cmd, ["--schema_version", "4"])
     assert result.exit_code == 0, result.output
-    assert captured["replace_pii"]["schema_version"] == 3
+    assert captured["schema_version"] == 4
+
+
+def test_data_columns_option_takes_json_or_a_yaml_path():
+    captured: dict = {}
+
+    @pydantic_options(SafeSynthesizerParameters, field_separator="__")
+    @click.command()
+    def cmd(**kwargs):
+        captured.update(parse_overrides(kwargs))
+
+    result = CliRunner().invoke(cmd, ["--data__columns", '{"zip": {"value_type": "text"}}'])
+    assert result.exit_code == 0, result.output
+    assert captured["data"]["columns"] == {"zip": {"value_type": "text"}}
+
+    result = CliRunner().invoke(cmd, ["--data__columns", "column_settings.yaml"])
+    assert result.exit_code == 0, result.output
+    assert captured["data"]["columns"] == "column_settings.yaml"
 
 
 def test_structured_generation_nested_option_end_to_end_via_click_runner():

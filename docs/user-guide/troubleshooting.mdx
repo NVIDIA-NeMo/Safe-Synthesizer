@@ -29,8 +29,8 @@ endpoint settings, see [Environment Variables](/user-guide/environment).
 | "fraction of invalid records" | Generation quality too low | [Lower threshold or retrain](#generationerror) |
 | Metrics show UNAVAILABLE | Too few records / columns | [Ensure &gt;= 200 records](/user-guide/evaluating-data#minimum-data-requirements) |
 | Low SQS scores | Underfit or too few records | [Review distributions](/user-guide/evaluating-data#low-sqs-scores) |
-| Wrong columns replaced, or PII missed | Discovery misclassified a column | [Review and edit the plan](/user-guide/customize-pii-replacement#review-and-reuse-the-plan) |
-| "timestamp_column has missing values" | Dirty time series data | Clean NaN/nulls from timestamp column |
+| Wrong columns replaced, or PII missed | Discovery misclassified a column | [Review and edit the column settings](/user-guide/customize-pii-replacement#review-and-reuse-the-column-settings) |
+| "Timestamp column '...' has missing values" | Dirty time series data | Clean NaN/nulls from the timestamp column |
 | `timestamp_interval_mismatch` error | Timestamps do not follow `timestamp_interval_seconds` | [Details](#interval-mismatch) |
 | Pre-flight validation fails | Dataset or config issue | [Pre-flight validation codes](#pre-flight-validation-codes) |
 
@@ -505,7 +505,7 @@ check of its own.
 | `no_gpu` | error | `gpu.cuda` | No CUDA GPU detected (required for training or generation) |
 | `low_vram` | warning | `gpu.vram` | Free GPU VRAM may be insufficient |
 | `vram_exceeds_capacity` | error | `gpu.vram` | Estimated training VRAM is far above available GPU memory |
-| `inference_model_missing` | error | `env.inference` | `NSS_INFERENCE_ENDPOINT` is set but no model ID is (`replace_pii.llm.model_id`, `--inference-model-id`, or `NSS_INFERENCE_MODEL`) |
+| `inference_model_missing` | error | `env.inference` | `NSS_INFERENCE_ENDPOINT` is set but no model ID is (`column_classification.model_id`, `--inference-model-id`, or `NSS_INFERENCE_MODEL`) |
 | `inference_request_settings_invalid` | error | `env.inference` | `NSS_INFERENCE_TIMEOUT` is not a positive number of seconds, or `NSS_INFERENCE_REQUEST_OPTIONS` is not a JSON object or sets a field Safe Synthesizer manages |
 | `inference_local_profile_invalid` | error | `env.inference` | The local vLLM profile cannot be loaded, `NSS_INFERENCE_ENDPOINT` is not a usable loopback address for it, or a configured model differs from the profile's model |
 | `inference_local_runtime_unavailable` | error | `env.inference` | No inference endpoint is set, so Safe Synthesizer would run a local vLLM server, but vLLM, a CUDA GPU, enough GPUs for the profile's `tensor_parallel_size`, or the profile's `min_gpu_memory_gib` is unavailable; set `NSS_INFERENCE_ENDPOINT` to use a remote service |
@@ -522,10 +522,10 @@ check of its own.
 | `constant_column` | warning | `columns.constant` | Column has only one unique value |
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
-| `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column was not read as dates and has no configured format, or the configured format does not match the timestamp values |
-| `timestamp_parse_failed` | error | `timeseries.shape` | One or more timestamp values could not be parsed with the inferred or configured timestamp format |
-| `timestamp_elapsed_non_numeric` | error | `timeseries.shape` | `timestamp_format='elapsed_seconds'` was configured for a non-numeric timestamp column |
-| `timestamp_elapsed_invalid` | error | `timeseries.shape` | `timestamp_format='elapsed_seconds'` was configured for boolean or infinite timestamp values |
+| `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column is read as text or empty; set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds, in `data.columns` |
+| `timestamp_parse_failed` | error | `timeseries.shape` | One or more timestamp values could not be parsed with the timestamp column's `pattern` |
+| `timestamp_elapsed_non_numeric` | error | `timeseries.shape` | Numeric (elapsed-seconds) timestamps were expected, but the timestamp column holds other values |
+| `timestamp_elapsed_invalid` | error | `timeseries.shape` | Elapsed-seconds timestamps hold boolean or infinite values |
 | `timestamp_interval_mismatch` | error | `timeseries.shape` | Spacing between consecutive timestamps in a group does not match `timestamp_interval_seconds` |
 | `timeseries_empty` | error | `timeseries.shape` | Time-series data contains no records to validate |
 | `tokenizer_unavailable` | warning | `token_budget` | Model tokenizer could not be loaded; token checks skipped |
@@ -568,7 +568,7 @@ instead. Common failures:
 - `PII inference authentication or authorization failed`: the hosted service
   rejected `NSS_INFERENCE_KEY`.
 - `NSS_INFERENCE_ENDPOINT is set, so the model it serves must be set too`: set
-  `NSS_INFERENCE_MODEL` or `replace_pii.llm.model_id` to the model the service
+  `NSS_INFERENCE_MODEL` or `column_classification.model_id` to the model the service
   serves.
 - `... failed after 3 attempts`: requests to the planning model kept failing,
   for example because the service is unreachable or overloaded. Check the
@@ -584,7 +584,7 @@ If discovery cannot run where you train, you have two other options:
   [Where planning requests go](/user-guide/environment#where-planning-requests-go).
 - Write the plan yourself, or discover it once on a machine with a large
   enough GPU and reuse the saved plan. See
-  [Customizing PII Replacement](/user-guide/customize-pii-replacement#review-and-reuse-the-plan).
+  [Customizing PII Replacement](/user-guide/customize-pii-replacement#review-and-reuse-the-column-settings).
 
 ### GLiNER2 Device and Throughput
 
@@ -632,21 +632,21 @@ complete date is unexpectedly skipped, inspect the aggregate warning count
 with `-v` and report the date format without sharing the original value.
 
 Nemotron-Personas sampling expects `<managed-assets>/datasets/<locale>.parquet`. If the file is
-missing, first download the dataset for `replace_pii.locale`, as described under
+missing, first download the dataset for `data.locale` (`en_US` when unset), as described under
 [Nemotron-Personas](/user-guide/customize-pii-replacement#nemotron-personas). Set
 `replace_pii.sampler.nemotron_personas_path` or `NSS_NEMOTRON_PERSONAS_PATH` when the assets are
 stored elsewhere. When `replace_pii.sampler` is not set, Safe Synthesizer uses Faker if the locale file is
-missing, unless the plan maps ethnicity values. When `replace_pii.sampler` names this
-sampler, or the plan maps ethnicity values, and the locale file is missing or unreadable, replacement fails
+missing, unless a column's `sampler_values` maps ethnicity values. When `replace_pii.sampler` names this
+sampler, or `sampler_values` maps ethnicity values, and the locale file is missing or unreadable, replacement fails
 with a configuration error; set `replace_pii.sampler.backend: faker` and remove any ethnicity
 mapping to replace PII without persona data. Fields a persona row lacks, and entity types that are
 not persona fields, still use Faker. Dependency values that select no Nemotron-Personas candidates
-are configuration errors and must be fixed in `data_to_sampler_value_mapping`.
+are configuration errors and must be fixed in the conditioning column's `sampler_values` in `data.columns`.
 
-If `data_to_sampler_value_mapping does not match the ... sampler` stops a run, the plan was likely
-discovered for another sampler or locale. The error lists every entry the sampler cannot use; change
-those entries, or set `replace_pii.sampler` and `replace_pii.locale` to the ones the plan was
-written for. Gender entries may always use `female` and `male`.
+If `sampler_values in data.columns don't match the ... sampler` stops a run, the settings were likely
+resolved for another sampler or locale. The error lists every entry the sampler cannot use; change
+those entries, set them to `auto` to map them again, or set `replace_pii.sampler` and `data.locale` to the
+ones they were written for. Gender entries may always use `female` and `male`.
 
 ---
 
@@ -721,13 +721,12 @@ Null, non-finite, unparseable, or format-incompatible timestamps remain
 errors. Differently shaped groups are handled automatically; malformed
 timestamps are not repaired.
 
-#### Conflicting timestamp and order columns
+#### Time-series settings from earlier configurations
 
-In time-series mode, `time_series.timestamp_column` and
-`data.order_training_examples_by` play the same role. Set either one, or
-both with the same value; differing values are a configuration error.
-`order_training_examples_by` also requires `data.group_training_examples_by`,
-so use `timestamp_column` for a single ungrouped series.
+`data.time_series` and `timestamp_column` are gone. Set `data.is_timeseries`
+and `data.timestamp_interval_seconds` directly in `data`; the timestamp column
+is `data.order_training_examples_by`, which in time-series mode needs no
+`data.group_training_examples_by` for a single series.
 
 #### Groups skipped during generation
 

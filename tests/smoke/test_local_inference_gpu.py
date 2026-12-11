@@ -17,11 +17,11 @@ import httpx
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.config.data import DataParameters
-from nemo_safe_synthesizer.config.replace_pii import LLMConfig, ReplacePiiConfig
+from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.local_inference import LocalVllmServer, load_profile
-from nemo_safe_synthesizer.pii_replacer.planning import resolve_plan
+from nemo_safe_synthesizer.pii_replacer.planning import resolve_columns
 
 pytestmark = [
     pytest.mark.requires_gpu,
@@ -87,7 +87,7 @@ def test_planning_stops_the_server_before_returning(
     # A 135M model may produce plans that fail semantic validation; this test
     # checks only that the server is gone once planning returns or raises.
     try:
-        resolve_plan(df, ReplacePiiConfig(llm=LLMConfig()), DataParameters())
+        resolve_columns(df, read_columns(df, from_text=False)[1], SafeSynthesizerParameters(replace_pii=None))
     except (GenerationError, ParameterError):
         pass
 

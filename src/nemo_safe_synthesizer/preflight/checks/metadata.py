@@ -51,7 +51,7 @@ class TokenBudgetCheck(MetadataCheck):
     def check(self, ctx: MetadataView, collector: IssueCollector) -> None:
         config = ctx.config
         # Measure the timestamps as training writes them, not as datetimes.
-        data = timestamps_as_text(ctx.data, config.time_series)
+        data = timestamps_as_text(ctx.data, config.data)
         metadata = ctx.metadata
         if metadata.tokenizer is None:
             collector.warning(
@@ -85,7 +85,7 @@ class TokenBudgetCheck(MetadataCheck):
         # is skipped; `check_sampled_record_budget` on line 64 already
         # provides bounded individual-record validation.
         group_col = config.data.group_training_examples_by
-        if group_col is not None and group_col in data.columns and not config.time_series.is_timeseries:
+        if group_col is not None and group_col in data.columns and not config.data.is_timeseries:
             check_group_budget(
                 collector,
                 data,

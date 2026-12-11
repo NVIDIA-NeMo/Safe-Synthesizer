@@ -9,7 +9,7 @@ import httpx
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from nemo_safe_synthesizer.config.replace_pii import LLMConfig
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import (
     InferenceSettings,
@@ -45,7 +45,7 @@ def _local_settings(*, api_key: str | None = None) -> InferenceSettings:
     environ = {"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT}
     if api_key is not None:
         environ["NSS_INFERENCE_KEY"] = api_key
-    return resolve_inference_settings(LLMConfig(model_id="local-model"), environ=environ)
+    return resolve_inference_settings(ColumnClassificationParameters(model_id="local-model"), environ=environ)
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -85,7 +85,7 @@ class TestInferenceSettings:
         expected_model: str,
     ) -> None:
         settings = resolve_inference_settings(
-            LLMConfig(model_id=config_model),
+            ColumnClassificationParameters(model_id=config_model),
             environ={"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT, **environ},
         )
 
@@ -95,12 +95,14 @@ class TestInferenceSettings:
     @pytest.mark.parametrize("model_env", [{}, {"NSS_INFERENCE_MODEL": "  "}], ids=["unset", "blank"])
     def test_explicit_endpoint_has_no_default_model(self, model_env: dict[str, str]) -> None:
         with pytest.raises(MissingInferenceModelError, match="model it serves must be set"):
-            resolve_inference_settings(LLMConfig(), environ={"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT, **model_env})
+            resolve_inference_settings(
+                ColumnClassificationParameters(), environ={"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT, **model_env}
+            )
 
     def test_missing_endpoint_has_no_hosted_fallback(self) -> None:
         with pytest.raises(ParameterError, match="No PII inference endpoint is set"):
             resolve_inference_settings(
-                LLMConfig(model_id="model"),
+                ColumnClassificationParameters(model_id="model"),
                 environ={"NSS_INFERENCE_KEY": "hosted-key"},  # pragma: allowlist secret
             )
 
@@ -110,7 +112,7 @@ class TestInferenceSettings:
         if raw is not None:
             environ["NSS_INFERENCE_TIMEOUT"] = raw
 
-        settings = resolve_inference_settings(LLMConfig(model_id="model"), environ=environ)
+        settings = resolve_inference_settings(ColumnClassificationParameters(model_id="model"), environ=environ)
 
         assert settings.timeout_seconds == expected
 
@@ -118,7 +120,7 @@ class TestInferenceSettings:
     def test_invalid_timeout_is_rejected(self, raw: str) -> None:
         with pytest.raises(ParameterError, match="NSS_INFERENCE_TIMEOUT must be a positive number"):
             resolve_inference_settings(
-                LLMConfig(model_id="model"),
+                ColumnClassificationParameters(model_id="model"),
                 environ={"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT, "NSS_INFERENCE_TIMEOUT": raw},
             )
 
@@ -144,7 +146,9 @@ class TestInferenceSettings:
         ],
     )
     def test_accepts_http_and_https_endpoints(self, endpoint: str) -> None:
-        settings = resolve_inference_settings(LLMConfig(model_id="model"), environ={"NSS_INFERENCE_ENDPOINT": endpoint})
+        settings = resolve_inference_settings(
+            ColumnClassificationParameters(model_id="model"), environ={"NSS_INFERENCE_ENDPOINT": endpoint}
+        )
 
         assert settings.endpoint_url == endpoint
 
@@ -164,7 +168,7 @@ class TestInferenceSettings:
     )
     def test_rejects_invalid_endpoints(self, endpoint: str, message: str) -> None:
         with pytest.raises(ParameterError, match=message):
-            resolve_inference_settings(LLMConfig(), environ={"NSS_INFERENCE_ENDPOINT": endpoint})
+            resolve_inference_settings(ColumnClassificationParameters(), environ={"NSS_INFERENCE_ENDPOINT": endpoint})
 
     def test_retryable_errors_belong_to_the_generation_error_hierarchy(self) -> None:
         assert issubclass(TransientInferenceError, GenerationError)
@@ -201,7 +205,7 @@ class TestOpenAICompatibleTransport:
         environ = {"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT}
         if raw is not None:
             environ["NSS_INFERENCE_REQUEST_OPTIONS"] = raw
-        settings = resolve_inference_settings(LLMConfig(model_id="model"), environ=environ)
+        settings = resolve_inference_settings(ColumnClassificationParameters(model_id="model"), environ=environ)
 
         OpenAICompatibleTransport(settings).complete(messages=[], response_model=_StructuredResponse)
 
@@ -220,7 +224,7 @@ class TestOpenAICompatibleTransport:
     def test_invalid_request_options_are_rejected(self, raw: str, match: str) -> None:
         with pytest.raises(ParameterError, match=match):
             resolve_inference_settings(
-                LLMConfig(model_id="model"),
+                ColumnClassificationParameters(model_id="model"),
                 environ={"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT, "NSS_INFERENCE_REQUEST_OPTIONS": raw},
             )
 
@@ -243,7 +247,7 @@ class TestOpenAICompatibleTransport:
 
         monkeypatch.setattr(httpx, "post", post)
         settings = resolve_inference_settings(
-            LLMConfig(model_id="model"),
+            ColumnClassificationParameters(model_id="model"),
             environ={"NSS_INFERENCE_ENDPOINT": endpoint},
         )
 
@@ -260,7 +264,7 @@ class TestOpenAICompatibleTransport:
 
         monkeypatch.setattr(httpx, "post", post)
         settings = resolve_inference_settings(
-            LLMConfig(model_id="model"),
+            ColumnClassificationParameters(model_id="model"),
             environ={"NSS_INFERENCE_ENDPOINT": LOCAL_ENDPOINT, "NSS_INFERENCE_TIMEOUT": "900"},
         )
 

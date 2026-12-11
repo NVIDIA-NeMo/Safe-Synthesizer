@@ -20,30 +20,22 @@ from dataclasses import dataclass
 from enum import Enum, StrEnum, auto
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, ClassVar, Literal, Self, cast
+from typing import Annotated, ClassVar, Self, cast
 
-import yaml
 from pydantic import (
     Field,
-    SerializerFunctionWrapHandler,
-    SkipValidation,
-    ValidationError,
     ValidationInfo,
     field_validator,
-    model_serializer,
     model_validator,
 )
 
 from ..configurator.parameters import CONFIG_DIR_CONTEXT_KEY, Parameters
-from ..defaults import DEFAULT_NSS_INFERENCE_LOCAL_MODEL, NSS_NEMOTRON_PERSONAS_PATH_ENV, default_nemotron_personas_path
+from ..defaults import NSS_NEMOTRON_PERSONAS_PATH_ENV, default_nemotron_personas_path
 from ..errors import ParameterError
 from .base import NSSBaseModel
-from .unknown_fields import normalize_unknown_fields
-from .validation import format_pydantic_validation_error
 
 __all__ = [
     "ALLOWED_DEPENDS_ON",
-    "AUTO_DISCOVERY",
     "ConditioningColumn",
     "DEFAULT_GLINER2_MODEL_ID",
     "DEFAULT_GLINER2_MODEL_REVISION",
@@ -58,7 +50,6 @@ __all__ = [
     "EntityAction",
     "EntityType",
     "FreeTextDetectionConfig",
-    "LLMConfig",
     "PatternSyntax",
     "PiiColumnPlan",
     "PiiReplacementPlan",
@@ -71,16 +62,9 @@ __all__ = [
     "validate_pattern_eligibility",
 ]
 
-# Sentinel value for ``ReplacePiiConfig.replacement_plan`` requesting automatic
-# entity discovery instead of an explicit plan.
-AUTO_DISCOVERY = "auto_discovery"
 DEFAULT_GLINER2_MODEL_ID = "fastino/gliner2-privacy-filter-PII-multi"
 DEFAULT_GLINER2_MODEL_REVISION = "c153999da5f4c509df4322b0c6a1baf3d2c284d7"  # pragma: allowlist secret
 """Hugging Face commit of ``DEFAULT_GLINER2_MODEL_ID`` that the default thresholds were tuned on."""
-# Unversioned configurations are permanently interpreted as v3. Adding a new
-# schema may expand the supported set, but must not advance this implicit value.
-_IMPLICIT_REPLACE_PII_SCHEMA_VERSION = 3
-_SUPPORTED_REPLACE_PII_SCHEMA_VERSIONS = frozenset({3})
 
 
 class EntityType(StrEnum):
@@ -150,8 +134,7 @@ class EntityAction(Enum):
     IDENTIFY_ONLY = auto()
     """Label the column but never write to it.
 
-    Cannot appear on ``columns_to_replace``; may still condition other columns
-    when ``can_condition`` is set.
+    Never replaced; may still condition other columns when ``can_condition`` is set.
     """
 
 
@@ -496,8 +479,7 @@ class ConditioningColumn(NSSBaseModel):
     """An existing column that conditions the replacement of another column.
 
     ``entity_type`` is required for read-only conditioners (``gender``,
-    ``ethnic_background``, ``city``, …) that are not listed under
-    ``columns_to_replace``.
+    ``ethnic_background``, ``city``, …), which the plan doesn't replace.
 
     When the conditioner is itself a replace target (e.g. email depends on
     ``first_name``), ``entity_type`` may be omitted: the plan fills it in from that
@@ -510,8 +492,8 @@ class ConditioningColumn(NSSBaseModel):
         default=None,
         description=(
             "Entity this conditioning column holds. Required for read-only "
-            "conditioners. Optional when this column_name is also in columns_to_replace: "
-            "it is filled in from that entry's entity_type, and an explicit value must match it."
+            "conditioners. Optional when the plan also replaces this column: it is filled in from that "
+            "entry's entity_type, and an explicit value must match it."
         ),
     )
 
@@ -555,9 +537,9 @@ class PiiColumnPlan(NSSBaseModel):
         description=(
             "Columns that condition the replacement of this column. "
             "Only entity types in ALLOWED_DEPENDS_ON may set this. Can omit "
-            "ConditioningColumn.entity_type when the conditioner is listed in "
-            "columns_to_replace. Matrix checks for explicit entity_type run here; "
-            "omitted types and exclusive-group checks are resolved on PiiReplacementPlan."
+            "ConditioningColumn.entity_type when the plan also replaces the conditioner. "
+            "Matrix checks for explicit entity_type run here; omitted types and "
+            "exclusive-group checks are resolved on PiiReplacementPlan."
         ),
     )
 
@@ -567,7 +549,7 @@ class PiiColumnPlan(NSSBaseModel):
         if entity.action is EntityAction.IDENTIFY_ONLY:
             raise ParameterError(
                 f"column {self.column_name!r}: entity_type {self.entity_type.value!r} is "
-                "identify-only (or otherwise not replaceable); omit it from columns_to_replace "
+                "identify-only, so it is never replaced"
             )
         validate_pattern_eligibility(self.entity_type, self.pattern)
         for dependency in self.depends_on:
@@ -614,14 +596,15 @@ class PiiSamplerConfig(NSSBaseModel):
 
 
 class PiiReplacementPlan(Parameters):
-    """Dataset-specific replacement plan: the part of ``replace_pii`` a person reviews.
+    """The replacement engine's plan: the columns to replace, in dependency order, and the value mapping.
 
-    ``data_to_sampler_value_mapping`` targets the values of ``replace_pii.sampler``
-    in ``replace_pii.locale``, so a plan is checked against the sampler of each
-    run that uses it. ``columns_to_replace`` is a flat list whose
-    cross-column relationships are ``depends_on`` edges (a DAG). Context-free
-    dependency and graph checks are enforced here; plan-vs-dataframe checks
-    live in ``pii_replacer.planning.validation``.
+    Users don't write this plan. ``data_processing.column_settings.replacement_plan`` builds it
+    from the resolved ``data.columns``: one entry per column whose ``replace`` is true, with its
+    entity type, pattern and ``depends_on``, and each conditioning column's ``sampler_values``
+    as ``data_to_sampler_value_mapping``. ``columns_to_replace`` is a flat list whose
+    cross-column relationships are ``depends_on`` edges (a DAG). Context-free dependency and
+    graph checks are enforced here; plan-vs-dataframe checks live in
+    ``pii_replacer.planning.validation``.
     """
 
     columns_to_replace: list[PiiColumnPlan] = Field(
@@ -639,7 +622,7 @@ class PiiReplacementPlan(Parameters):
             "also accepts its locale's own words, such as femme in fr_FR. Ethnicity values need "
             "Nemotron-Personas in a locale with ethnicity data. A dataset value without an entry is looked up in "
             "the sampler as is; a value that has no entry and matches no sampler value is an error. When "
-            "replace_pii.replacement_plan is 'auto_discovery', NSS generates this mapping for you."
+            "a conditioning column's sampler_values is auto, NSS generates its entries."
         ),
     )
 
@@ -741,7 +724,8 @@ class PiiReplacementPlan(Parameters):
                     raise ParameterError(
                         f"column {spec.column_name!r}: depends_on column "
                         f"{dep.column_name!r} has entity_type {dep.entity_type.value!r}, which is "
-                        "a replace target; list it in columns_to_replace"
+                        "one PII replacement replaces; set replace: true on that column in data.columns, "
+                        "or leave it out of depends_on"
                     )
                 else:
                     validate_dependency_relationship(
@@ -840,31 +824,6 @@ class PiiReplacementPlan(Parameters):
         return tuple(ordered)
 
 
-class LLMConfig(NSSBaseModel):
-    """Inference behavior for LLM-assisted PII plan discovery.
-
-    Automatic discovery always uses the LLM. Without an endpoint, NSS runs the
-    model in a managed local vLLM server. An
-    OpenAI-compatible endpoint is supplied at runtime through
-    ``NSS_INFERENCE_ENDPOINT`` or ``--inference-endpoint-url`` rather than persisted
-    in NSS configuration.
-    """
-
-    model_id: str | None = Field(
-        default=None,
-        description=(
-            "Model identifier for PII inference. When unset, uses NSS_INFERENCE_MODEL. Without an inference "
-            "endpoint, selects the bundled local vLLM profile and defaults to "
-            f"{DEFAULT_NSS_INFERENCE_LOCAL_MODEL}; with an endpoint, a model ID is required."
-        ),
-    )
-    max_workers: int = Field(
-        default=8,
-        ge=1,
-        description="Maximum concurrent requests for LLM-assisted plan discovery. Must be at least 1.",
-    )
-
-
 class FreeTextDetectionConfig(NSSBaseModel):
     """GLiNER2 and deterministic regex settings for free-text PII detection."""
 
@@ -910,7 +869,7 @@ class FreeTextDetectionConfig(NSSBaseModel):
         default=_DEFAULT_CHECKED_NATIONAL_ID_THRESHOLD,
         description=(
             "Minimum GLiNER2 confidence score for a detected national ID that python-stdnum accepts as a personal "
-            "ID of replace_pii.locale's country, such as a US Social Security number for en_US. It replaces "
+            "ID of data.locale's country, such as a US Social Security number for en_US. It replaces "
             "entity_thresholds.national_id for those values, since the check rather than the score tells them "
             "apart. Locales without a check, such as en_GB, use only the national_id threshold."
         ),
@@ -937,7 +896,7 @@ class FreeTextDetectionConfig(NSSBaseModel):
             "'Brown', and missing-value placeholders such as 'Unknown' are not searched for, and text inside a "
             "name-exclusion span, such as a medical condition, is never replaced this way. Set false to replace "
             "only detected spans, for example to measure what the search adds. The search runs only when "
-            "replace_pii.locale is en_US, because the common-word list is English."
+            "data.locale is en_US (or unset), because the common-word list is English."
         ),
     )
     batch_size: int = Field(
@@ -1027,68 +986,43 @@ class FreeTextDetectionConfig(NSSBaseModel):
         return self
 
 
-def _load_plan_file(path: Path) -> dict[str, object]:
-    """Return the mapping in a replacement plan file, rejecting fields the plan does not have."""
-    try:
-        raw = yaml.safe_load(path.read_text())
-    except OSError as exc:
-        raise ParameterError(
-            f"replace_pii.replacement_plan is not {AUTO_DISCOVERY!r} or an inline plan, and the plan file "
-            f"{str(path)!r} could not be read: {exc}"
-        ) from exc
-    except yaml.YAMLError as exc:
-        raise ParameterError(f"Invalid YAML in the PII replacement plan file {str(path)!r}: {exc}") from exc
-    if not isinstance(raw, Mapping):
-        raise ParameterError(f"The PII replacement plan file {str(path)!r} must contain a mapping")
-    try:
-        plan = normalize_unknown_fields(PiiReplacementPlan, cast(Mapping[str, object], raw), "reject")
-    except ParameterError as exc:
-        raise ParameterError(f"Invalid PII replacement plan file {str(path)!r}: {exc}") from exc
-    return plan
-
-
 class ReplacePiiConfig(Parameters):
-    """Top-level ``replace_pii`` config.
+    """Top-level ``replace_pii`` config: how PII replacement generates new values.
 
-    ``replacement_plan`` holds what a person reviews: the columns to replace
-    and the value mapping. It is ``"auto_discovery"`` (the default), an inline
-    plan, or the path of a YAML plan file, resolved relative to the
-    configuration file that names it. ``locale``, ``seed``, and ``sampler``
-    configure generation; a plan's value mapping is checked against the
-    ``sampler`` and ``locale`` of each run. ``llm`` and ``free_text_detection``
-    configure how NSS finds PII.
+    Which columns are replaced, and how each is written, are per-column settings in
+    ``data.columns`` (``entity_type``, ``pattern``, ``replace``, ``depends_on`` and
+    ``sampler_values``), and the locale is ``data.locale``. PII replacement replaces exactly
+    the columns whose ``replace`` is true. ``replace_pii: null`` skips replacement and leaves
+    every column's ``replace`` setting as written, so the column flags come out the same
+    either way.
 
-    Auto-discovery classifies columns with the LLM configured by ``llm``, which
-    defaults to the NSS inference defaults. An inline plan bypasses discovery,
-    so it makes no LLM request; that is the way to replace PII without an LLM.
-    The API key remains a runtime secret supplied through ``NSS_INFERENCE_KEY``
-    or the corresponding CLI option; it is never stored in this model.
-
-    v2 fields ``globals`` and ``steps`` are rejected with a removal error.
+    Fields from configurations before schema version 4 that moved elsewhere are rejected with an
+    error naming each one's new place.
     """
 
     removed_legacy_fields: ClassVar[frozenset[str]] = frozenset({"globals", "steps"})
     removed_legacy_fields_message: ClassVar[str] = (
-        "This configuration uses the PII replacement v2 schema, which is not supported by PII replacement v3. "
-        "Configure replace_pii.replacement_plan instead. "
+        "This configuration uses the PII replacement v2 schema, which is not supported. "
+        "Set per-column settings in data.columns instead. "
         "See docs/user-guide/configuration.md#replacing-pii "
         "for the current configuration."
     )
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            "replacement_plan": (
+                "replace_pii.replacement_plan moved to data.columns: each columns_to_replace entry becomes a "
+                "data.columns entry with its entity_type, pattern, depends_on (a list of column names) and "
+                "replace: true, and each data_to_sampler_value_mapping entry becomes sampler_values on its "
+                "column; auto_discovery is the default, so leave data.columns out to discover every column"
+            ),
+            "llm": "replace_pii.llm moved to the top-level column_classification section",
+            "locale": "replace_pii.locale moved to data.locale",
+            "schema_version": (
+                "replace_pii.schema_version moved to the top-level schema_version, which is 4 for this release"
+            ),
+        }
+    )
 
-    schema_version: Literal[3] = Field(
-        default=_IMPLICIT_REPLACE_PII_SCHEMA_VERSION,
-        description=(
-            "Version of this replace_pii configuration schema. Missing versions are treated as version 3; "
-            "this release accepts only version 3."
-        ),
-    )
-    locale: str = Field(
-        default="en_US",
-        description=(
-            "Locale for generated names and addresses, for reading phone numbers written without a country "
-            "code, and of the Nemotron-Personas dataset (datasets/{locale}.parquet)."
-        ),
-    )
     seed: int | None = Field(
         default=None,
         description=(
@@ -1101,65 +1035,15 @@ class ReplacePiiConfig(Parameters):
         default_factory=PiiSamplerConfig,
         description=(
             "Sampler that generates names and addresses: Nemotron-Personas or Faker. When sampler is not set, "
-            "NSS uses Nemotron-Personas, or Faker with a warning when the Nemotron-Personas data for locale is "
-            "missing and the plan maps no ethnicity values. A relative nemotron_personas_path is resolved "
+            "NSS uses Nemotron-Personas, or Faker with a warning when the Nemotron-Personas data for data.locale "
+            "is missing and no column maps ethnicity values. A relative nemotron_personas_path is resolved "
             "against the directory of the configuration file."
-        ),
-    )
-    replacement_plan: SkipValidation[PiiReplacementPlan] | str = Field(
-        default=AUTO_DISCOVERY,
-        description=(
-            f"{AUTO_DISCOVERY!r} to discover the plan from the data; an inline plan; or the path of a YAML "
-            "plan file. A relative path is resolved against the directory of the configuration file."
-        ),
-    )
-    llm: LLMConfig = Field(
-        default_factory=LLMConfig,
-        description=(
-            "Inference behavior for LLM-assisted plan discovery; the defaults run a local vLLM server. "
-            "The endpoint is configured at runtime through NSS_INFERENCE_ENDPOINT or --inference-endpoint-url. "
-            "An inline plan makes no LLM request."
         ),
     )
     free_text_detection: FreeTextDetectionConfig = Field(
         default_factory=FreeTextDetectionConfig,
         description="GLiNER2 and deterministic built-in regex settings for detecting PII spans in free-text columns.",
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _validate_schema_version(cls, value: object) -> object:
-        """Reject invalid or unsupported versions before validating the schema body."""
-        if not isinstance(value, Mapping):
-            return value
-        mapping = cast(Mapping[str, object], value)
-        version = mapping.get("schema_version", _IMPLICIT_REPLACE_PII_SCHEMA_VERSION)
-        if type(version) is not int:
-            raise ParameterError("replace_pii.schema_version must be an integer")
-        if version not in _SUPPORTED_REPLACE_PII_SCHEMA_VERSIONS:
-            supported = ", ".join(str(item) for item in sorted(_SUPPORTED_REPLACE_PII_SCHEMA_VERSIONS))
-            raise ParameterError(
-                f"replace_pii schema version {version} is unsupported; this NSS release supports version {supported}"
-            )
-        return value
-
-    @model_serializer(mode="wrap")
-    def _serialize_schema_version(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        """Include the selected schema version even in sparse serialization."""
-        serialized = cast(dict[str, object], handler(self))
-        serialized["schema_version"] = self.schema_version
-        return serialized
-
-    @field_validator("llm", mode="before")
-    @classmethod
-    def _reject_null_llm(cls, value: object) -> object:
-        if value is None:
-            raise ParameterError(
-                "replace_pii.llm cannot be null because automatic discovery needs an LLM; to replace PII without "
-                "one, give an inline plan in replace_pii.replacement_plan, or set replace_pii to null to skip "
-                "replacement"
-            )
-        return value
 
     @field_validator("sampler", mode="before")
     @classmethod
@@ -1180,57 +1064,6 @@ class ReplacePiiConfig(Parameters):
         if isinstance(personas_path, str) and not Path(personas_path).expanduser().is_absolute():
             return {**sampler, "nemotron_personas_path": str((Path(context_dir) / personas_path).absolute())}
         return value
-
-    @field_validator("replacement_plan", mode="before")
-    @classmethod
-    def _resolve_replacement_plan(cls, value: object, info: ValidationInfo) -> object:
-        """Resolve the sentinel, an inline plan, or a plan file path, relative to the configuration file.
-
-        Left to the union, a malformed inline plan reports the plan's own errors
-        *and* a sentinel mismatch. Validating a mapping as a plan up front keeps
-        the report to the fields the user actually got wrong.
-
-        Unknown plan fields are always rejected, as in plan files: a misspelled
-        ``columns_to_replace`` would otherwise leave an empty plan and train on
-        the original values.
-        """
-        if value == AUTO_DISCOVERY or isinstance(value, PiiReplacementPlan):
-            return value
-        context_dir = (info.context or {}).get(CONFIG_DIR_CONTEXT_KEY)
-        config_dir = Path(context_dir) if context_dir is not None else None
-        if isinstance(value, str | Path):
-            path = Path(value).expanduser()
-            if not path.is_absolute() and config_dir is not None:
-                path = config_dir / path
-            value = _load_plan_file(path)
-        if not isinstance(value, Mapping):
-            raise ParameterError(
-                f"replace_pii.replacement_plan must be {AUTO_DISCOVERY!r}, an inline plan, or the path of a YAML "
-                f"plan file (got {value!r})"
-            )
-        try:
-            value = normalize_unknown_fields(PiiReplacementPlan, cast(Mapping[str, object], value), "reject")
-        except ParameterError as exc:
-            raise ParameterError(f"invalid replacement plan ({exc})") from exc
-        try:
-            return PiiReplacementPlan.model_validate(value)
-        except ValidationError as exc:
-            details = format_pydantic_validation_error(exc)
-            raise ParameterError(f"invalid replacement plan ({details})") from exc
-
-    @property
-    def is_auto_discovery(self) -> bool:
-        """Whether replacements should be auto-discovered (no explicit plan)."""
-        return self.replacement_plan == AUTO_DISCOVERY
-
-    @property
-    def inline_plan(self) -> PiiReplacementPlan | None:
-        """The inline plan, or ``None`` for auto-discovery."""
-        return self.replacement_plan if isinstance(self.replacement_plan, PiiReplacementPlan) else None
-
-    def with_plan(self, plan: PiiReplacementPlan) -> Self:
-        """Return a copy whose ``replacement_plan`` is ``plan``."""
-        return self.model_copy(update={"replacement_plan": plan})
 
     def with_sampler_backend(self, backend: PiiSamplerBackend) -> Self:
         """Return a copy whose ``sampler`` uses ``backend``, keeping its other settings."""

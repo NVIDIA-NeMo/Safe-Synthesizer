@@ -21,7 +21,7 @@ assembler and data processor:
 
 ```mermaid
 flowchart TD
-    start(["Configuration"]) --> ts{{"time_series.is_timeseries?"}}
+    start(["Configuration"]) --> ts{{"data.is_timeseries?"}}
     ts -- "true" --> seq["SequentialExampleAssembler\n+ TimeSeriesDataProcessor"]
     ts -- "false" --> grp{{"data.group_training_examples_by\nis set?"}}
     grp -- "yes" --> grouped["GroupedDataExampleAssembler\n+ GroupedDataProcessor"]
@@ -34,7 +34,7 @@ pipeline does the rest:
 | Config                                | Assembler                     | Processor                 |
 | ------------------------------------- | ----------------------------- | ------------------------- |
 | *(defaults)*                          | `TabularDataExampleAssembler` | `TabularDataProcessor`    |
-| `time_series.is_timeseries: true`     | `SequentialExampleAssembler`  | `TimeSeriesDataProcessor` |
+| `data.is_timeseries: true`     | `SequentialExampleAssembler`  | `TimeSeriesDataProcessor` |
 | `data.group_training_examples_by` set | `GroupedDataExampleAssembler` | `GroupedDataProcessor`    |
 
 !!! note
@@ -196,7 +196,7 @@ If `max_sequences_per_example` were 1, each customer would get its own example.
 
 Sequential mode is designed for temporally ordered data -- sensor readings,
 transaction logs, event streams -- where the order of records carries meaning.
-Enable it with `time_series.is_timeseries: true`.
+Enable it with `data.is_timeseries: true`.
 
 ### Token structure
 
@@ -280,7 +280,7 @@ Given eight records for two devices:
 {"device_id":"sensor-B","timestamp":"2024-01-15T02:00","temp":19.3,"status":"ok"}
 ```
 
-With `time_series.is_timeseries: true`,
+With `data.is_timeseries: true`,
 `data.group_training_examples_by: device_id`,
 `data.order_training_examples_by: timestamp`, and a token budget that fits
 roughly 4 records per example:

@@ -21,8 +21,8 @@ def _flexible_training_data():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        order_training_examples_by="timestamp",
+        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
@@ -51,7 +51,7 @@ def test_flexible_timeseries_finalize_controls_after_rows_are_removed(
     assert group_a[metadata.index_column].tolist() == expected_a_indices
     assert group_a[metadata.marker_column].tolist() == expected_a_markers
     assert updated.max_records == 2
-    assert resolved.time_series.stop_timestamp == 1
+    assert resolved.data.stop_timestamp == 1
 
 
 def test_flexible_timeseries_finalize_controls_keeps_unchanged_data():

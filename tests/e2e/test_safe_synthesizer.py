@@ -67,6 +67,7 @@ def test_train_and_generate_dp(fixture_financial_transactions_dataset, fixture_s
     df = fixture_financial_transactions_dataset
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         num_input_records_to_sample=1500,
         pretrained_model=pretrained_model,
         dp_enabled=True,
@@ -99,6 +100,7 @@ def test_train_and_generate_defaults(fixture_financial_transactions_dataset, fix
     df = fixture_financial_transactions_dataset
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         num_input_records_to_sample=5000,
         pretrained_model=pretrained_model,
     )

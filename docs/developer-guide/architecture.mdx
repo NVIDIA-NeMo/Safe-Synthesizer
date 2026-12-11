@@ -190,7 +190,6 @@ flowchart TB
         eval_p["EvaluationParameters"]
         pii_p["ReplacePiiConfig | None"]
         dp_p["DifferentialPrivacyHyperparams | None"]
-        ts_p["TimeSeriesParameters"]
     end
 
     subgraph runtime [Runtime Checks]
@@ -222,7 +221,7 @@ flowchart TB
     with_methods --> resolve
     resolve -->|"SSP constructor"| config
 
-    config --> data_p & training_p & gen_p & eval_p & pii_p & dp_p & ts_p
+    config --> data_p & training_p & gen_p & eval_p & pii_p & dp_p
 
     pii_p --> pii_check
     dp_p --> dp_check

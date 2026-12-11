@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from ..config import SafeSynthesizerParameters
 from ..config.generate import ValidationParameters
 from ..data_processing.record_utils import (
+    DATETIME_BOUNDS_KEY,
     DATETIME_PATTERNS_KEY,
     ParsedRecord,
     ParsedResponse,
@@ -178,14 +179,14 @@ class TimeSeriesDataProcessor(Processor):
         if time_column is None:
             raise ValueError(
                 "time_column is required for TimeSeriesDataProcessor but was None. "
-                "Ensure config.time_series.timestamp_column is set."
+                "Ensure the time-series timestamp column was resolved in training."
             )
         if time_format is None:
             raise ValueError(
                 "time_format is required for TimeSeriesDataProcessor but was None. "
                 "This should have been inferred during training preprocessing. "
                 "Check that process_timeseries_data() was called during training and "
-                "that the inferred timestamp_format was saved to the config."
+                "that the resolved timestamp format was saved with the model's time-series metadata."
             )
         self.time_column: str = time_column
         self.interval_seconds = interval_seconds
@@ -384,6 +385,7 @@ def create_processor(
     config: SafeSynthesizerParameters,
     tokenizer: EncodeOnlyTokenizer | None = None,
     datetime_patterns: Mapping[str, str] | None = None,
+    datetime_bounds: Mapping[str, tuple[object, object]] | None = None,
 ) -> Processor:
     """Create the appropriate record processor for the current pipeline mode.
 
@@ -399,6 +401,8 @@ def create_processor(
         datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile. A record
             whose date doesn't parse with its column's pattern, such as February 30, is
             rejected and generated again.
+        datetime_bounds: Each DATETIME column's ``min_value`` and ``max_value`` from ``data.columns``,
+            written in its pattern; a record with a date outside them is rejected and generated again.
 
     Returns:
         Processor instance matching the configured generation mode.
@@ -406,13 +410,17 @@ def create_processor(
     if datetime_patterns:
         # A copy, so the schema sent to structured generation never sees the extra key.
         schema = {**schema, DATETIME_PATTERNS_KEY: dict(datetime_patterns)}
-    if config.time_series.is_timeseries:
+        if datetime_bounds:
+            bounds = {column: list(pair) for column, pair in datetime_bounds.items() if column in datetime_patterns}
+            schema[DATETIME_BOUNDS_KEY] = bounds
+    if config.data.is_timeseries:
         processor = TimeSeriesDataProcessor(
             schema,
             config=config.generation.validation,
-            time_column=config.time_series.timestamp_column,
-            interval_seconds=config.time_series.timestamp_interval_seconds,
-            time_format=config.time_series.timestamp_format,
+            time_column=config.data.timestamp_column,
+            interval_seconds=config.data.timestamp_interval_seconds,
+            time_format=config.data.timestamp_format
+            or (metadata.timeseries_metadata.timestamp_format if metadata.timeseries_metadata is not None else None),
             tokenizer=tokenizer,
         )
     elif config.data.group_training_examples_by:

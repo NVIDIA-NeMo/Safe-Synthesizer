@@ -5,83 +5,125 @@ from pathlib import Path
 
 import pytest
 import yaml
-from pydantic import ValidationError
 
+from nemo_safe_synthesizer.config.columns import SETTING_FIELDS, ColumnSettings
+from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.replace_pii import (
-    ConditioningColumn,
-    EntityType,
-    PiiColumnPlan,
-    PiiReplacementPlan,
-    PiiSamplerBackend,
-    PiiSamplerConfig,
-    ReplacePiiConfig,
-)
-from nemo_safe_synthesizer.pii_replacer.planning import save_config, save_plan
-
-_FAKER = PiiSamplerConfig(backend=PiiSamplerBackend.FAKER)
+from nemo_safe_synthesizer.pii_replacer.planning import save_column_settings, save_config
 
 
-def _reloaded(path: Path) -> PiiReplacementPlan:
-    plan = ReplacePiiConfig.model_validate({"replacement_plan": str(path)}).inline_plan
-    assert plan is not None
-    return plan
+def _resolved(**overrides: object) -> ColumnSettings:
+    """Return concrete settings for a kept, categorical text column, with ``overrides`` applied."""
+    values: dict[str, object] = {
+        "value_type": "text",
+        "entity_type": "gender",
+        "pattern": None,
+        "categorical": True,
+        "replace": False,
+        "evaluate_quality": True,
+        "depends_on": [],
+        "sampler_values": {"F": ["female"]},
+        "enum_values": ["F", "M", None],
+        "min_value": None,
+        "max_value": None,
+        "min_str_length": None,
+        "max_str_length": None,
+    }
+    return ColumnSettings.model_validate({**values, **overrides})
+
+
+def _replaced_name() -> ColumnSettings:
+    """Return a replaced name column whose allowed values are still ``auto``, as ``--plan-only`` writes it."""
+    return ColumnSettings.model_validate(
+        {
+            "value_type": "text",
+            "entity_type": "full_name",
+            "pattern": "{First} {Last}",
+            "categorical": False,
+            "replace": True,
+            "evaluate_quality": False,
+            "depends_on": ["sex"],
+            "sampler_values": {},
+        }
+    )
+
+
+def _reloaded(path: Path) -> dict[str, ColumnSettings]:
+    return DataParameters.model_validate({"columns": str(path)}).columns
 
 
 @pytest.mark.unit
-class TestPlanFile:
-    def test_save_then_load_round_trip_with_a_sparse_plan(self, tmp_path: Path) -> None:
-        plan = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(column_name="first", entity_type=EntityType.FIRST_NAME),
-                PiiColumnPlan(
-                    column_name="email",
-                    entity_type=EntityType.EMAIL,
-                    depends_on=[
-                        ConditioningColumn(column_name="first"),
-                        ConditioningColumn(column_name="company", entity_type=EntityType.ORGANIZATION),
-                    ],
-                ),
-            ],
-            data_to_sampler_value_mapping={"company": {"Independent": ["independent"]}},
+class TestColumnSettingsFile:
+    def test_save_then_load_round_trip_writes_every_field_in_order(self, tmp_path: Path) -> None:
+        settings = {"sex": _resolved(), "Full Name": _replaced_name()}
+
+        path = save_column_settings(settings, tmp_path / "nested" / "column_settings.yaml")
+
+        assert path == tmp_path / "nested" / "column_settings.yaml"
+        document = yaml.safe_load(path.read_text())
+        assert list(document) == ["sex", "Full Name"]
+        assert list(document["sex"]) == list(SETTING_FIELDS)
+        assert document["Full Name"]["enum_values"] == "auto"
+        assert _reloaded(path) == settings
+
+    def test_header_warns_that_the_file_holds_data_values(self, tmp_path: Path) -> None:
+        text = save_column_settings({"sex": _resolved()}, tmp_path / "column_settings.yaml").read_text()
+
+        assert text.startswith("# Column settings for this dataset")
+        assert "Keep this file as private as the data itself." in text
+        assert "/user-guide/configuration/#per-column-settings" in text
+
+    def test_only_columns_with_auto_allowed_values_get_the_comment(self, tmp_path: Path) -> None:
+        text = save_column_settings(
+            {"sex": _resolved(), "Full Name": _replaced_name()}, tmp_path / "column_settings.yaml"
+        ).read_text()
+
+        lines = text.splitlines()
+        name_line = lines.index("Full Name:")
+        assert lines[name_line - 1].startswith("# ") and "measured when the data is replaced" in lines[name_line - 1]
+        assert not lines[lines.index("sex:") - 1].startswith("# Allowed values")
+
+    def test_empty_settings_load_back_empty(self, tmp_path: Path) -> None:
+        path = save_column_settings({}, tmp_path / "column_settings.yaml")
+
+        assert _reloaded(path) == {}
+
+
+@pytest.mark.unit
+class TestSaveConfig:
+    def test_saved_config_names_the_settings_file_beside_it(self, tmp_path: Path) -> None:
+        config = SafeSynthesizerParameters.model_validate({"data": {"columns": {"sex": _resolved()}}})
+        run_dir = tmp_path / "run"
+
+        config_path = save_config(
+            config, run_dir / "config.yaml", column_settings_path=run_dir / "column_settings.yaml"
         )
 
-        path = save_plan(plan, tmp_path / "nested" / "pii_replacement_plan.yaml", sampler=_FAKER, locale="en_US")
+        document = yaml.safe_load(config_path.read_text())
+        assert document["data"]["columns"] == "column_settings.yaml"
+        assert SafeSynthesizerParameters.from_yaml(config_path).data.columns == config.data.columns
 
-        assert path == tmp_path / "nested" / "pii_replacement_plan.yaml"
-        assert yaml.safe_load(path.read_text()) == {
-            "columns_to_replace": [
-                {"column_name": "first", "entity_type": "first_name"},
-                {
-                    "column_name": "email",
-                    "entity_type": "email",
-                    "depends_on": [
-                        {"column_name": "first", "entity_type": "first_name"},
-                        {"column_name": "company", "entity_type": "organization"},
-                    ],
-                },
-            ],
-            "data_to_sampler_value_mapping": {"company": {"Independent": ["independent"]}},
-        }
-        reloaded = _reloaded(path)
-        assert reloaded == plan
-        assert save_plan(reloaded, tmp_path / "second.yaml", sampler=_FAKER, locale="en_US").read_text() == (
-            path.read_text()
-        )
+    def test_saved_config_names_a_settings_file_elsewhere_by_its_absolute_path(self, tmp_path: Path) -> None:
+        config = SafeSynthesizerParameters.model_validate({"data": {"columns": {"sex": _resolved()}}})
+        settings_path = tmp_path / "settings" / "column_settings.yaml"
 
-    def test_load_rejects_non_mapping_yaml(self, tmp_path: Path) -> None:
-        path = tmp_path / "pii_replacement_plan.yaml"
-        path.write_text("- not\n- a\n- mapping\n")
+        config_path = save_config(config, tmp_path / "run" / "config.yaml", column_settings_path=settings_path)
 
-        with pytest.raises(ValidationError, match="must contain a mapping"):
-            _reloaded(path)
+        assert yaml.safe_load(config_path.read_text())["data"]["columns"] == settings_path.as_posix()
+        assert SafeSynthesizerParameters.from_yaml(config_path).data.columns == config.data.columns
 
-    def test_load_rejects_unknown_fields(self, tmp_path: Path) -> None:
-        path = tmp_path / "pii_replacement_plan.yaml"
-        path.write_text(yaml.safe_dump({"scope": "group"}))
+    def test_without_a_settings_path_the_columns_are_written_inline(self, tmp_path: Path) -> None:
+        config = SafeSynthesizerParameters.model_validate({"data": {"columns": {"sex": _resolved()}}})
 
-        with pytest.raises(ValidationError, match="Unknown configuration field 'scope'"):
-            _reloaded(path)
+        config_path = save_config(config, tmp_path / "config.yaml")
+
+        assert list(yaml.safe_load(config_path.read_text())["data"]["columns"]["sex"]) == list(SETTING_FIELDS)
+        assert SafeSynthesizerParameters.from_yaml(config_path).data.columns == config.data.columns
+
+    def test_saved_config_starts_with_its_schema_version(self, tmp_path: Path) -> None:
+        text = save_config(SafeSynthesizerParameters(), tmp_path / "config.yaml").read_text()
+
+        assert text.startswith("schema_version: 4\n")
 
     def test_relative_personas_path_survives_saving_the_config_elsewhere(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -89,99 +131,15 @@ class TestPlanFile:
         (tmp_path / "configs").mkdir()
         (tmp_path / "configs" / "config.yaml").write_text(
             "replace_pii:\n  sampler:\n    nemotron_personas_path: personas\n"
-            "  replacement_plan:\n    columns_to_replace: []\n"
         )
         monkeypatch.chdir(tmp_path)
         config = SafeSynthesizerParameters.from_yaml(Path("configs") / "config.yaml")
         run_dir = tmp_path / "runs" / "example"
 
-        config_path = save_config(config, run_dir / "config.yaml", plan_path=run_dir / "pii_replacement_plan.yaml")
+        config_path = save_config(
+            config, run_dir / "config.yaml", column_settings_path=run_dir / "column_settings.yaml"
+        )
 
         reloaded = SafeSynthesizerParameters.from_yaml(config_path).replace_pii
         assert reloaded is not None
         assert reloaded.sampler.resolved_nemotron_personas_path() == tmp_path / "configs" / "personas"
-
-    def test_saved_config_names_the_plan_file_beside_it(self, tmp_path: Path) -> None:
-        plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
-        config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(replacement_plan=plan))
-        run_dir = tmp_path / "run"
-
-        config_path = save_config(config, run_dir / "config.yaml", plan_path=run_dir / "pii_replacement_plan.yaml")
-
-        assert yaml.safe_load(config_path.read_text())["replace_pii"]["replacement_plan"] == "pii_replacement_plan.yaml"
-        assert SafeSynthesizerParameters.from_yaml(config_path).replace_pii == config.replace_pii
-
-    def test_saved_config_names_a_plan_file_elsewhere_by_its_absolute_path(self, tmp_path: Path) -> None:
-        plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
-        config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(replacement_plan=plan))
-        plan_path = tmp_path / "plans" / "pii_replacement_plan.yaml"
-
-        config_path = save_config(config, tmp_path / "run" / "config.yaml", plan_path=plan_path)
-
-        assert yaml.safe_load(config_path.read_text())["replace_pii"]["replacement_plan"] == plan_path.as_posix()
-        assert SafeSynthesizerParameters.from_yaml(config_path).replace_pii == config.replace_pii
-
-    def test_auto_discovery_config_keeps_the_sentinel_inline(self, tmp_path: Path) -> None:
-        config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig())
-
-        config_path = save_config(config, tmp_path / "config.yaml", plan_path=tmp_path / "pii_replacement_plan.yaml")
-
-        assert yaml.safe_load(config_path.read_text())["replace_pii"]["replacement_plan"] == "auto_discovery"
-        assert not (tmp_path / "pii_replacement_plan.yaml").exists()
-
-
-def _commented_plan() -> PiiReplacementPlan:
-    return PiiReplacementPlan(
-        columns_to_replace=[
-            PiiColumnPlan(
-                column_name="first",
-                entity_type=EntityType.FIRST_NAME,
-                depends_on=[ConditioningColumn(column_name="sex", entity_type=EntityType.GENDER)],
-            )
-        ],
-        data_to_sampler_value_mapping={"sex": {"Woman": ["female"]}},
-    )
-
-
-def _comment_above(text: str, key_line: str) -> str:
-    lines = text.splitlines()
-    index = lines.index(key_line)
-    comment: list[str] = []
-    for line in reversed(lines[:index]):
-        if not line.lstrip().startswith("#"):
-            break
-        comment.insert(0, line.lstrip()[2:])
-    return " ".join(comment)
-
-
-@pytest.mark.unit
-class TestCommentedYaml:
-    def test_saved_plan_names_its_sampler_and_comments_each_section(self, tmp_path: Path) -> None:
-        plan = _commented_plan()
-
-        path = save_plan(plan, tmp_path / "pii_replacement_plan.yaml", sampler=PiiSamplerConfig(), locale="fr_FR")
-        text = path.read_text()
-
-        assert text.startswith(
-            "# PII replacement plan for this dataset, written for the nemotron-personas sampler in locale fr_FR.\n"
-        )
-        assert "/user-guide/customize-pii-replacement/#patterns\n" in text
-        assert _comment_above(text, "columns_to_replace:").startswith("Columns whose values are replaced. pattern")
-        assert _comment_above(text, "data_to_sampler_value_mapping:").startswith(
-            "THE NEXT SECTION IS SAFE TO IGNORE unless a run reports an error about it."
-        )
-        assert _reloaded(path) == plan
-
-    def test_saved_inline_config_comments_only_plan_sections(self, tmp_path: Path) -> None:
-        plan = _commented_plan()
-        config = SafeSynthesizerParameters(replace_pii=ReplacePiiConfig(replacement_plan=plan))
-
-        text = save_config(config, tmp_path / "config.yaml").read_text()
-
-        assert _comment_above(text, "    columns_to_replace:").startswith("Columns whose values are replaced.")
-        assert _comment_above(text, "    data_to_sampler_value_mapping:").startswith("THE NEXT SECTION IS SAFE")
-        uncommented = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-        assert uncommented + "\n" == yaml.safe_dump(yaml.safe_load(text))
-        reloaded = SafeSynthesizerParameters.model_validate(yaml.safe_load(text))
-        assert reloaded.replace_pii is not None
-        assert reloaded.replace_pii.inline_plan == plan

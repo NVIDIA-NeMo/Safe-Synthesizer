@@ -18,12 +18,13 @@ from ..cli.artifact_structure import Workdir, _DatasetDir
 from ..config import (
     SafeSynthesizerParameters,
 )
-from ..config.columns import ValueType
+from ..config.columns import ColumnSettings, ValueType
 from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
+from ..config.types import AUTO_STR
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
-from ..data_processing.actions.dates import strptime_pattern
+from ..data_processing.column_settings import fill_allowed_values, replacement_plan
 from ..data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
@@ -38,7 +39,7 @@ from ..data_processing.dataset_profile import (
 )
 from ..data_processing.record_utils import read_parquet, write_parquet
 from ..data_processing.timeseries_utils import timestamps_as_text
-from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
+from ..defaults import COLUMN_SETTINGS_FILENAME, RESOLVED_CONFIG_FILENAME
 from ..errors import InternalError, ParameterError
 from ..llm.utils import get_device_name
 from ..observability import LogCategory, configure_logging_from_workdir, get_logger, initialize_observability, traced
@@ -61,7 +62,7 @@ from .config_builder import ConfigBuilder
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
-    from ..config.replace_pii import ReplacePiiConfig
+    from ..config.replace_pii import PiiReplacementPlan
     from ..evaluation.evaluator import Evaluator
     from ..generation.backend import GeneratorBackend
     from ..llm.metadata import ModelMetadata
@@ -102,22 +103,24 @@ def _warn_for_saved_default_drift(saved_config: SafeSynthesizerParameters) -> No
         )
 
 
-def _pii_plan_source(config: ReplacePiiConfig) -> str:
-    """Return whether the PII replacement plan is auto-discovered or user-supplied.
+def _pii_plan_source(config: SafeSynthesizerParameters) -> str:
+    """Return whether LLM classification decides some entity types (``"auto_discovery"``) or none (``"provided"``).
 
-    Call this before planning: resolution replaces ``"auto_discovery"`` with the
-    discovered plan. A plan file is loaded into an inline plan when the config is
-    validated, so files and inline plans are both ``"provided"``.
+    Before columns are resolved, this reads the configuration: with ``use_llm`` on, a column the user
+    didn't list, or listed with ``entity_type: auto``, is classified. A run records the answer once it
+    resolves the columns, and the event prefers that.
     """
-    return "auto_discovery" if config.is_auto_discovery else "provided"
+    if not config.column_classification.use_llm:
+        return "provided"
+    return "auto_discovery"
 
 
 def _pii_planning_llm_usage(
-    config: ReplacePiiConfig, plan_source: str, inference: InferenceEnvironment | None
+    config: SafeSynthesizerParameters, plan_source: str, inference: InferenceEnvironment | None
 ) -> tuple[str, str]:
-    """Return the telemetry ``(mode, model)`` labels for LLM-assisted PII planning.
+    """Return the telemetry ``(mode, model)`` labels for LLM classification.
 
-    Resolves where planning runs the same way plan discovery does, including
+    Resolves where classification runs the same way it does, including
     settings passed as ``SafeSynthesizer(inference=...)``, without launching a
     server. The model goes through the same
     ``sanitize_model_for_telemetry`` check as ``training.pretrained_model``, so
@@ -131,7 +134,7 @@ def _pii_planning_llm_usage(
     from ..pii_replacer.local_inference import LocalServerRequest, resolve_planning_inference
 
     try:
-        resolved = resolve_planning_inference(config.llm, inference=inference)
+        resolved = resolve_planning_inference(config.column_classification, inference=inference)
     except ValueError:
         # ParameterError is a ValueError; a malformed endpoint URL raises a plain ValueError from urlparse.
         return "invalid", "undefined"
@@ -169,20 +172,20 @@ def _build_telemetry_event(
     pii_locale = "undefined"
     pii_planning_llm_mode = "undefined"
     pii_planning_llm_model = "undefined"
-    if replace_pii_config is not None:
+    if replace_pii_config is not None and cfg is not None:
         pii_sampler_backend = replace_pii_config.sampler.backend.value
-        if replace_pii_config.inline_plan is not None:
-            pii_columns_bucket = bucket_columns(len(replace_pii_config.inline_plan.columns_to_replace))
-        pii_locale = sanitize_locale_for_telemetry(replace_pii_config.locale)
-        # Planning rewrites replacement_plan to the resolved inline plan, so prefer the source recorded beforehand.
+        if ss._replacement_plan is not None:
+            pii_columns_bucket = bucket_columns(len(ss._replacement_plan.columns_to_replace))
+        elif cfg.data.columns and all(column.replace != AUTO_STR for column in cfg.data.columns.values()):
+            # A saved configuration, as a resumed run loads it, holds the resolved settings of every column.
+            pii_columns_bucket = bucket_columns(sum(column.replace is True for column in cfg.data.columns.values()))
+        pii_locale = sanitize_locale_for_telemetry(cfg.data.replacement_locale)
         # A config loaded from a save path was already resolved by an earlier run, so its source is unknown.
         if ss._pii_plan_source is not None or not ss._loaded_from_save_path:
-            pii_plan_source = ss._pii_plan_source or _pii_plan_source(replace_pii_config)
-            pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(
-                replace_pii_config, pii_plan_source, ss._inference
-            )
+            pii_plan_source = ss._pii_plan_source or _pii_plan_source(cfg)
+            pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(cfg, pii_plan_source, ss._inference)
     dp_enabled = cfg is not None and cfg.privacy is not None and cfg.privacy.dp_enabled
-    ts_enabled = cfg is not None and cfg.time_series.is_timeseries
+    ts_enabled = cfg is not None and cfg.data.is_timeseries
     group_by = cfg is not None and cfg.data.group_training_examples_by is not None
     model = sanitize_model_for_telemetry(cfg.training.pretrained_model if cfg is not None else None)
 
@@ -251,7 +254,7 @@ class SafeSynthesizer(ConfigBuilder):
         results = builder.results
 
     ``train()`` uses ``HuggingFaceBackend``. ``generate()`` chooses
-    ``TimeseriesBackend`` when ``config.time_series.is_timeseries`` is true and
+    ``TimeseriesBackend`` when ``config.data.is_timeseries`` is true and
     ``VllmBackend`` otherwise. Stepwise callers must call ``save_results()``
     themselves after ``evaluate()``; ``run()`` does this automatically.
 
@@ -263,9 +266,9 @@ class SafeSynthesizer(ConfigBuilder):
         save_path: Root directory for artifacts when ``workdir``
             is not provided.  Defaults to
             ``"safe-synthesizer-artifacts"``.
-        inference: PII planning inference settings. When given, they
+        inference: LLM classification inference settings. When given, they
             replace every ``NSS_INFERENCE_*`` environment variable, and
-            a model named there wins over ``replace_pii.llm.model_id``.
+            a model named there wins over ``column_classification.model_id``.
             They are never saved to configuration or artifacts.
 
     Example::
@@ -333,6 +336,10 @@ class SafeSynthesizer(ConfigBuilder):
         # Why PII replay could not run, shown in the evaluation report; None when it ran or was turned off.
         self._pii_replay_skipped_reason: str | None = None
         self._pii_plan_source: str | None = None
+        # The replacement plan built from the resolved data.columns; None until columns are resolved.
+        self._replacement_plan: PiiReplacementPlan | None = None
+        # The user's data.columns as given, before resolution fills in every field.
+        self._user_column_settings: dict[str, ColumnSettings] | None = None
         # The stage in progress, reported as failedStage when a run errors or is canceled.
         self._stage: RunStageEnum | None = None
         self._llm_metadata: ModelMetadata | None = None
@@ -442,7 +449,9 @@ class SafeSynthesizer(ConfigBuilder):
         if source_dataset.training.exists():
             logger.info("Loading cached train/test split from training run")
             # The training split persists the original training split for evaluation.
-            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
+            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(
+                source_dataset, saved_config.data.columns
+            )
             if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
             # Mark that we have fully loaded from the saved run, including cached splits.
@@ -460,34 +469,34 @@ class SafeSynthesizer(ConfigBuilder):
             )
         return self
 
-    @traced("SafeSynthesizer.plan_pii_replacement", category=LogCategory.RUNTIME)
-    def plan_pii_replacement(self, output_path: Path | str | None = None) -> ReplacePiiConfig:
-        """Resolve a PII plan and its dependency mappings from the full input dataframe.
+    @traced("SafeSynthesizer.plan_columns", category=LogCategory.RUNTIME)
+    def plan_columns(self, output_path: Path | str | None = None) -> dict[str, ColumnSettings]:
+        """Resolve every column's settings from the full input, without splitting or replacing it.
 
-        This plan-only workflow does not split the input or enter model
-        metadata, training, generation, replacement, or evaluation stages.
-        When ``output_path`` is provided, the complete NSS configuration is
-        written there, and its ``replace_pii.replacement_plan``, the part to
-        review, is written to ``pii_replacement_plan.yaml`` in the same directory;
-        the configuration names that file, so either can be reused.
+        Runs value type detection, rule-based and LLM classification, and the column flags, as a full
+        run does before holdout, and measures the allowed values of the columns that are not replaced
+        on the full input. A replaced column's allowed values stay ``auto``: only the fake values
+        replacement writes may set them. Training, generation and evaluation don't run.
+
+        When ``output_path`` is given, the complete NSS configuration is written there, and its
+        ``data.columns``, the part to review, to ``column_settings.yaml`` in the same directory; the
+        configuration names that file. Rerunning that configuration infers nothing and starts no LLM.
 
         Args:
             output_path: Optional destination for the reusable NSS configuration YAML.
 
         Returns:
-            The dataframe-aware resolved PII replacement configuration.
+            Every column's resolved settings, by column name.
 
         Raises:
-            ParameterError: If PII replacement is disabled, no dataframe data source is
-                configured, the plan replaces a NESTED column, or ``output_path`` is named
-                ``pii_replacement_plan.yaml``.
+            ParameterError: If no dataframe data source is configured, the column settings are
+                invalid, or ``output_path`` is named ``column_settings.yaml``.
         """
-        if output_path is not None and Path(output_path).name == PII_REPLACEMENT_PLAN_FILENAME:
+        if output_path is not None and Path(output_path).name == COLUMN_SETTINGS_FILENAME:
             raise ParameterError(
-                f"output_path cannot be named {PII_REPLACEMENT_PLAN_FILENAME}; NSS writes the replacement plan to that "
+                f"output_path cannot be named {COLUMN_SETTINGS_FILENAME}; NSS writes the column settings to that "
                 "file next to the configuration"
             )
-        # process_data() calls this after the frame is loaded; only a standalone call still has data to load.
         if isinstance(self._data_source, pd.DataFrame):
             self._stage = RunStageEnum.PII_PLANNING
         else:
@@ -495,35 +504,22 @@ class SafeSynthesizer(ConfigBuilder):
         self._ensure_observability()
         self.resolve()
         self._stage = RunStageEnum.PII_PLANNING
-
-        config = self._nss_config
-        dataframe = self._data_source
-        if config is None or not isinstance(dataframe, pd.DataFrame):
-            raise ParameterError("PII replacement planning requires a configured dataframe data source")
-        replace_pii = config.replace_pii
-        if replace_pii is None:
-            raise ParameterError("PII replacement is disabled; configure replace_pii before planning")
-        self._pii_plan_source = _pii_plan_source(replace_pii)
-
-        from ..pii_replacer.planning import resolve_replacement_config
-
-        resolved = resolve_replacement_config(
-            dataframe,
-            replace_pii,
-            config.data,
-            config.time_series,
-            inference=self._inference,
+        if self._nss_config is None or not isinstance(self._data_source, pd.DataFrame):
+            raise ParameterError("Column planning requires a configured dataframe data source")
+        self._resolve_columns()
+        assert self._nss_config is not None and self._dataset_profile is not None
+        replaced = {name for name, column in self._nss_config.data.columns.items() if column.replace is True}
+        self._set_column_settings(
+            fill_allowed_values(self._data_source, self._nss_config.data.columns, self._dataset_profile, skip=replaced)
         )
-        self._reject_nested_replacement(resolved)
-        self._nss_config = config.model_copy(update={"replace_pii": resolved})
-        self._replace_pii_config = resolved
         if output_path is not None:
             from ..pii_replacer.planning.io import save_config
 
             config_path = Path(output_path)
-            plan_path = config_path.parent / PII_REPLACEMENT_PLAN_FILENAME
-            save_config(self._nss_config, config_path, plan_path=plan_path)
-        return resolved
+            save_config(
+                self._nss_config, config_path, column_settings_path=config_path.parent / COLUMN_SETTINGS_FILENAME
+            )
+        return dict(self._nss_config.data.columns)
 
     @traced("SafeSynthesizer.replace_pii", category=LogCategory.RUNTIME)
     def replace_pii(
@@ -551,10 +547,8 @@ class SafeSynthesizer(ConfigBuilder):
                 returned ``transformed_df`` holds a CSV input's columns with
                 their saved formats and missing values as ``NaN``.
             config_output_path: Optional destination for the complete reusable
-                configuration. Its ``replace_pii.replacement_plan``, with its
-                comments, is also written to
-                ``pii_replacement_plan.yaml`` beside it; see
-                ``plan_pii_replacement``.
+                configuration. Its ``data.columns`` is also written to
+                ``column_settings.yaml`` beside it; see ``plan_columns``.
 
         Returns:
             The replacement result, including aggregate statistics and the
@@ -569,9 +563,8 @@ class SafeSynthesizer(ConfigBuilder):
             nss = (
                 SafeSynthesizer()
                 .with_data_source("patients.csv")
-                .with_replace_pii(
-                    replacement_plan={"columns_to_replace": [{"column_name": "email", "entity_type": "email"}]},
-                )
+                .with_data(columns={"email": {"entity_type": "email", "replace": True}})
+                .with_replace_pii()
             )
             # Both paths are optional; without them nothing is written and only the result is returned.
             result = nss.replace_pii(
@@ -580,7 +573,7 @@ class SafeSynthesizer(ConfigBuilder):
             )
             result.transformed_df  # Emails replaced; other columns unchanged.
             result.generation_statistics.generated_replacement_count  # Distinct replacements generated.
-            result.resolved_config  # The plan and sampler mappings written to the YAML file.
+            result.replacement_plan  # The replaced columns, built from the resolved data.columns.
         """
         self._ensure_observability()
         self._total_start = time.monotonic()
@@ -602,22 +595,23 @@ class SafeSynthesizer(ConfigBuilder):
         output_path: Path | str | None,
         config_output_path: Path | str | None,
     ) -> TransformResult:
-        resolved = self.plan_pii_replacement(output_path=config_output_path)
-
+        if self._replace_pii_config is None:
+            # Checked before planning, so a run that can't replace anything never starts the classification LLM.
+            self._stage = RunStageEnum.PII_PLANNING
+            raise ParameterError("PII replacement is disabled; configure replace_pii before replacing")
+        self.plan_columns(output_path=config_output_path)
         config = self._nss_config
         dataframe = self._data_source
-        if config is None or not isinstance(dataframe, pd.DataFrame):
-            raise InternalError("PII replacement planning finished without a dataframe data source")
+        if config is None or not isinstance(dataframe, pd.DataFrame) or self._replacement_plan is None:
+            raise InternalError("Column planning finished without a dataframe data source")
+        if config.replace_pii is None:
+            raise ParameterError("PII replacement is disabled; configure replace_pii before replacing")
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
-        result = TabularPiiReplacer(
-            resolved,
-            data_config=config.data,
-            time_series=config.time_series,
-        ).replace(dataframe)
-        self._nss_config = config.model_copy(update={"replace_pii": result.resolved_config})
-        self._replace_pii_config = result.resolved_config
+        result = TabularPiiReplacer(config.replace_pii, plan=self._replacement_plan, data_config=config.data).replace(
+            dataframe
+        )
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
         typed, profile = self._replaced_with_profile(result)
@@ -686,23 +680,6 @@ class SafeSynthesizer(ConfigBuilder):
             plan_patterns=_plan_patterns(result),
         )
 
-    def _reject_nested_replacement(self, config: ReplacePiiConfig) -> None:
-        """Raise if the replacement plan replaces a NESTED column; PII replacement doesn't rewrite lists and dicts."""
-        plan = config.inline_plan
-        if plan is None or self._dataset_profile is None:
-            return
-        nested = [
-            column.column_name
-            for column in plan.columns_to_replace
-            if (profile := self._dataset_profile.get(column.column_name)) is not None
-            and profile.value_type == ValueType.NESTED
-        ]
-        if nested:
-            raise ParameterError(
-                f"PII replacement can't replace columns of lists and dicts: {', '.join(nested)}. Remove them from "
-                "the replacement plan, or drop them from the data."
-            )
-
     @overload
     def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...
 
@@ -722,8 +699,7 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         text = datetimes_to_text(df, self._dataset_profile)
         # Time-series validation reads the timestamp column as datetimes; training writes it as text.
-        time_series = self._nss_config.time_series if self._nss_config is not None else None
-        column = time_series.timestamp_column if time_series is not None and time_series.is_timeseries else None
+        column = self._nss_config.data.timestamp_column if self._nss_config is not None else None
         if column is not None and column in df.columns:
             text[column] = df[column]
         return text
@@ -751,7 +727,7 @@ class SafeSynthesizer(ConfigBuilder):
             df, self._original_training_df, before, _replaced_columns(result), plan_patterns=_plan_patterns(result)
         )
         # evaluate_quality depends on the value type, so set the column flags again for the new value types.
-        self._finalize_profile()
+        self._refinalize_profile()
         for column in before.columns:
             if self._dataset_profile[column.name].value_type != column.value_type:
                 # The column became TEXT. The original splits still hold the input's dtype; write them as the
@@ -768,52 +744,112 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         return format_for_output(df, self._dataset_profile, locale=self._data_locale())
 
-    def _use_profile_timestamp_format(self) -> None:
-        """Give time series the timestamp format found at load, unless the user set one.
+    def _set_column_settings(self, settings: Mapping[str, ColumnSettings]) -> None:
+        """Make ``settings`` the configuration's ``data.columns``, in the config and its ``data`` section."""
+        assert self._nss_config is not None
+        data = self._nss_config.data.model_copy(update={"columns": dict(settings)})
+        self._nss_config = self._nss_config.model_copy(update={"data": data})
+        # ``resolve()`` rebuilds the config from the sections, so the data section must match.
+        self._data_config = data
 
-        The dataset profile saves a DATETIME column's strftime format after checking that it reads and prints
-        back every value, so time series no longer guesses the format from the first timestamp.
+    def _resolve_columns(self, *, check_only: bool = False) -> None:
+        """Resolve every column's settings, the profile and the replacement plan from the full input, before holdout.
+
+        Runs rule-based and LLM classification (rules only for a ``--validate`` run) and the column flags;
+        see ``pii_replacer.planning.resolve_columns``. Allowed values are measured later, on the training
+        split. Generation and evaluation read the profile from the workdir.
+        """
+        from ..pii_replacer.planning import resolve_columns
+
+        config = self._nss_config
+        if config is None or self._dataset_profile is None or not isinstance(self._data_source, pd.DataFrame):
+            raise InternalError("Columns can only be resolved once the data source is loaded")
+        if self._user_column_settings is None:
+            self._user_column_settings = dict(config.data.columns)
+        user_config = config.model_copy(
+            update={"data": config.data.model_copy(update={"columns": dict(self._user_column_settings)})}
+        )
+        if config.replace_pii is None:
+            logger.user.info(
+                "replace_pii: null skips replacement and leaves the replace field in the data.columns section as written."
+            )
+        resolved = resolve_columns(
+            self._data_source,
+            self._dataset_profile,
+            user_config,
+            use_llm=False if check_only else None,
+            inference=self._inference,
+        )
+        self._dataset_profile = resolved.profile
+        self._replacement_plan = resolved.plan
+        self._pii_plan_source = "auto_discovery" if resolved.used_llm else "provided"
+        self._set_column_settings(resolved.settings)
+        if resolved.replace_pii is not None:
+            assert self._nss_config is not None
+            self._nss_config = self._nss_config.model_copy(update={"replace_pii": resolved.replace_pii})
+            self._replace_pii_config = resolved.replace_pii
+
+    def _check_timestamp_value_type(self) -> None:
+        """Stop when the time-series timestamp column is neither dates nor numbers, before any LLM runs.
+
+        Value type detection makes a column DATETIME only when one format reads every value, so a TEXT
+        timestamp column means mixed or unreadable dates; numbers are elapsed seconds.
+
+        Raises:
+            ParameterError: If the timestamp column's value type is TEXT or EMPTY.
         """
         config = self._nss_config
         if config is None or self._dataset_profile is None:
             return
-        time_series = config.time_series
-        if not time_series.is_timeseries or time_series.timestamp_format is not None:
+        name = config.data.timestamp_column
+        column = self._dataset_profile.get(name) if config.data.is_timeseries and name else None
+        if column is None or column.value_type not in (ValueType.TEXT, ValueType.EMPTY):
             return
-        column = self._dataset_profile.get(time_series.timestamp_column or "")
-        if column is None or column.value_type != ValueType.DATETIME or column.pattern is None:
-            return
-        timestamp_format = strptime_pattern(column.pattern)
-        logger.info(f"Using timestamp format {timestamp_format!r} for time-series column {column.name!r}")
-        self._nss_config = config.model_copy(
-            update={"time_series": time_series.model_copy(update={"timestamp_format": timestamp_format})}
+        raise ParameterError(
+            f"The time-series timestamp column {name!r} holds {column.value_type.value}, not dates or numbers: no "
+            "single date format reads every value. Set its pattern in data.columns, such as "
+            f"data.columns.{name}.pattern: '%Y-%m-%d %H:%M:%S', or clean the values that don't match"
         )
-        # The time-series section too: ``resolve()``, as PII planning calls it, rebuilds the config from the sections.
-        self._time_series_config = self._time_series_config.model_copy(update={"timestamp_format": timestamp_format})
 
-    def _finalize_profile(self) -> None:
-        """Decide each column's entity type and set its column flags, before holdout.
+    def _refinalize_profile(self) -> None:
+        """Set the column flags again after replacement changed some columns' value types.
 
-        Reads the profile value type detection made of the full input and, when PII replacement is on, the
-        resolved plan, which names the columns replaced. Training and evaluation read the result.
+        Flags the user left ``auto`` are decided again from the new value types, and written back to ``data.columns``.
         """
-        from ..config.replace_pii import PiiReplacementPlan
-
-        if self._dataset_profile is None:
+        if self._dataset_profile is None or self._nss_config is None:
             return
-        replace_pii = self._nss_config.replace_pii if self._nss_config is not None else None
-        plan = replace_pii.replacement_plan if replace_pii is not None else None
-        self._dataset_profile = finalize_profile(
-            self._dataset_profile,
-            # A --validate run doesn't resolve an automatic plan, so only a plan the user wrote is read.
-            plan=plan if isinstance(plan, PiiReplacementPlan) else None,
+        user = self._user_column_settings or {}
+        settings = self._nss_config.data.columns
+        inputs = {
+            name: column.model_copy(
+                update={
+                    "pattern": AUTO_STR,
+                    "categorical": (user.get(name) or ColumnSettings()).categorical,
+                    "evaluate_quality": (user.get(name) or ColumnSettings()).evaluate_quality,
+                }
+            )
+            for name, column in settings.items()
+        }
+        self._dataset_profile = finalize_profile(self._dataset_profile, settings=inputs)
+        self._set_column_settings(
+            {
+                name: column.model_copy(
+                    update={
+                        "categorical": self._dataset_profile[name].categorical,
+                        "evaluate_quality": self._dataset_profile[name].evaluate_quality,
+                    }
+                )
+                if name in self._dataset_profile
+                else column
+                for name, column in settings.items()
+            }
         )
 
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
 
-        Runs just before evaluation, so a run that never evaluates never starts the planning LLM. Detection
-        resolves a plan with the default ``replace_pii`` settings and leaves the training data unchanged. A
+        Scans every column whose entity type PII replacement can replace, whatever its ``replace`` setting,
+        using the entity types resolved before holdout, so no LLM runs. The training data is unchanged. A
         failure only skips PII replay: the run continues with a warning, and the report says why.
         """
         from ..config.replace_pii import ReplacePiiConfig
@@ -823,12 +859,13 @@ class SafeSynthesizer(ConfigBuilder):
             assert self._nss_config is not None
         logger.user.info("PII replacement is off; detecting PII in the training data for the PII replay check")
         try:
-            result = TabularPiiReplacer(
-                ReplacePiiConfig(),
-                data_config=self._nss_config.data,
-                time_series=self._nss_config.time_series,
-                inference=self._inference,
-            ).detect(training_df, check_pattern_coverage=False)
+            settings = self._nss_config.data.columns
+            if not settings or any(column.entity_type == AUTO_STR for column in settings.values()):
+                raise ParameterError("the columns' entity types were not resolved")
+            plan = replacement_plan(settings, every_pii_column=True)
+            result = TabularPiiReplacer(ReplacePiiConfig(), plan=plan, data_config=self._nss_config.data).detect(
+                training_df
+            )
         # PII replay is an optional evaluation check, so no detection failure may stop a run without replacement.
         except Exception as exc:
             self._pii_replay_skipped_reason = f"PII could not be detected in the training data ({exc})"
@@ -886,7 +923,6 @@ class SafeSynthesizer(ConfigBuilder):
 
         self._resolve_nss_config()
         self._resolve_datasource()
-        self._use_profile_timestamp_format()
         workdir = self._workdir
         if workdir is None:
             raise InternalError("SafeSynthesizer workdir is unavailable")
@@ -913,12 +949,11 @@ class SafeSynthesizer(ConfigBuilder):
             summary = "\n".join(f"  {e.code}: {e.message}" for e in preflight.errors)
             raise ParameterError(f"Pre-flight check failed with {len(preflight.errors)} error(s):\n{summary}")
 
-        # Plan-only and pipeline runs inspect the same full input. Replacement
+        self._check_timestamp_value_type()
+        # Plan-only and pipeline runs resolve the columns on the same full input. Replacement
         # itself is deferred until after holdout and applies only to training.
-        if not check_only and self._nss_config.replace_pii is not None:
-            workdir.ensure_directories()
-            self.plan_pii_replacement(output_path=workdir.run_dir / RESOLVED_CONFIG_FILENAME)
-        self._finalize_profile()
+        self._stage = RunStageEnum.PII_PLANNING
+        self._resolve_columns(check_only=check_only)
 
         self._stage = RunStageEnum.DATA_PROCESSING
         holdout = Holdout(self._nss_config)
@@ -932,7 +967,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_replay_skipped_reason = None
 
         resolver = AutoConfigResolver(
-            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.time_series),
+            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.data),
             self._nss_config,
         )
         resolved_config = resolver()
@@ -941,28 +976,32 @@ class SafeSynthesizer(ConfigBuilder):
         if not check_only and self._nss_config.replace_pii is not None:
             from ..pii_replacer import TabularPiiReplacer
 
+            assert self._replacement_plan is not None
             self._stage = RunStageEnum.PII_REPLACEMENT
-            # Pattern coverage was checked against the full input during planning; the training split is a
-            # subset and can fall just below the 99% threshold.
             replacement_result = TabularPiiReplacer(
                 self._nss_config.replace_pii,
+                plan=self._replacement_plan,
                 data_config=self._nss_config.data,
-                time_series=self._nss_config.time_series,
-            ).replace(original_training_df, check_pattern_coverage=False)
+            ).replace(original_training_df)
             self._training_df = self._with_replaced_value_types(replacement_result)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
-            self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
-            self._replace_pii_config = replacement_result.resolved_config
+            self._stage = RunStageEnum.DATA_PROCESSING
+
+        # Allowed values the user left auto are measured on the training split, after replacement, so a
+        # replaced column's come from its fake values.
+        assert self._dataset_profile is not None
+        self._set_column_settings(
+            fill_allowed_values(self._training_df, self._nss_config.data.columns, self._dataset_profile)
+        )
+        if not check_only:
             from ..pii_replacer.planning.io import save_config
 
-            # Rewrite both files with the resolved plan and the sampler used.
             save_config(
                 self._nss_config,
                 workdir.run_dir / RESOLVED_CONFIG_FILENAME,
-                plan_path=workdir.run_dir / PII_REPLACEMENT_PLAN_FILENAME,
+                column_settings_path=workdir.run_dir / COLUMN_SETTINGS_FILENAME,
             )
-            self._stage = RunStageEnum.DATA_PROCESSING
 
         # The training model's metadata is loaded for preflight's token budget checks, so a missing or
         # unloadable model is reported as a preflight failure.
@@ -993,7 +1032,18 @@ class SafeSynthesizer(ConfigBuilder):
             config_path = self._workdir.run_dir / RESOLVED_CONFIG_FILENAME
             from ..pii_replacer.planning.io import save_config
 
-            save_config(self._nss_config, config_path)
+            # A --validate run classifies with rules only, so its settings aren't worth reusing: the saved
+            # configuration keeps the user's own data.columns, and no column_settings.yaml is written.
+            save_config(
+                self._nss_config.model_copy(
+                    update={
+                        "data": self._nss_config.data.model_copy(
+                            update={"columns": dict(self._user_column_settings or {})}
+                        )
+                    }
+                ),
+                config_path,
+            )
             self._preflight_config_path = config_path
 
         preflight = run_preflight(
@@ -1032,6 +1082,7 @@ class SafeSynthesizer(ConfigBuilder):
         # each column's value type from the dataset profile, so resuming reads the same values back.
         # Its metadata holds the profile's stored form, from which resuming rebuilds the profile
         # (see read_saved_profile).
+        # The saved data.columns gives the rebuilt profile's entity types and flags.
         write_parquet(
             self._original_training_df,
             self._workdir.dataset.training,
@@ -1098,7 +1149,7 @@ class SafeSynthesizer(ConfigBuilder):
         self.trainer.load_model()
         self.trainer.train()
 
-        # Propagate config changes from training (e.g., inferred timestamp_format) to generation
+        # Propagate config changes from training (e.g., the resolved time-series columns) to generation
         self._nss_config = self.trainer.params
 
         return self
@@ -1133,7 +1184,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         assert self._workdir is not None
         # Select backend based on time_series configuration
-        if self._nss_config.time_series and self._nss_config.time_series.is_timeseries:
+        if self._nss_config.data.is_timeseries:
             self.generator = TimeseriesBackend(
                 config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
             )
@@ -1355,9 +1406,7 @@ def _replaced_columns(result: TransformResult) -> set[str]:
 
 def _plan_patterns(result: TransformResult) -> dict[str, str]:
     """Return the replacement plan's pattern, such as ``PT-######`` or ``%Y-%m-%d``, for each column that has one."""
-    plan = result.resolved_config.inline_plan
-    if plan is None:
-        return {}
+    plan = result.replacement_plan
     return {column.column_name: column.pattern for column in plan.columns_to_replace if column.pattern is not None}
 
 
@@ -1372,11 +1421,14 @@ def _with_column_as_text(df: pd.DataFrame | None, column: ColumnProfile, locale:
     return df.assign(**{column.name: column_as_text(df[column.name], column, locale)})
 
 
-def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
+def _read_cached_splits(
+    dataset_dir: _DatasetDir, settings: Mapping[str, ColumnSettings]
+) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
     """Read a training run's cached training and test splits and its dataset profile.
 
     The test split is missing when holdout was disabled.
+    ``settings`` is the saved configuration's resolved ``data.columns``.
     """
     training = read_parquet(dataset_dir.training)
     test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-    return training, test, read_saved_profile(dataset_dir.training)
+    return training, test, read_saved_profile(dataset_dir.training, settings)

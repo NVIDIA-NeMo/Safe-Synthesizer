@@ -142,7 +142,7 @@ class TimeSeriesEvaluationParameters(Parameters):
         default=None,
         description=(
             "Enable time-series evaluation metrics. Defaults to None, which follows "
-            "time_series.is_timeseries. True requires top-level time-series mode."
+            "data.is_timeseries. True requires time-series mode."
         ),
     )
     autocorrelation: AutocorrelationSimilarityParameters = Field(

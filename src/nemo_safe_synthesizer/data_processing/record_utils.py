@@ -18,7 +18,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import jsonschema
 import numpy as np
@@ -45,6 +45,13 @@ _DATETIME_MAX = datetime(2262, 4, 10)
 # Errors pyarrow raises for a column it can't store as it is: mixed types, text that isn't valid UTF-8,
 # and integers beyond 64 bits.
 _PARQUET_ERRORS = (pa.ArrowException, UnicodeError, OverflowError)
+
+DATETIME_BOUNDS_KEY = "x-nss-datetime-bounds"
+"""Key of the validation schema that maps DATETIME columns to their earliest and latest allowed dates.
+
+Each entry is ``[min_value, max_value]`` from ``data.columns``, written in the column's pattern, or
+``None`` for no bound. JSON Schema ignores unknown keywords.
+"""
 
 DATETIME_PATTERNS_KEY = "x-nss-datetime-patterns"
 """Key of the validation schema that maps DATETIME columns to their strftime patterns.
@@ -319,7 +326,8 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
         # Value is already in seconds (int for now and float for future)
         return int(float(str(value)))
 
-    # Parse using strptime format
+    # The column's pattern may write a month with no leading zero (%-m); its padded form reads either.
+    time_format = strptime_pattern(time_format)
     dt = datetime.strptime(str(value), time_format)
 
     # If the format includes date components, return epoch seconds.
@@ -334,15 +342,19 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
     return dt.hour * 3600 + dt.minute * 60 + dt.second
 
 
-def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[str, str] | None:
+def _check_datetime_patterns(record: RecordMapping, patterns: object, bounds: object = None) -> tuple[str, str] | None:
     """Return an error if a DATETIME value doesn't parse with its column's pattern, such as February 30.
 
     ``patterns`` maps column names to strftime patterns, as ``create_processor`` stores them in the
     validation schema under ``DATETIME_PATTERNS_KEY``. The message names the column and pattern but
     not the value, so logs carry no data.
+
+    ``bounds`` maps column names to their earliest and latest allowed dates, as stored under
+    ``DATETIME_BOUNDS_KEY``; a date outside them is an error.
     """
     if not isinstance(patterns, Mapping):
         return None
+    limits = cast(Mapping[object, object], bounds) if isinstance(bounds, Mapping) else {}
     for column, pattern in patterns.items():
         value = record.get(str(column))
         if value is None:
@@ -354,6 +366,38 @@ def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[s
         if not _DATETIME_MIN < parsed.replace(tzinfo=None) < _DATETIME_MAX:
             # pandas datetimes span the years 1677 to 2262; a date outside them would be left blank.
             return (f"Value in column {column!r} is a date outside the years 1677 to 2262", "Invalid date")
+        if (error := _check_datetime_bounds(column, parsed, str(pattern), limits.get(column))) is not None:
+            return error
+    return None
+
+
+def _check_datetime_bounds(column: object, parsed: datetime, pattern: str, bounds: object) -> tuple[str, str] | None:
+    """Return an error if ``parsed`` falls before ``min_value`` or after ``max_value`` of ``bounds``."""
+    if not isinstance(bounds, Sequence) or len(bounds) != 2:
+        return None
+    value = parsed.replace(tzinfo=None)
+    for bound, is_min in zip(bounds, (True, False)):
+        if bound is None:
+            continue
+        limit = parse_date_bound(str(bound), pattern)
+        if limit is None:
+            continue
+        if (is_min and value < limit) or (not is_min and value > limit):
+            side = "earliest" if is_min else "latest"
+            return (f"Value in column {column!r} is a date outside its allowed range ({side} {bound})", "Date range")
+    return None
+
+
+def parse_date_bound(text: str, pattern: str | None) -> datetime | None:
+    """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601; None if neither reads it."""
+    parsers = [lambda: datetime.fromisoformat(text)]
+    if pattern is not None:
+        parsers.insert(0, lambda: datetime.strptime(text, strptime_pattern(pattern)))
+    for parse in parsers:
+        try:
+            return parse().replace(tzinfo=None)
+        except ValueError:
+            continue
     return None
 
 
@@ -377,7 +421,9 @@ def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[Rec
 
         jsonschema.validate(matched_dict, schema)
 
-        if date_error := _check_datetime_patterns(matched_dict, schema.get(DATETIME_PATTERNS_KEY)):
+        if date_error := _check_datetime_patterns(
+            matched_dict, schema.get(DATETIME_PATTERNS_KEY), schema.get(DATETIME_BOUNDS_KEY)
+        ):
             return None, date_error
 
         error_msg = check_record_for_large_numbers(matched_dict)

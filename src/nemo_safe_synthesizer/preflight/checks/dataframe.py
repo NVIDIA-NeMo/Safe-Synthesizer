@@ -9,6 +9,7 @@ from pandas.api.types import is_numeric_dtype
 from typing_extensions import override
 
 from ...config.evaluate import TimeSeriesMetricParameters
+from ...config.types import AUTO_STR
 from ...data_processing.dataset_profile import build_profile
 from ...data_processing.timeseries_validation import (
     TimeSeriesDataValidationError,
@@ -123,7 +124,10 @@ class MiaExcludedColumnsCheck(DataFrameCheck):
 
 
 class OrderbyColumnCheck(DataFrameCheck):
-    """Validate order-by column existence and integrity."""
+    """Validate order-by column existence and integrity.
+
+    In time-series mode the order column is the timestamp column, which ``timeseries.timestamp`` checks.
+    """
 
     name = "columns.orderby"
     label = "Order-by column"
@@ -132,7 +136,7 @@ class OrderbyColumnCheck(DataFrameCheck):
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
         config = ctx.config
         column = config.data.order_training_examples_by
-        if column is None:
+        if column is None or config.data.is_timeseries:
             return
         present = emit_on_raise(
             collector,
@@ -197,11 +201,11 @@ class TimestampColumnCheck(DataFrameCheck):
     def enabled(self, ctx: PreflightContext) -> bool:
         if not super().enabled(ctx):
             return False
-        return bool(ctx.config.time_series.is_timeseries)
+        return bool(ctx.config.data.is_timeseries)
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
-        timestamp_column = ctx.config.time_series.timestamp_column
+        timestamp_column = ctx.config.data.timestamp_column
         if timestamp_column is None:
             return
         present = emit_on_raise(
@@ -236,7 +240,7 @@ class TimeSeriesValueColumnCheck(DataFrameCheck):
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
         time_series = ctx.config.evaluation.time_series
         reserved = {
-            ctx.config.time_series.timestamp_column,
+            ctx.config.data.timestamp_column,
             ctx.config.data.group_training_examples_by,
             PSEUDO_GROUP_COLUMN,
         }
@@ -296,9 +300,9 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
     def enabled(self, ctx: PreflightContext) -> bool:
         if not super().enabled(ctx):
             return False
-        if not ctx.config.time_series.is_timeseries:
+        if not ctx.config.data.is_timeseries:
             return False
-        timestamp_column = ctx.config.time_series.timestamp_column
+        timestamp_column = ctx.config.data.timestamp_column
         if timestamp_column is None:
             return True
         try:
@@ -306,7 +310,10 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
             check_column_has_no_nulls(ctx.data, timestamp_column, role="Timestamp")
         except (DataError, ParameterError):
             return False
-        return True
+        # The timestamp format comes from the column's resolved settings, so the pass before column
+        # resolution skips this check; the full preflight on the training split runs it.
+        settings = ctx.config.data.columns.get(timestamp_column)
+        return settings is not None and settings.value_type != AUTO_STR
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:

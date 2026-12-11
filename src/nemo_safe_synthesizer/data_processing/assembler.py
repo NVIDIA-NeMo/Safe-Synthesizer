@@ -387,7 +387,7 @@ class TrainingExampleAssembler(ABC):
         Returns:
             An assembler instance appropriate for the data type described by ``config``.
         """
-        if config.time_series.is_timeseries:
+        if config.data.is_timeseries:
             # group_by and order_by should be set by timeseries preprocessing
             # (adds pseudo-group if needed, sets order_by to timestamp column)
             group_by = config.data.group_training_examples_by

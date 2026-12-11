@@ -10,7 +10,8 @@ import pandas as pd
 from ..config.parameters import SafeSynthesizerParameters
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..llm.metadata import FlexibleTimeseriesMetadata
-from .timeseries_utils import stable_sort_within_groups, unused_column_name
+from .actions.dates import strptime_pattern
+from .timeseries_utils import stable_sort_within_groups, unused_column_name, write_timestamps
 from .validation import (
     check_column_has_no_nulls,
     check_column_present,
@@ -53,7 +54,7 @@ def resolve_flexible_timeseries_metadata(
         FlexibleTimeseriesMetadata.DEFAULT_MARKER_COLUMN,
         [*columns, index_column],
     )
-    source_timestamp_column = config.time_series.timestamp_column
+    source_timestamp_column = config.data.timestamp_column
     has_source_timestamp = source_timestamp_column is not None
     return FlexibleTimeseriesMetadata(
         index_column=index_column,
@@ -61,13 +62,13 @@ def resolve_flexible_timeseries_metadata(
         max_records=max_records,
         source_timestamp_column=source_timestamp_column,
         source_timestamp_format=source_timestamp_format if has_source_timestamp else None,
-        source_interval_seconds=config.time_series.timestamp_interval_seconds if has_source_timestamp else None,
+        source_interval_seconds=config.data.timestamp_interval_seconds if has_source_timestamp else None,
     )
 
 
 def _source_order_column(data: pd.DataFrame, config: SafeSynthesizerParameters) -> str | None:
     """Resolve the source column used for deterministic within-group ordering."""
-    timestamp_column = config.time_series.timestamp_column
+    timestamp_column = config.data.timestamp_column
     if timestamp_column is not None:
         check_timestamp_column(data, timestamp_column)
         return timestamp_column
@@ -100,7 +101,7 @@ def prepare_flexible_timeseries_data(
     Returns:
         The transformed data and effective group-column name.
     """
-    ts_config = config.time_series
+    data_config = config.data
 
     group_column = config.data.group_training_examples_by
     working = data.copy()
@@ -113,18 +114,18 @@ def prepare_flexible_timeseries_data(
 
     order_column = _source_order_column(working, config)
     normalized_order = None
-    timestamps_are_datetimes = ts_config.timestamp_column in working.columns and pd.api.types.is_datetime64_any_dtype(
-        working[ts_config.timestamp_column]
+    timestamps_are_datetimes = data_config.timestamp_column in working.columns and pd.api.types.is_datetime64_any_dtype(
+        working[data_config.timestamp_column]
     )
     if (
         order_column is not None
-        and order_column == ts_config.timestamp_column
+        and order_column == data_config.timestamp_column
         and source_timestamp_format != "elapsed_seconds"
         and not timestamps_are_datetimes
     ):
         normalized_order = pd.to_datetime(
             working[order_column],
-            format=source_timestamp_format,
+            format=strptime_pattern(source_timestamp_format),
         )
     working = stable_sort_within_groups(
         working,
@@ -134,8 +135,8 @@ def prepare_flexible_timeseries_data(
     )
     if timestamps_are_datetimes:
         # Training writes the source timestamps as text, as the input wrote them.
-        timestamp_column = ts_config.timestamp_column
-        working[timestamp_column] = working[timestamp_column].dt.strftime(source_timestamp_format)
+        timestamp_column = data_config.timestamp_column
+        working[timestamp_column] = write_timestamps(working[timestamp_column], source_timestamp_format)
 
     _assign_sequence_controls(working, group_column, metadata)
 
@@ -143,11 +144,10 @@ def prepare_flexible_timeseries_data(
     ordered_columns = [group_column, metadata.index_column, *payload_columns, metadata.marker_column]
     working = working.loc[:, ordered_columns]
 
-    ts_config.timestamp_column = metadata.index_column
-    ts_config.timestamp_format = "elapsed_seconds"
-    ts_config.timestamp_interval_seconds = 1
-    ts_config.start_timestamp = 0
-    ts_config.stop_timestamp = metadata.max_records - 1
+    data_config.timestamp_format = "elapsed_seconds"
+    data_config.timestamp_interval_seconds = 1
+    data_config.start_timestamp = 0
+    data_config.stop_timestamp = metadata.max_records - 1
     config.data.group_training_examples_by = group_column
     config.data.order_training_examples_by = metadata.index_column
     return working, group_column
@@ -187,5 +187,5 @@ def finalize_flexible_timeseries_controls(
     working = data.reset_index(drop=True)
     _assign_sequence_controls(working, group_column, metadata)
     max_records = int(working.groupby(group_column, sort=False).size().max())
-    config.time_series.stop_timestamp = max_records - 1
+    config.data.stop_timestamp = max_records - 1
     return working, metadata.model_copy(update={"max_records": max_records})

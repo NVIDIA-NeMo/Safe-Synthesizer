@@ -43,52 +43,38 @@ def test_flexible_timeseries_state_is_not_a_public_parameter(name, value):
 def test_timeseries_config_has_no_flexible_metadata_fields():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
     )
 
-    dumped = config.time_series.model_dump()
+    dumped = config.data.model_dump()
 
     assert "flexible_timeseries_metadata" not in dumped
     assert not any(name.startswith("sequence_") for name in dumped)
 
 
-def test_timeseries_rejects_contradicting_timestamp_and_order_columns():
-    with pytest.raises(ValidationError, match="must name the same column"):
-        SafeSynthesizerParameters.from_params(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            group_training_examples_by="group",
-            order_training_examples_by="event",
-        )
-
-
-def test_timeseries_accepts_matching_timestamp_and_order_columns():
+def test_timeseries_timestamp_column_is_the_order_column():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
     )
 
-    assert config.data.order_training_examples_by == config.time_series.timestamp_column
+    assert config.data.timestamp_column == "timestamp"
 
 
-def test_non_timeseries_order_column_is_not_compared_to_timestamp():
+def test_non_timeseries_order_column_is_not_a_timestamp_column():
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group",
         order_training_examples_by="event",
     )
 
     assert config.data.order_training_examples_by == "event"
+    assert config.data.timestamp_column is None
 
 
-def test_order_column_without_group_suggests_timestamp_column():
-    with pytest.raises(ValidationError, match="In time-series mode .* set time_series.timestamp_column"):
-        SafeSynthesizerParameters.from_params(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            order_training_examples_by="timestamp",
-        )
+def test_order_column_without_group_points_to_time_series_mode():
+    with pytest.raises(ValidationError, match="except in time-series mode"):
+        SafeSynthesizerParameters.from_params(order_training_examples_by="timestamp")
 
 
 def test_safe_synthesizer_parameters(monkeypatch):
@@ -143,7 +129,7 @@ def test_emit_telemetry_from_yaml_uses_env_when_unset(monkeypatch):
     ],
 )
 def test_replace_pii_v2_fields_raise_schema_compatibility_error(payload: dict[str, object], field: str):
-    message = "configuration uses the PII replacement v2 schema.*Configure replace_pii.replacement_plan instead"
+    message = "configuration uses the PII replacement v2 schema.*Set per-column settings in data.columns instead"
     pattern = rf"{message}.*{field}"
     with pytest.raises((ParameterError, ValidationError), match=pattern):
         SafeSynthesizerParameters.model_validate({"replace_pii": payload})
@@ -1011,3 +997,47 @@ def test_removed_quantization_bits_points_to_quantization_scheme(validate):
 
 def test_quantization_scheme_defaults_to_bnb_8bit():
     assert TrainingHyperparams().quantization_scheme is QuantizationScheme.BNB_8BIT
+
+
+def test_schema_version_defaults_to_four_and_is_written_first():
+    config = SafeSynthesizerParameters()
+    assert config.schema_version == 4
+    assert list(config.model_dump())[0] == "schema_version"
+    # A sparse dump stays sparse, so config patches carry only what the caller set.
+    assert config.model_dump(exclude_unset=True) == {}
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, "4"])
+def test_other_schema_versions_are_rejected(version: object):
+    with pytest.raises((ParameterError, ValidationError), match="not translated"):
+        SafeSynthesizerParameters.model_validate({"schema_version": version})
+
+
+def test_moved_fields_name_each_new_place_in_one_error():
+    old = {
+        "time_series": {"is_timeseries": True},
+        "replace_pii": {"replacement_plan": "auto_discovery", "llm": {}, "locale": "en_US", "schema_version": 3},
+    }
+    with pytest.raises((ParameterError, ValidationError)) as raised:
+        SafeSynthesizerParameters.model_validate(old)
+    message = str(raised.value)
+    assert "the top-level time_series section moved into data" in message
+    # The top-level move is reported first; the replace_pii moves are all named together.
+    with pytest.raises((ParameterError, ValidationError)) as raised:
+        SafeSynthesizerParameters.model_validate({"replace_pii": old["replace_pii"]})
+    message = str(raised.value)
+    for new_place in ("data.columns", "column_classification", "data.locale", "top-level schema_version"):
+        assert new_place in message
+
+
+def test_moved_fields_are_rejected_even_when_unknown_fields_are_ignored():
+    with pytest.raises((ParameterError, ValidationError), match="moved to data.locale"):
+        SafeSynthesizerParameters.model_validate({"unknown_fields": "ignore", "replace_pii": {"locale": "en_US"}})
+
+
+def test_the_data_time_series_section_names_every_new_place():
+    with pytest.raises((ParameterError, ValidationError)) as raised:
+        SafeSynthesizerParameters.model_validate({"data": {"time_series": {"is_timeseries": True}}})
+    message = str(raised.value)
+    for new_place in ("data.is_timeseries", "data.order_training_examples_by", "pattern, min_value and max_value"):
+        assert new_place in message

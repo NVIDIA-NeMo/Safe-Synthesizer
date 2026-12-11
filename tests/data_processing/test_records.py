@@ -481,6 +481,19 @@ def test_extract_and_validate_timeseries_records_valid():
     assert all(r.is_valid and r.token_count > 0 for r in result.records)
 
 
+def test_extract_and_validate_timeseries_records_reads_an_unpadded_pattern():
+    """Generated timestamps are read with the column's own pattern, which may write a month with no leading zero."""
+    schema = {"type": "object", "properties": {"timestamp": {"type": "string"}}, "required": ["timestamp"]}
+    jsonl = '{"timestamp": "1/1/2024 9:00"}\n{"timestamp": "1/1/2024 10:00"}\n'
+
+    result = extract_and_validate_timeseries_records(
+        jsonl, schema, time_column="timestamp", interval_seconds=3600, time_format="%-m/%-d/%Y %-H:%M"
+    )
+
+    assert len(result.valid_records) == 2
+    assert not result.errors
+
+
 def test_extract_and_validate_timeseries_records_no_interval_validation():
     """Test that records pass when interval_seconds is None."""
     schema = {
