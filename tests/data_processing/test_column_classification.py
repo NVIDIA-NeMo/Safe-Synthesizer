@@ -11,7 +11,11 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.data_processing.column_classification import classify_columns, row_counter_columns
+from nemo_safe_synthesizer.data_processing.column_classification import (
+    classify_columns,
+    column_mask,
+    row_counter_columns,
+)
 from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 
 ROWS = 40
@@ -224,6 +228,30 @@ class TestIdentifiers:
     @pytest.mark.parametrize("name", ["valid", "covid", "android", "paid"])
     def test_words_ending_in_id_are_not_id_names(self, name: str):
         assert _entity_types({name: [f"{100000 + i}" for i in range(ROWS)]})[name] is EntityType.OTHER
+
+
+@pytest.mark.unit
+class TestColumnMask:
+    def test_an_id_column_gets_the_mask_its_values_share(self):
+        values = [f"CUST-{100000 + i * 7}" for i in range(200)] + ["", None]
+
+        assert column_mask(pd.Series(values)) == "CUST-10[01]###"
+
+    def test_a_phone_column_keeps_its_fixed_digits(self):
+        values = [f"{area}-555-01{i:02d}" for i in range(50) for area in ("415", "312")]
+
+        assert column_mask(pd.Series(values)) == "[34]1[25]-555-01[01234]#"
+
+    def test_a_mask_must_match_99_percent_of_the_rows(self):
+        values = [f"CUST-{100000 + i}" for i in range(180)] + [f"C-{i}" for i in range(20)]
+
+        assert column_mask(pd.Series(values)) is None
+
+    def test_a_distinct_column_needs_more_mask_values_than_rows(self):
+        assert column_mask(pd.Series([f"ID-{i}" for i in range(10)])) is None
+
+    def test_uuids_get_no_mask(self):
+        assert column_mask(pd.Series([f"00000000-0000-4000-8000-{i:012d}" for i in range(ROWS)])) is None
 
 
 @pytest.mark.unit

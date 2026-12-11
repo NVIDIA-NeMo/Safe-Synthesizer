@@ -5,14 +5,16 @@
 
 A mask such as ``CUST-10[01]###`` prints one character per token: ``#`` a digit, ``^`` an
 uppercase letter, ``[01]`` one of the listed characters, and any other character as written.
-``data.columns`` patterns of entity types that take a mask use this grammar.
+``data.columns`` patterns of entity types that take a mask use this grammar, and
+``infer_character_mask`` reads one from a column's values.
 """
 
 from __future__ import annotations
 
 import re
 import string
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from random import Random
 from types import MappingProxyType
@@ -20,12 +22,16 @@ from types import MappingProxyType
 from ..errors import ParameterError
 
 __all__ = [
+    "MASK_CLASS_MAX",
+    "MASK_MIN_EVIDENCE",
+    "MASK_RARE_SHARE",
     "CHARACTER_MASK_ESCAPABLE_CHARACTERS",
     "CHARACTER_MASK_ESCAPE_ORDER",
     "CHARACTER_MASK_TOKENS",
     "CharacterMaskPart",
     "CharacterMaskToken",
     "compile_character_mask",
+    "infer_character_mask",
     "parse_character_mask",
     "render_character_mask",
 ]
@@ -151,3 +157,86 @@ def render_character_mask(pattern: str, rng: Random) -> str:
     if error is not None or parts is None:
         raise ParameterError(error or "invalid character mask")
     return "".join(part.literal if part.literal is not None else rng.choice(part.choices or "") for part in parts)
+
+
+MASK_CLASS_MAX = 6
+"""Most characters an inferred mask lists at one position, such as ``[68]``, before it uses a token such as ``#``."""
+
+MASK_MIN_EVIDENCE = 4
+"""Values needed per character before an inferred mask keeps that character as written or lists it in a class.
+
+With fewer, three values that happen to share a digit would pin it, so the position takes the
+smallest token that covers its characters instead.
+"""
+
+MASK_RARE_SHARE = 0.01
+"""Share of the values below which a character at a position is a stray that doesn't decide what the position is.
+
+A stray letter where the other values have a dash doesn't stop the dash being written as is. A
+rare letter or digit where the others also have letters or digits still widens the position's
+characters, since it may repeat across many rows.
+"""
+
+
+def infer_character_mask(values: Sequence[str]) -> str | None:
+    """Return the mask the values of the most common length share, or ``None`` if they share none.
+
+    Each position of those values becomes, in this order:
+
+    - a separator or other punctuation, written as is; a position where values hold different
+      punctuation, or punctuation and letters, means the values don't line up, and there is no mask
+    - one character, written as is, when it is the only one there and ``MASK_MIN_EVIDENCE``
+      values back it
+    - a class such as ``[68]`` for up to ``MASK_CLASS_MAX`` characters, each backed by
+      ``MASK_MIN_EVIDENCE`` values
+    - otherwise the smallest token covering its characters: ``#``, ``^``, ``@``, ``&``, ``%`` or ``*``
+
+    Characters at a position in under ``MASK_RARE_SHARE`` of the values don't decide whether it
+    holds punctuation, but a position of letters and digits covers all of them. The mask need not
+    match every value, so callers check how many it matches.
+
+    Args:
+        values: A column's values, as text.
+
+    Returns:
+        The mask, or ``None`` when fewer than three values or half the distinct values have the
+        most common length, the values don't line up, or every position is fixed.
+
+    Example:
+        ``["pmc-612345", "pmc-812901", ...]``, with enough values, gives ``"pmc-[68]#####"``.
+    """
+    distinct = list(dict.fromkeys(values))
+    if not distinct:
+        return None
+    length = Counter(len(value) for value in distinct).most_common(1)[0][0]
+    same = [value for value in distinct if len(value) == length]
+    if length == 0 or len(same) < max(3, len(distinct) / 2):
+        return None
+    tokens = [_mask_token([value[index] for value in same]) for index in range(length)]
+    if any(token is None for token in tokens):
+        return None
+    mask = "".join(token for token in tokens if token is not None)
+    parts, error = parse_character_mask(mask)
+    return mask if error is None and parts is not None else None
+
+
+def _mask_token(characters: list[str]) -> str | None:
+    """Return the mask token for one position's characters, or ``None`` if the values don't line up there."""
+    counts = Counter(characters)
+    total = len(characters)
+    kept = {character for character, count in counts.items() if count / total >= MASK_RARE_SHARE}
+    if not kept:
+        kept = {counts.most_common(1)[0][0]}
+    if any(not character.isalnum() for character in kept):
+        return _literal(next(iter(kept))) if len(kept) == 1 else None
+    kept = {character for character in counts if character.isalnum()}
+    if len(kept) == 1 and total >= MASK_MIN_EVIDENCE:
+        return _literal(next(iter(kept)))
+    if 1 < len(kept) <= MASK_CLASS_MAX and total >= MASK_MIN_EVIDENCE * len(kept):
+        return "[" + "".join(sorted(kept)) + "]"
+    return next((token for token, definition in CHARACTER_MASK_TOKENS.items() if kept <= set(definition.choices)), None)
+
+
+def _literal(character: str) -> str:
+    """Return ``character`` as a mask literal, escaped when it is a token or bracket."""
+    return "\\" + character if character in CHARACTER_MASK_ESCAPABLE_CHARACTERS else character

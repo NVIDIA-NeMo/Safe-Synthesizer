@@ -241,7 +241,9 @@ def resolve_columns(
        ``entity_type`` is ``auto``, on every run, then LLM classification for them unless ``use_llm``
        is false. Where LLM classification names an entity, its answer wins, except that a row
        counter, such as ``Unnamed: 0``, keeps the rule answer, so it is never replaced as an ID.
-    2. ``data_processing.column_settings.resolve_column_settings`` decides every other field.
+    2. ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
+       ID, API key, card or phone number column gets the character mask its values share, when one
+       fits, over LLM classification's pattern.
     3. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
@@ -294,7 +296,12 @@ def resolve_columns(
                 extra={"columns": len(auto_columns)},
             )
         settings, decided = resolve_column_settings(
-            profile, user, classification=classification, protected_columns=protected, replacing=replacing
+            profile,
+            user,
+            data=df,
+            classification=classification,
+            protected_columns=protected,
+            replacing=replacing,
         )
         plan = replacement_plan(settings)
         replace_pii = config.replace_pii

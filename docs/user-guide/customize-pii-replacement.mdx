@@ -210,6 +210,12 @@ produces values like `pmc-482913`:
 - `\` makes the next token or bracket literal, so `\#` writes `#`. A `]` without
   an opening `[` is rejected; write it as `\]`.
 
+An ID, API key, card or phone number column whose `pattern` is `auto` gets a
+mask read from its values when one fits (see
+[Column Classification](/user-guide/configuration#column-classification)). Without a mask, an ID keeps
+each original's layout with every letter and digit drawn at random, so
+`CUST-100037` becomes a value like `QXRZ-482910`.
+
 A phone number keeps its country code and its area code, or a mobile number's
 network prefix, and gets random digits for the rest, so `(415) 555-2671`
 becomes a value like `(415) 830-4417`. Where the area code ends depends on the

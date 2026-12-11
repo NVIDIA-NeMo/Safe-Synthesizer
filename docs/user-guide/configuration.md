@@ -412,7 +412,7 @@ column_classification:
 |-------|--------------|--------|
 | `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime`, `nested` or `empty`; a ZIP code with a leading zero stays `text`, and `nested` holds the lists and dicts of a JSONL or Parquet input, which no PII entity type allows |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
-| `pattern` | Detected for dates and numbers; proposed by the LLM for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
+| `pattern` | Detected for dates and numbers; read from the values for IDs, API keys, card and phone numbers when one mask fits them; otherwise proposed by the LLM | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
 | `categorical` | From the entity type and the counts of distinct values | `true` makes generation keep to `enum_values` and evaluation compare each value's share |
 | `replace` | From the entity type: names, contact details, IDs and free text are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates | Whether the quality metrics score the column |
@@ -534,6 +534,14 @@ first match wins:
   `patientunitstayid`, and values that pick out few rows: at least half the
   values are distinct, or, when `data.group_training_examples_by` is set, each
   value belongs to one group. Dates of birth are date columns named like `dob`.
+
+After classification, a text column whose entity type is `unique_identifier`,
+`api_key`, `credit_debit_card` or `phone_number`, whoever set it, gets a
+character mask read from its values, such as `CUST-10[01]###` or
+`###-555-01##`, so its replacements keep the column's format. The mask must fit
+at least 99% of the values, and a column of UUIDs gets none. The mask wins over
+a pattern the LLM proposes, which is used only when no mask fits, such as for a
+column that mixes formats.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
