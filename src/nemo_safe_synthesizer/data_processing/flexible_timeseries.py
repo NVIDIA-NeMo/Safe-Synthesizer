@@ -113,10 +113,14 @@ def prepare_flexible_timeseries_data(
 
     order_column = _source_order_column(working, config)
     normalized_order = None
+    timestamps_are_datetimes = ts_config.timestamp_column in working.columns and pd.api.types.is_datetime64_any_dtype(
+        working[ts_config.timestamp_column]
+    )
     if (
         order_column is not None
         and order_column == ts_config.timestamp_column
         and source_timestamp_format != "elapsed_seconds"
+        and not timestamps_are_datetimes
     ):
         normalized_order = pd.to_datetime(
             working[order_column],
@@ -128,6 +132,10 @@ def prepare_flexible_timeseries_data(
         order_column,
         normalized_order=normalized_order,
     )
+    if timestamps_are_datetimes:
+        # Training writes the source timestamps as text, as the input wrote them.
+        timestamp_column = ts_config.timestamp_column
+        working[timestamp_column] = working[timestamp_column].dt.strftime(source_timestamp_format)
 
     _assign_sequence_controls(working, group_column, metadata)
 

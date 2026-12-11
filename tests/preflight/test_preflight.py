@@ -29,6 +29,7 @@ from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import LLMConfig, PiiReplacementPlan
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.llm.utils import ModelRef
@@ -1034,7 +1035,7 @@ class TestTimeSeriesDataShapeCheck:
                 "value": [1, 2, 3, 4],
             }
         )
-        config = self._make_config()
+        config = self._make_config(timestamp_format="%m/%d/%Y")
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
@@ -1168,6 +1169,18 @@ class TestConstantColumnCheck:
         df = pd.DataFrame({"a": [1, 1, 1], "b": [1, 2, 3]})
         issues = ConstantColumnCheck().run(make_ctx(config=SafeSynthesizerParameters(), data=df))
         assert any(i.code == "constant_column" for i in issues)
+
+    def test_counts_come_from_the_dataset_profile(self):
+        """The profile counts the full input, so a column constant only in the training split is not flagged."""
+        full = pd.DataFrame({"a": ["x", "x", "y"], "b": ["1", "1", "1"]})
+        _, profile = read_columns(full, from_text=True)
+        training = full.head(2)
+        issues = ConstantColumnCheck().run(
+            make_ctx(config=SafeSynthesizerParameters(), data=training, dataset_profile=profile)
+        )
+        assert [i.message for i in issues if i.code == "constant_column"] == [
+            "Column 'b' has only 1 unique value — consider dropping it or verifying the data."
+        ]
 
 
 @pytest.mark.unit

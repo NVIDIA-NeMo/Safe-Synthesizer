@@ -101,7 +101,10 @@ def check_enum_type(
     if max_singletons is None:
         max_singletons = len(series) ** SCHEMA_ENUM_MAX_SINGLETONS_EXP
 
-    value_counts = series.value_counts(dropna=False)
+    try:
+        value_counts = series.value_counts(dropna=False)
+    except TypeError:
+        return None  # lists and dicts, as NESTED columns hold, are never an enum
 
     is_enum = value_counts.count() <= max_distinct and (value_counts == 1).sum() <= max_singletons
 
@@ -132,7 +135,10 @@ def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LE
         col_schema = check_enum_type(series) or {}
 
         if not col_schema:
-            col_types = [JSON_TYPE_MAP.get(t, "string") for t in series.apply(lambda x: type(x).__name__).unique()]
+            # Missing values are typed as "null" below; nullable columns would otherwise report pd.NA as a string.
+            col_types = [
+                JSON_TYPE_MAP.get(t, "string") for t in series.dropna().apply(lambda x: type(x).__name__).unique()
+            ]
 
             col_types = list(set(col_types))
 

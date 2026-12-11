@@ -741,10 +741,10 @@ safe-synthesizer-artifacts/
         │   ├── evaluation_report.html
         │   └── evaluation_metrics.json         # machine-readable metrics
         ├── dataset/
-        │   ├── training.csv
-        │   ├── test.csv
+        │   ├── training.parquet
+        │   ├── test.parquet
         │   ├── validation.csv                  # when training.validation_ratio > 0
-        │   └── transformed_training.csv        # when PII replacement transforms the data
+        │   └── transformed_training.parquet    # when PII replacement transforms the data
         └── logs/
             └── <phase>.jsonl                   # e.g. end_to_end.jsonl or train.jsonl
 ```

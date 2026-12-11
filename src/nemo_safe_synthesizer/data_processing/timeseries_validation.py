@@ -312,14 +312,19 @@ def _validate_elapsed_seconds_column(column: pd.Series, timestamp_col: str) -> N
         )
 
 
-def _infer_and_convert_timestamp_format(
+def _convert_timestamps(
     df: pd.DataFrame,
     ts_config: TimeSeriesParameters,
 ) -> tuple[pd.DataFrame, str]:
-    """Infer or validate timestamp format and return a converted copy."""
+    """Return the data with the timestamp column as datetimes, and the format training writes it with.
+
+    A job keeps a DATETIME timestamp column as datetimes, so they are used as they are. Only a
+    timestamp column of text, which value type detection didn't read as dates, is parsed, with
+    the ``timestamp_format`` the user set.
+    """
     if len(df) == 0:
         raise TimeSeriesDataValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED, "Cannot infer timestamp format from empty DataFrame"
+            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED, "Cannot read timestamps from an empty DataFrame"
         )
 
     timestamp_col = ts_config.timestamp_column
@@ -331,39 +336,44 @@ def _infer_and_convert_timestamp_format(
 
     first_timestamp = df[timestamp_col].iloc[0]
     timestamp_format = ts_config.timestamp_format
-    user_provided_format = timestamp_format is not None
 
-    if timestamp_format is None:
-        timestamp_format = guess_datetime_format(str(first_timestamp))
+    if pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
         if timestamp_format is None:
             raise TimeSeriesParameterValidationError(
                 TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-                f"Could not infer timestamp format from column '{timestamp_col}' "
-                f"(first value: '{first_timestamp}'). "
-                f"If the column contains numeric elapsed time values, set timestamp_format='elapsed_seconds'. "
-                f"Otherwise, provide an explicit timestamp_format (e.g. '%Y-%m-%d %H:%M:%S').",
+                f"Timestamp column '{timestamp_col}' holds datetimes but has no timestamp_format to write them "
+                f"with. Set timestamp_format (e.g. '%Y-%m-%d %H:%M:%S').",
             )
-        ts_config.timestamp_format = timestamp_format
-    else:
-        try:
-            datetime.strptime(str(first_timestamp), timestamp_format)
-        except ValueError as exc:
-            inferred_format = guess_datetime_format(str(first_timestamp))
-            suggestion = f" Did you mean: '{inferred_format}'?" if inferred_format is not None else ""
-            raise TimeSeriesParameterValidationError(
-                TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-                f"Provided timestamp_format '{timestamp_format}' does not match the data. "
-                f"First timestamp value: '{first_timestamp}'.{suggestion}",
-            ) from exc
+        return df, timestamp_format
+
+    if timestamp_format is None:
+        # A job sets the format from the dataset profile (``SafeSynthesizer._use_profile_timestamp_format``)
+        # when value type detection read the column as dates, so no format here means it didn't.
+        raise TimeSeriesParameterValidationError(
+            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
+            f"Timestamp column '{timestamp_col}' was not read as dates or times "
+            f"(first value: '{first_timestamp}'). "
+            f"If the column contains numeric elapsed time values, set timestamp_format='elapsed_seconds'. "
+            f"Otherwise, set timestamp_format to the column's format (e.g. '%Y-%m-%d %H:%M:%S').",
+        )
+    try:
+        datetime.strptime(str(first_timestamp), timestamp_format)
+    except ValueError as exc:
+        inferred_format = guess_datetime_format(str(first_timestamp))
+        suggestion = f" Did you mean: '{inferred_format}'?" if inferred_format is not None else ""
+        raise TimeSeriesParameterValidationError(
+            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
+            f"Provided timestamp_format '{timestamp_format}' does not match the data. "
+            f"First timestamp value: '{first_timestamp}'.{suggestion}",
+        ) from exc
 
     df[timestamp_col] = pd.to_datetime(df[timestamp_col], format=timestamp_format, errors="coerce")
 
     nat_count = int(df[timestamp_col].isna().sum())
     if nat_count > 0:
-        format_source = "provided" if user_provided_format else "inferred"
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
-            f"Failed to parse {nat_count} timestamp values using {format_source} format "
+            f"Failed to parse {nat_count} timestamp values using format "
             f"'{timestamp_format}'. Please check your data or provide a valid timestamp_format.",
         )
 
@@ -597,7 +607,7 @@ def _inspect_time_series_data(
 
     if not is_elapsed_time:
         ts_config_copy = ts_config.model_copy(update={"timestamp_column": timestamp_col})
-        working_df, timestamp_format = _infer_and_convert_timestamp_format(working_df, ts_config_copy)
+        working_df, timestamp_format = _convert_timestamps(working_df, ts_config_copy)
 
     working_df = _sort_by_group_and_timestamp(working_df, group_by_col, timestamp_col)
     if tolerate_interval_mismatch:

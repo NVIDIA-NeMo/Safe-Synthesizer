@@ -1,13 +1,49 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared helpers for deterministic time-series row ordering."""
+"""Shared helpers for deterministic time-series row ordering and timestamp text."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pandas as pd
 
-__all__ = ["stable_sort_within_groups", "unused_column_name"]
+if TYPE_CHECKING:
+    from ..config.time_series import TimeSeriesParameters
+
+__all__ = ["stable_sort_within_groups", "timestamps_as_text", "unused_column_name"]
+
+
+def timestamps_as_text(df: pd.DataFrame, time_series: TimeSeriesParameters) -> pd.DataFrame:
+    """Return ``df`` with a datetime time-series timestamp column written with ``timestamp_format``.
+
+    A job keeps the timestamp column of a time series as datetimes, so time-series validation
+    reads it without parsing; every other DATETIME column is text. Training writes the
+    timestamps as text with this format, so steps that measure the training text, such as
+    autoconfig's token estimate and preflight's token budget, measure this view.
+
+    Args:
+        df: Records whose timestamp column may hold datetimes.
+        time_series: The time-series settings, which name the timestamp column and its format.
+
+    Returns:
+        ``df`` itself when there is nothing to write, otherwise a copy with the timestamp column
+        as text.
+    """
+    column = time_series.timestamp_column
+    timestamp_format = time_series.timestamp_format
+    if (
+        not time_series.is_timeseries
+        or column is None
+        or column not in df.columns
+        or timestamp_format in (None, "elapsed_seconds")
+        or not pd.api.types.is_datetime64_any_dtype(df[column])
+    ):
+        return df
+    result = df.copy(deep=False)
+    result[column] = df[column].dt.strftime(timestamp_format)
+    return result
 
 
 def unused_column_name(preferred: str, columns: list[str]) -> str:

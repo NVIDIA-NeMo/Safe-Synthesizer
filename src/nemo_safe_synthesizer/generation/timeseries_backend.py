@@ -22,6 +22,7 @@ from vllm.sampling_params import SamplingParams
 
 from .. import utils
 from ..config import SafeSynthesizerParameters
+from ..data_processing.dataset_profile import apply_value_types, format_for_output
 from ..data_processing.record_utils import ParsedRecord, _parse_timestamp_to_seconds
 from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, LOG_DASHES, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
@@ -446,6 +447,9 @@ class TimeseriesBackend(VllmBackend):
             df = batches.to_dataframe(self.columns, max_num_records=max_records)
             # Sort by group and timestamp for consistent output
             df = self._sort_dataframe(df)
+            if self._dataset_profile is not None:
+                # Written like the final output: dates and decimals with the input's patterns.
+                df = format_for_output(apply_value_types(df, self._dataset_profile), self._dataset_profile)
         except Exception:
             logger.exception(f"Failed to build DataFrame for {snapshot.label}% snapshot")
             return

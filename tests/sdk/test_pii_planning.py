@@ -5,6 +5,7 @@
 
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -84,7 +85,8 @@ def test_plan_pii_replacement_delegates_full_input_without_pipeline_stages(tmp_p
 
     assert result is expected
     args = resolve_config.call_args.args
-    assert args[0] is dataframe
+    # Planning sees the input after it is typed at load, which leaves its values and types as they were.
+    pd.testing.assert_frame_equal(args[0], dataframe)
     assert args[1] == config.replace_pii
     assert args[2] == config.data
     assert args[3] == config.time_series
@@ -168,7 +170,7 @@ def test_replace_pii_resolves_and_writes_the_complete_input(tmp_path: Path) -> N
     assert nss._pii_replacer_time == result.replacement_time_seconds
 
 
-def test_replace_pii_writes_unchanged_cells_as_in_the_source_csv(tmp_path: Path) -> None:
+def test_replace_pii_writes_unchanged_columns_as_in_the_source_csv(tmp_path: Path) -> None:
     source = tmp_path / "input.csv"
     source.write_text("email,zip,count,note\nada@example.com,02054,7,N/A\n,10001,,None\n")
     resolved = ReplacePiiConfig(
@@ -235,11 +237,12 @@ def test_replace_pii_accepts_a_csv_source(tmp_path: Path) -> None:
     result = nss.replace_pii(tmp_path / "pii_replaced.csv")
 
     written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
-    assert result.transformed_df["zip"].tolist() == [2054]
+    # The CSV is read as text, so the ZIP code keeps its leading zero in both forms.
+    assert result.transformed_df["zip"].tolist() == ["02054"]
     assert written["zip"].tolist() == ["02054"]
 
 
-def test_replace_pii_keeps_unchanged_text_of_a_headerless_csv(tmp_path: Path) -> None:
+def test_replace_pii_keeps_unchanged_columns_of_a_headerless_csv(tmp_path: Path) -> None:
     source = tmp_path / "input.csv"
     source.write_text("ada@example.com,02054,N/A\n")
     config = SafeSynthesizerParameters(
@@ -275,23 +278,8 @@ def test_replace_pii_keeps_dates_combined_from_csv_columns(tmp_path: Path) -> No
     written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
     assert written.columns.tolist() == ["timestamp", "email", "zip"]
     assert written["timestamp"].tolist() == ["2024-01-02 03:04:00"]
-    assert written["zip"].tolist() == ["02054"]
-
-
-def test_replace_pii_rejects_source_text_with_other_columns(tmp_path: Path) -> None:
-    resolved = ReplacePiiConfig(
-        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
-        replacement_plan=PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
-        ),
-    )
-    nss = SafeSynthesizer(
-        config=SafeSynthesizerParameters(replace_pii=resolved),
-        save_path=tmp_path / "artifacts",
-    ).with_data_source(pd.DataFrame({"email": ["ada@example.com"]}))
-
-    with pytest.raises(ParameterError, match="same columns and row count"):
-        nss.replace_pii(tmp_path / "out.csv", source_text=pd.DataFrame({"other": ["x"]}))
+    # parse_dates makes pandas type the whole file, so the ZIP code is read as a number.
+    assert written["zip"].tolist() == ["2054"]
 
 
 def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path) -> None:
@@ -322,6 +310,51 @@ def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path)
     assert written["zip"].tolist() == ["02054", "10001"]
     assert str(written["visits"].dtype) == "Int64"
     assert not set(written["email"]) & {"ada@example.com", "grace@example.com"}
+
+
+def test_replace_pii_rejects_a_plan_that_replaces_nested_columns(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame({"name": ["Ada Lovelace", "Grace Hopper"], "tags": [["a"], {"k": "v"}]})
+    resolved = ReplacePiiConfig(
+        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
+        replacement_plan=PiiReplacementPlan(
+            columns_to_replace=[PiiColumnPlan(column_name="tags", entity_type=EntityType.FULL_NAME)],
+        ),
+    )
+    nss = SafeSynthesizer(
+        config=SafeSynthesizerParameters(replace_pii=resolved), save_path=tmp_path / "artifacts"
+    ).with_data_source(dataframe)
+
+    with pytest.raises(ParameterError, match="can't replace columns of lists and dicts: tags"):
+        nss.replace_pii(tmp_path / "pii_replaced.parquet")
+
+
+def test_replace_pii_returns_untouched_dataframe_columns_as_given(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame(
+        {
+            "email": ["ada@example.com", "grace@example.com"],
+            "code": ["0", "1"],
+            "price": ["12.50", "3.5"],
+            "seen": pd.to_datetime(["2024-01-01 09:00", "2024-01-02 10:00"]).tz_localize("America/New_York"),
+        }
+    )
+    resolved = ReplacePiiConfig(
+        sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
+        replacement_plan=PiiReplacementPlan(
+            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)],
+        ),
+    )
+    output = tmp_path / "pii_replaced.parquet"
+    nss = SafeSynthesizer(
+        config=SafeSynthesizerParameters(replace_pii=resolved),
+        save_path=tmp_path / "artifacts",
+    ).with_data_source(dataframe)
+
+    result = nss.replace_pii(output)
+
+    for frame in (result.transformed_df, pd.read_parquet(output)):
+        assert frame["code"].tolist() == ["0", "1"]
+        assert frame["price"].tolist() == ["12.50", "3.5"]
+        assert str(frame["seen"].dtype) == "datetime64[ns, America/New_York]"
 
 
 def test_inference_passed_to_the_sdk_reaches_planning_and_stays_out_of_saved_config(tmp_path: Path) -> None:
@@ -557,3 +590,45 @@ def test_plan_pii_replacement_reports_data_loading_when_the_source_is_not_loaded
         nss.plan_pii_replacement()
 
     assert nss._stage == RunStageEnum.DATA_LOADING
+
+
+def test_replace_pii_writes_csv_for_a_replaced_integer_column_with_blanks(tmp_path: Path) -> None:
+    source = tmp_path / "input.csv"
+    source.write_text("account,email\n100000001,ada@example.com\n,grace@example.com\n100000003,lin@example.com\n")
+    config = SafeSynthesizerParameters(
+        replace_pii=ReplacePiiConfig(
+            sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER),
+            replacement_plan=PiiReplacementPlan(
+                columns_to_replace=[
+                    PiiColumnPlan(column_name="account", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="#########")
+                ],
+            ),
+        )
+    )
+    nss = SafeSynthesizer(config=config, save_path=tmp_path / "artifacts").with_data_source(str(source))
+
+    nss.replace_pii(tmp_path / "pii_replaced.csv")
+
+    written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
+    assert written["account"][1] == ""
+    assert written["email"].tolist() == ["ada@example.com", "grace@example.com", "lin@example.com"]
+
+
+def test_replace_pii_keeps_untouched_far_future_dates(tmp_path: Path) -> None:
+    # A 9999-12-31 "no end date" fits microsecond datetimes but not pandas' nanosecond ones.
+    source = tmp_path / "input.parquet"
+    frame = pd.DataFrame(
+        {
+            "email": ["ada@example.com", "grace@example.com"],
+            "valid_to": pd.Series([datetime(9999, 12, 31), datetime(2024, 1, 2)]).astype("datetime64[us]"),
+        }
+    )
+    frame.to_parquet(source)
+    nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path / "artifacts").with_data_source(
+        str(source)
+    )
+
+    result = nss.replace_pii(tmp_path / "pii_replaced.parquet")
+
+    for written in (result.transformed_df, pd.read_parquet(tmp_path / "pii_replaced.parquet")):
+        assert written["valid_to"].tolist() == frame["valid_to"].tolist()

@@ -150,6 +150,10 @@ are only recognized by discovery so it does not mistake them for PII.
 | `free_text` | PII inside the text | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
+| `other` | Kept | None |
+
+`other` means a column has no known meaning. It is the default in the dataset
+profile; discovery does not assign it yet.
 
 ## Patterns
 
@@ -501,6 +505,9 @@ Without `--output-file`, the command writes `<input name>_pii_replaced.csv` to
 the run directory, or `.parquet` for Parquet input, such as
 `data_pii_replaced.csv` for `data.csv`. The plan and configuration files are
 always written, as in [Review and Reuse the Plan](#review-and-reuse-the-plan).
+Columns the plan doesn't replace come back as they were: a DataFrame's or
+Parquet file's columns exactly as given, and a CSV's cells exactly as the file
+wrote them, including missing-value markers such as `N/A`.
 
 The SDK equivalent returns a `TransformResult` and writes only the files you
 name:

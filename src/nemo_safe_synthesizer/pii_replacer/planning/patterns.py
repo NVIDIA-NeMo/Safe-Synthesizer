@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from ...config.replace_pii import ENTITY_BY_TYPE, EntityType, PatternSyntax
+from ...data_processing.actions.dates import strftime_extra
 from ...errors import InternalError, ParameterError
 
 __all__ = [
@@ -435,7 +436,7 @@ def describe_pattern(entity_type: EntityType, pattern: str) -> tuple[tuple[str, 
     """
     syntax = ENTITY_BY_TYPE[entity_type].pattern_syntax
     if syntax is PatternSyntax.STRFTIME:
-        return ((pattern, f"a date such as {_STRFTIME_EXAMPLE.strftime(pattern)}"),)
+        return ((pattern, f"a date such as {strftime_extra(_STRFTIME_EXAMPLE, pattern)}"),)
     symbols: dict[str, str] = {}
     if syntax is PatternSyntax.NAME_PARTS:
         for match in _NAME_PART_PATTERN.finditer(pattern):

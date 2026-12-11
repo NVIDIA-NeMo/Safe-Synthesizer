@@ -33,6 +33,14 @@ from .privacy_metric_utils import divide_tabular_text, embed_text, find_text_fie
 logger = get_logger(__name__)
 
 
+def _nominal_columns(df: pd.DataFrame) -> list[str]:
+    """Return the columns the attack treats as labels, compared by exact match.
+
+    Dates count as labels, as they did when evaluation read them as text.
+    """
+    return df.select_dtypes(include=["object", "category", "bool", "datetime", "datetimetz"]).columns.tolist()
+
+
 class AttributeInferenceProtection(Component):
     """Attribute Inference Protection privacy metric.
 
@@ -72,7 +80,7 @@ class AttributeInferenceProtection(Component):
         synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
 
-        nominal_columns = df.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
+        nominal_columns = _nominal_columns(df)
         numeric_columns = []
         for column in training_df.columns:
             if column not in nominal_columns:
@@ -100,7 +108,7 @@ class AttributeInferenceProtection(Component):
         synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
 
-        nominal_columns = df.select_dtypes(include=["object", "category", "bool"]).columns.tolist()
+        nominal_columns = _nominal_columns(df)
         numeric_columns = []
         for column in training_df.columns:
             if column not in nominal_columns:
@@ -368,7 +376,7 @@ class AttributeInferenceProtection(Component):
             np.random.shuffle(qi_combos)
 
             # Calculate nominal and numeric columns
-            nominal_columns = list(training_df.select_dtypes(include=["object", "category", "bool"]).columns)
+            nominal_columns = _nominal_columns(training_df)
             numeric_columns = [column for column in training_df.columns if column not in nominal_columns]
 
             # Now separate out the text columns from the nominal

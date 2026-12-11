@@ -3703,6 +3703,7 @@ wheels = [
 name = "nemo-safe-synthesizer"
 source = { editable = "." }
 dependencies = [
+    { name = "babel" },
     { name = "colorama" },
     { name = "httpx" },
     { name = "huggingface-hub", version = "1.17.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
@@ -3829,6 +3830,8 @@ engine = [
     { name = "phonenumbers" },
     { name = "plotly" },
     { name = "prv-accountant" },
+    { name = "pyarrow", version = "23.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or platform_machine != 'x86_64' or sys_platform != 'linux'" },
+    { name = "pyarrow", version = "26.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "python-stdnum" },
     { name = "range-regex" },
     { name = "regex" },
@@ -3896,6 +3899,7 @@ requires-dist = [
     { name = "accelerate", marker = "extra == 'cu129'", specifier = ">=1.15.0" },
     { name = "accelerate", marker = "extra == 'cu130'", specifier = ">=1.15.0" },
     { name = "anyascii", marker = "extra == 'engine'" },
+    { name = "babel", specifier = ">=2.14.0" },
     { name = "bitsandbytes", marker = "extra == 'cpu'", specifier = ">=0.46.1" },
     { name = "bitsandbytes", marker = "extra == 'cu129'", specifier = ">=0.46.1" },
     { name = "bitsandbytes", marker = "extra == 'cu130'", specifier = ">=0.46.1" },
@@ -3956,6 +3960,7 @@ requires-dist = [
     { name = "phonenumbers", marker = "extra == 'engine'", specifier = ">=8.13" },
     { name = "plotly", marker = "extra == 'engine'" },
     { name = "prv-accountant", marker = "extra == 'engine'" },
+    { name = "pyarrow", marker = "extra == 'engine'", specifier = ">=21.0.0" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.12.5" },
     { name = "pydantic-settings", specifier = ">=2.14.2" },
     { name = "python-stdnum", marker = "extra == 'engine'" },

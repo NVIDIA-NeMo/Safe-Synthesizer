@@ -287,3 +287,45 @@ def test_typed_file_extensions_ignore_letter_case(tmp_path):
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["zip"].tolist() == ["02054"]
+
+
+def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
+    path = tmp_path / "prices.csv"
+    path.write_text("price;qty\n1,5;1.000\n2,25;20\n")
+    builder = ConfigBuilder().with_data_source(str(path))
+
+    builder._resolve_datasource(sep=";", decimal=",", thousands=".")
+
+    assert isinstance(builder._data_source, pd.DataFrame)
+    assert builder._data_source["price"].tolist() == [1.5, 2.25]
+    assert builder._data_source["qty"].tolist() == [1000, 20]
+
+
+def test_profile_timestamp_format_survives_a_config_rebuild(tmp_path):
+    from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
+
+    dataframe = pd.DataFrame({"day": ["01/02/2024", "13/02/2024", "14/02/2024"], "value": ["1", "2", "3"]})
+    builder = (
+        SafeSynthesizer(save_path=tmp_path)
+        .with_data_source(dataframe)
+        .with_time_series(is_timeseries=True, timestamp_column="day")
+    )
+    builder.resolve()
+    builder._use_profile_timestamp_format()
+
+    # PII planning calls resolve() again, which rebuilds the config from its sections.
+    builder.resolve()
+
+    assert builder._nss_config is not None
+    assert builder._nss_config.time_series.timestamp_format == "%d/%m/%Y"
+
+
+def test_csv_na_filter_false_keeps_empty_cells_as_values(tmp_path):
+    path = tmp_path / "notes.csv"
+    path.write_text("note,n\nhello,1\n,2\n")
+    builder = ConfigBuilder().with_data_source(str(path))
+
+    builder._resolve_datasource(na_filter=False)
+
+    assert isinstance(builder._data_source, pd.DataFrame)
+    assert builder._data_source["note"].tolist() == ["hello", ""]

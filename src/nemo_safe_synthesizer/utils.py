@@ -22,6 +22,7 @@ import pandas as pd
 from pandas import DataFrame
 from typing_extensions import TypeIs
 
+from .data_processing.record_utils import dataset_to_pandas
 from .data_processing.stats import Statistics
 from .observability import get_logger
 
@@ -170,41 +171,6 @@ def round_number_if_float(number: int | float, precision: int = 3) -> int | floa
     return round(number, precision) if isinstance(number, float) else number
 
 
-def smart_read_table(df_or_path: str | Path | pd.DataFrame) -> pd.DataFrame:
-    """Load tabular data from a file path, or return an existing DataFrame.
-
-    Supported formats: CSV, JSON, JSONL, and Parquet.
-
-    Args:
-        df_or_path: A ``DataFrame`` (returned as-is), or a path to a
-            ``.csv``, ``.json``, ``.jsonl``, or ``.parquet`` file.
-
-    Returns:
-        The loaded (or passed-through) ``DataFrame``.
-
-    Raises:
-        ValueError: If the file extension is not supported.
-    """
-    if isinstance(df_or_path, pd.DataFrame):
-        return df_or_path
-
-    path = str(df_or_path)
-    if path.endswith(".csv"):
-        df = pd.read_csv(path)
-    elif path.endswith(".json"):
-        try:
-            df = pd.read_json(path)
-        except Exception:
-            df = pd.read_json(path, lines=True, orient="records")
-    elif path.endswith(".jsonl"):
-        df = pd.read_json(path, lines=True, orient="records")
-    elif path.endswith(".parquet"):
-        df = pd.read_parquet(path)
-    else:
-        raise ValueError(f"Unsupported file type: {path}")
-    return df
-
-
 def time_function(func: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator to log the time taken by a function to execute."""
 
@@ -243,7 +209,7 @@ def grouped_train_test_split(
         failure.
     """
     # Convert to pandas for group operations
-    df = dataset.to_pandas()
+    df = dataset_to_pandas(dataset)
     assert isinstance(df, pd.DataFrame)
     # importing like this to avoid a dep for testing on the sdk side
     from .holdout import holdout as nss_holdout

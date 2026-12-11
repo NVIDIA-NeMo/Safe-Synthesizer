@@ -11,6 +11,8 @@ from random import Random
 
 import dateparser
 
+from ...data_processing.actions.dates import strftime_extra, strptime_extra
+
 __all__ = ["birth_date_is_supported", "random_birth_date", "shift_birth_date"]
 
 _YEAR_FIRST_PATTERNS = ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d")
@@ -85,7 +87,7 @@ def shift_birth_date(original: str, pattern: str | None, rng: Random, *, locale:
         return original
     shifted = parsed.value + timedelta(days=_shift_days(rng))
     if parsed.output_pattern is not None:
-        return shifted.strftime(parsed.output_pattern)
+        return strftime_extra(shifted, parsed.output_pattern)
     return shifted.date().isoformat()
 
 
@@ -113,14 +115,14 @@ def random_birth_date(pattern: str | None, rng: Random) -> str:
     value = _RANDOM_BIRTH_DATE_START + timedelta(days=rng.randrange(_RANDOM_BIRTH_DATE_DAYS + 1))
     if pattern is None:
         return value.isoformat()
-    return datetime.combine(value, time(), tzinfo=UTC).strftime(pattern)
+    return strftime_extra(datetime.combine(value, time(), tzinfo=UTC), pattern)
 
 
 def _parse_birth_date(original: str, pattern: str | None, locale: str) -> _ParsedBirthDate | None:
     """Return the parsed date and the format to write its replacement in, or ``None`` if no format fits."""
     if pattern is not None:
         try:
-            return _ParsedBirthDate(datetime.strptime(original, pattern), pattern)
+            return _ParsedBirthDate(strptime_extra(original, pattern), pattern)
         except ValueError:
             pass
 

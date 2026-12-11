@@ -52,7 +52,7 @@ Located in `src/nemo_safe_synthesizer/config/time_series.py`, this configuration
 | `is_timeseries` | `bool` | `False` | Master switch to enable time series mode. When enabled, `timestamp_column` or `timestamp_interval_seconds` must be provided. |
 | `timestamp_column` | `str \| None` | `None` | Name of the column containing timestamps. Required when `is_timeseries=True` unless `timestamp_interval_seconds` is provided. |
 | `timestamp_interval_seconds` | `int \| None` | `None` | Asserted positive whole-number interval in seconds between consecutive timestamps. A mismatch with the data is an error (`timestamp_interval_mismatch`). If not provided, it is inferred from the data when consistent. |
-| `timestamp_format` | `str \| None` | `None` | Format string for parsing timestamps (e.g., `"%Y-%m-%d %H:%M:%S"`) or `"elapsed_seconds"` for numeric timestamps. If not provided, will be inferred from the data. |
+| `timestamp_format` | `str \| None` | `None` | Format string for parsing timestamps (e.g., `"%Y-%m-%d %H:%M:%S"`) or `"elapsed_seconds"` for numeric timestamps. If not provided, the format found at load (the dataset profile's pattern) is used. |
 | `start_timestamp` | `str \| int \| None` | `None` | Deterministic mode only: start timestamp for generation, resolved from the common first timestamp of all groups. |
 | `stop_timestamp` | `str \| int \| None` | `None` | Deterministic mode only: stop timestamp for generation, resolved from the common last timestamp of all groups. |
 
@@ -165,11 +165,12 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
    - Data is always sorted by group column first, then by timestamp within each group.
    - Even ungrouped data follows this pattern (using the pseudo-group column).
 
-5. Format Inference and Conversion
-   - If `timestamp_format` is not provided, attempts to infer the datetime format using `guess_datetime_format()`.
+5. Format Check and Conversion
+   - If `timestamp_format` is not provided, the format found at load is used: the SDK copies the dataset profile's pattern for the timestamp column into the config. A column the profile didn't read as dates raises an error asking for `timestamp_format`.
    - Special format `"elapsed_seconds"` indicates integer elapsed time (not datetime).
-   - Validates user-provided format matches the actual data.
-   - Converts timestamp column to datetime for processing (then back to string format).
+   - A timestamp column the profile read as dates reaches validation as datetimes: the SDK keeps it as datetimes while every other date column is text, so validation uses the values without parsing them.
+   - A text timestamp column with a user-provided `timestamp_format` is parsed with that format, which must match the data.
+   - Training writes the timestamps back as text with `timestamp_format`. Autoconfig's token estimate and preflight's token budget measure that text (`timestamps_as_text`).
 
 6. Interval Inference and Validation
    - Collects timestamp statistics for each group.
@@ -534,7 +535,7 @@ time_series:
   is_timeseries: true
   timestamp_column: Timestamp
   timestamp_interval_seconds: null  # Will be inferred
-  timestamp_format: null            # Will be inferred
+  timestamp_format: null            # Taken from the dataset profile
   start_timestamp: null             # From data
   stop_timestamp: null              # From data
 

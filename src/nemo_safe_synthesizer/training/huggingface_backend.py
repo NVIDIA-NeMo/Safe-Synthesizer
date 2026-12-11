@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import redirect_stdout
 from functools import partial
 from pathlib import Path
@@ -38,11 +39,15 @@ from transformers.trainer_pt_utils import get_model_param_count
 from transformers.utils.quantization_config import QuantizationConfigMixin
 
 from .. import utils
-from ..cli.artifact_structure import BoundDir
+from ..cli.artifact_structure import BoundDir, Workdir
 from ..config.autoconfig import AutoConfigResolver
+from ..config.columns import ValueType
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
+from ..data_processing.dataset_profile import read_saved_profile
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
+from ..data_processing.record_utils import dataset_to_pandas
+from ..data_processing.timeseries_utils import timestamps_as_text
 from ..defaults import (
     DEFAULT_VALID_RECORD_EVAL_BATCH_SIZE,
     EVAL_STEPS,
@@ -120,6 +125,7 @@ class HuggingFaceBackend(TrainingBackend):
         self.trainer_type: type[Trainer] | partial[OpacusDPTrainer] = Trainer
         self.model_loader_type = AutoModelForCausalLM
         self.training_output_dir = Path(self.workdir.train.cache)
+        self._json_columns: list[str] = []
         self.model_ref = ModelRef.parse(self.params.training.pretrained_model)
         self.autoconfig = AutoConfig.from_pretrained(
             self.model_ref.target(),
@@ -671,6 +677,7 @@ class HuggingFaceBackend(TrainingBackend):
             cache_file_path=self.training_output_dir,
             is_timeseries=self.params.time_series.is_timeseries,
             timestamp_column=self.params.time_series.timestamp_column,
+            json_columns=self._json_columns,
         )
 
     @traced_user("log_dataset_statistics")
@@ -710,11 +717,11 @@ class HuggingFaceBackend(TrainingBackend):
         if self.training_dataset is None:
             raise DataError("training_dataset must be set before preparing training data")
 
-        training_df = self.training_dataset.to_pandas()
-        if not isinstance(training_df, pd.DataFrame):
-            raise DataError("Expected DataFrame from to_pandas(), got an iterator")
+        training_df = dataset_to_pandas(self.training_dataset)
 
-        self.params = AutoConfigResolver(training_df, self.params).resolve()
+        self.params = AutoConfigResolver(
+            timestamps_as_text(training_df, self.params.time_series), self.params
+        ).resolve()
 
         # Process time series data (sort by timestamp, infer intervals, etc.)
         training_df = self._process_timeseries(training_df)
@@ -726,6 +733,10 @@ class HuggingFaceBackend(TrainingBackend):
         hf_dataset = Dataset.from_pandas(training_df, preserve_index=False)
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
         schema_df = training_df.drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
+        # NESTED columns hold JSON text; the schema describes the arrays and objects the records hold.
+        self._json_columns = _nested_columns(self.workdir, schema_df.columns)
+        for name in self._json_columns:
+            schema_df[name] = schema_df[name].map(json.loads, na_action="ignore")
         self.dataset_schema = make_json_schema(schema_df)
         self.training_df = training_df
         self.test_df = test_df
@@ -957,3 +968,12 @@ def compute_metrics(eval_preds: EvalPrediction) -> dict[str, float]:
         )
 
     return metrics
+
+
+def _nested_columns(workdir: Workdir, columns: Iterable[object]) -> list[str]:
+    """Return the NESTED columns among ``columns``, from the dataset profile saved with the training split."""
+    profile = read_saved_profile(workdir.source_dataset.training)
+    if profile is None:
+        return []
+    names = {str(name) for name in columns}
+    return [column.name for column in profile.columns if column.value_type == ValueType.NESTED and column.name in names]

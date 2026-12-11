@@ -364,7 +364,7 @@ change between releases.
 | `time_series.is_timeseries` | `false` | Enable time series mode | Enable for datasets with sequential time-ordered records |
 | `time_series.timestamp_column` | `null` | Timestamp field | Required unless an interval is provided |
 | `time_series.timestamp_interval_seconds` | `null` | Interval in seconds; must match the data when set | Required without a timestamp field; leave unset for irregular intervals |
-| `time_series.timestamp_format` | `null` | strftime or `"elapsed_seconds"` | Leave `null` to infer |
+| `time_series.timestamp_format` | `null` | strftime or `"elapsed_seconds"` | Leave `null` to use the format found at load |
 | `time_series.start_timestamp` | `null` | Override start timestamp for all groups (inferred from data if `null`) | Leave `null` to infer from data |
 | `time_series.stop_timestamp` | `null` | Override stop timestamp for all groups (inferred from data if `null`) | Leave `null` to infer from data |
 
