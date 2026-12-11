@@ -20,11 +20,12 @@ from ...config.replace_pii import (
     PiiReplacementPlan,
 )
 from ...data_processing.actions.dates import strftime_extra, strptime_extra
+from ...data_processing.character_masks import compile_character_mask
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
 from ..replacement.collisions import all_distinct
 from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES, MaskSpace
-from .patterns import compile_character_mask, compile_name_pattern
+from .patterns import compile_name_pattern
 
 logger = get_logger(__name__)
 
