@@ -277,6 +277,10 @@ class VllmBackend(GeneratorBackend):
         hf_overrides = _build_rope_hf_overrides(self.model_metadata)
 
         with heartbeat("Model loading", logger_name=__name__, model=self.config.training.pretrained_model):
+            # Seed the engine RNG at init. Setting a distinct generation.seed per run lets
+            # multiple generation runs from the same adapter produce different rows, which
+            # minimizes duplicates across batches. Unset falls back to vLLM's default (0).
+            engine_seed = self.config.generation.seed if self.config.generation.seed is not None else 0
             self.llm = vLLM(
                 model=model_ref.target(),
                 gpu_memory_utilization=max_vram,
@@ -287,6 +291,7 @@ class VllmBackend(GeneratorBackend):
                 attention_config=attention_config,
                 trust_remote_code=model_ref.trust_remote_code,
                 hf_overrides=hf_overrides,
+                seed=engine_seed,
             )
 
         # Cache the engine's *effective* runtime config once at init. Read by
