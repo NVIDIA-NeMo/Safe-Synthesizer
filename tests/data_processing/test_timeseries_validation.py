@@ -30,7 +30,7 @@ def _elapsed_seconds(column: str = "ts") -> dict[str, dict[str, str]]:
 def _routing_config() -> SafeSynthesizerParameters:
     return SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns=_elapsed_seconds(),
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -77,7 +77,7 @@ def test_routing_treats_order_column_with_interval_as_timestamp():
 
     assert decision is not None
     assert decision.use_flexible_timeseries is False
-    assert config.data.time_series.timestamp_column == "event"
+    assert config.data.timestamp_column == "event"
 
 
 def test_routing_uses_flexible_timeseries_and_reports_all_shape_mismatches():
@@ -136,7 +136,7 @@ def test_routing_rejects_asserted_interval_mismatch():
         }
     )
     config = _routing_config()
-    config.data.time_series.timestamp_interval_seconds = 30
+    config.data.timestamp_interval_seconds = 30
 
     with pytest.raises(TimeSeriesDataValidationError) as exc_info:
         resolve_timeseries_routing(data, config)
@@ -154,7 +154,7 @@ def test_routing_with_asserted_interval_still_routes_differing_lengths_to_flexib
         }
     )
     config = _routing_config()
-    config.data.time_series.timestamp_interval_seconds = 60
+    config.data.timestamp_interval_seconds = 60
 
     decision = resolve_timeseries_routing(data, config)
 
@@ -174,7 +174,7 @@ def test_validate_source_data_names_the_group_with_unsupported_spacing():
         }
     )
     config = _routing_config()
-    config.data.time_series.timestamp_interval_seconds = 60
+    config.data.timestamp_interval_seconds = 60
 
     with pytest.raises(TimeSeriesDataValidationError, match="in group 'B'"):
         validate_timeseries_source_data(data, config)
@@ -189,7 +189,7 @@ def test_validate_source_data_reports_asserted_interval_without_routing():
         }
     )
     config = _routing_config()
-    config.data.time_series.timestamp_interval_seconds = 60
+    config.data.timestamp_interval_seconds = 60
     before = config.model_dump()
 
     with pytest.raises(TimeSeriesDataValidationError) as exc_info:
@@ -321,7 +321,7 @@ def test_validate_timeseries_data_reports_timestamp_format_errors(
     df = pd.DataFrame({"ts": values, "value": [1, 2]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         rope_scaling_factor=1,
         **config_overrides,
     )
@@ -337,7 +337,7 @@ def test_validate_timeseries_data_reads_timestamps_with_the_column_pattern():
     df = pd.DataFrame({"ts": ["03/04/2024", "04/04/2024"], "value": [1, 2]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns={"ts": {"value_type": "datetime", "pattern": "%d/%m/%Y"}},
         rope_scaling_factor=1,
     )
@@ -347,7 +347,7 @@ def test_validate_timeseries_data_reads_timestamps_with_the_column_pattern():
     assert result.timestamp_format == "%d/%m/%Y"
     assert result.start_timestamp == str(pd.Timestamp("2024-04-03"))
     assert result.timestamp_interval_seconds == 86400
-    assert config.data.time_series.timestamp_format is None
+    assert config.data.timestamp_format is None
 
 
 def test_validate_timeseries_data_rejects_empty_generated_timestamps():
@@ -370,7 +370,7 @@ def test_validate_timeseries_data_rejects_empty_explicit_timestamps():
     df = pd.DataFrame({"ts": [], "value": []})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         rope_scaling_factor=1,
     )
 
@@ -390,7 +390,7 @@ def test_validate_timeseries_data_requires_a_non_identity_column():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         group_training_examples_by="grp",
         columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d"}},
         rope_scaling_factor=1,
@@ -407,7 +407,7 @@ def test_validate_timeseries_data_requires_distinct_group_and_timestamp_columns(
     df = pd.DataFrame({"identity": [1, 2], "value": [10, 20]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="identity",
+        order_training_examples_by="identity",
         columns=_elapsed_seconds("identity"),
         group_training_examples_by="identity",
         rope_scaling_factor=1,
@@ -431,7 +431,7 @@ def test_validate_timeseries_data_does_not_mutate_inputs():
     original_df = df.copy(deep=True)
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         group_training_examples_by="grp",
         columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d"}},
         rope_scaling_factor=1,
@@ -501,7 +501,7 @@ def test_validate_timeseries_data_rejects_invalid_elapsed_second_values(values, 
     df = pd.DataFrame({"group": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns=_elapsed_seconds(),
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -524,7 +524,7 @@ def test_validate_timeseries_data_rejects_interval_mismatch():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns=_elapsed_seconds(),
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -541,7 +541,7 @@ def test_validate_timeseries_data_checks_every_delta_against_configured_interval
     df = pd.DataFrame({"group": ["A", "A", "A"], "ts": [0.0, 10.09, 20.27], "value": [1, 2, 3]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns=_elapsed_seconds(),
         timestamp_interval_seconds=10,
         group_training_examples_by="group",
@@ -574,7 +574,7 @@ def test_validate_timeseries_data_rejects_fractional_intervals(values, columns):
     df = pd.DataFrame({"group": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns=columns,
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -597,7 +597,7 @@ def test_validate_timeseries_data_rejects_group_length_mismatch():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns=_elapsed_seconds(),
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -616,7 +616,7 @@ def test_validate_timeseries_data_uses_datetime_timestamps_as_they_are():
     # The pattern only says how training writes the timestamps; it isn't used to read them.
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns={"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d %H:%M"}},
         group_training_examples_by="grp",
         rope_scaling_factor=1,
@@ -633,7 +633,7 @@ def test_validate_timeseries_data_needs_a_pattern_to_write_datetime_timestamps()
     df = pd.DataFrame({"ts": pd.to_datetime(["2024-01-01", "2024-01-02"]), "value": [1, 2]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns={"ts": {"value_type": "datetime", "pattern": None}},
         rope_scaling_factor=1,
     )

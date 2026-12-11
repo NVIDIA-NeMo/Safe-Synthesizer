@@ -29,7 +29,6 @@ from nemo_safe_synthesizer.config.evaluate import (
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
@@ -839,16 +838,18 @@ class TestOrderbyColumnCheck:
         issues = OrderbyColumnCheck().run(make_ctx(config=config, data=sample_df))
         assert any(i.code == "column_not_found" for i in issues)
 
-    def test_timeseries_with_generated_timestamp_rejects_missing_order_by(self, sample_df):
+    def test_timeseries_order_column_is_left_to_the_timestamp_check(self, sample_df):
         config = SafeSynthesizerParameters(
             data=DataParameters(
                 group_training_examples_by="category",
                 order_training_examples_by="generated_ts",
-                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
+                is_timeseries=True,
+                timestamp_interval_seconds=60,
             )
         )
-        issues = OrderbyColumnCheck().run(make_ctx(config=config, data=sample_df))
-        assert any(i.code == "column_not_found" and "generated_ts" in i.message for i in issues)
+        assert not OrderbyColumnCheck().run(make_ctx(config=config, data=sample_df))
+        issues = TimestampColumnCheck().run(make_ctx(config=config, data=sample_df))
+        assert any(i.code == "timestamp_not_found" and "generated_ts" in i.message for i in issues)
 
 
 @pytest.mark.unit
@@ -861,11 +862,9 @@ class TestTimestampColumnCheck:
         config = SafeSynthesizerParameters(
             data=DataParameters(
                 group_training_examples_by="grp",
-                time_series=TimeSeriesParameters(
-                    is_timeseries=True,
-                    timestamp_column="ts",
-                    timestamp_interval_seconds=60,
-                ),
+                is_timeseries=True,
+                order_training_examples_by="ts",
+                timestamp_interval_seconds=60,
             )
         )
         assert TimestampColumnCheck().enabled(make_ctx(config=config)) is True
@@ -875,11 +874,9 @@ class TestTimestampColumnCheck:
         config = SafeSynthesizerParameters(
             data=DataParameters(
                 group_training_examples_by="grp",
-                time_series=TimeSeriesParameters(
-                    is_timeseries=True,
-                    timestamp_column="missing_ts",
-                    timestamp_interval_seconds=60,
-                ),
+                is_timeseries=True,
+                order_training_examples_by="missing_ts",
+                timestamp_interval_seconds=60,
             )
         )
         issues = TimestampColumnCheck().run(make_ctx(config=config, data=df))
@@ -895,7 +892,7 @@ class TestTimeSeriesValueColumnCheck:
         evaluation_enabled: bool = True,
     ) -> SafeSynthesizerParameters:
         return SafeSynthesizerParameters(
-            data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60)),
+            data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60),
             evaluation=EvaluationParameters(
                 enabled=evaluation_enabled,
                 time_series=TimeSeriesEvaluationParameters(
@@ -909,9 +906,7 @@ class TestTimeSeriesValueColumnCheck:
         assert TimeSeriesValueColumnCheck().enabled(make_ctx(config=default_config)) is False
 
     def test_enabled_by_default_in_time_series_mode(self):
-        config = SafeSynthesizerParameters(
-            data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60))
-        )
+        config = SafeSynthesizerParameters(data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60))
 
         assert TimeSeriesValueColumnCheck().enabled(make_ctx(config=config)) is True
 
@@ -943,7 +938,8 @@ class TestTimeSeriesValueColumnCheck:
         config = SafeSynthesizerParameters(
             data=DataParameters(
                 group_training_examples_by="series",
-                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+                is_timeseries=True,
+                order_training_examples_by="time",
             ),
             evaluation=EvaluationParameters(
                 time_series=TimeSeriesEvaluationParameters(
@@ -970,7 +966,7 @@ class TestTimeSeriesValueColumnCheck:
             fake: FakeMetricParameters = Field(default_factory=FakeMetricParameters)
 
         config = SafeSynthesizerParameters(
-            data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60)),
+            data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60),
             evaluation=EvaluationParameters(
                 time_series=TwoMetricParameters(
                     enabled=True,
@@ -1005,11 +1001,9 @@ class TestTimeSeriesDataShapeCheck:
             data=DataParameters(
                 group_training_examples_by="grp",
                 columns=columns,
-                time_series=TimeSeriesParameters(
-                    is_timeseries=True,
-                    timestamp_column="ts",
-                    **time_series_overrides,
-                ),
+                is_timeseries=True,
+                order_training_examples_by="ts",
+                **time_series_overrides,
             )
         )
 
@@ -1036,9 +1030,7 @@ class TestTimeSeriesDataShapeCheck:
 
     def test_empty_timeseries_reports_structured_error(self):
         df = pd.DataFrame({"value": []})
-        config = SafeSynthesizerParameters(
-            data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60))
-        )
+        config = SafeSynthesizerParameters(data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60))
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
@@ -1170,17 +1162,15 @@ class TestTimeSeriesDataShapeCheck:
             data=DataParameters(
                 group_training_examples_by="grp",
                 order_training_examples_by="source_order",
-                time_series=TimeSeriesParameters(
-                    is_timeseries=True,
-                    timestamp_interval_seconds=1,
-                ),
+                is_timeseries=True,
+                timestamp_interval_seconds=1,
             )
         )
 
         report = run_preflight(df, config, MagicMock(spec=ModelMetadata), stages=frozenset({PreflightStage.DATAFRAME}))
 
         assert any(
-            issue.check == "columns.orderby" and issue.code == "column_nulls" and issue.severity == "error"
+            issue.check == "timeseries.timestamp" and issue.code == "timestamp_nulls" and issue.severity == "error"
             for issue in report.issues
         )
         assert not any(issue.code == "preflight.check_crash" for issue in report.issues)
@@ -1335,7 +1325,8 @@ class TestTokenBudgetCheck:
         config = SafeSynthesizerParameters(
             data=DataParameters(
                 group_training_examples_by="device_id",
-                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="timestamp"),
+                is_timeseries=True,
+                order_training_examples_by="timestamp",
             )
         )
         df = pd.DataFrame(

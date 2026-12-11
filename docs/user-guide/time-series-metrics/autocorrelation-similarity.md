@@ -171,7 +171,7 @@ Typical autocorrelation median for `pressure` uses the remaining seven sensors.
 
 ## Configuration
 
-Time-series evaluation runs by default whenever `data.time_series.is_timeseries` is
+Time-series evaluation runs by default whenever `data.is_timeseries` is
 true. It computes the metric and adds a Time-Series Metrics panel to the
 Synthetic Quality section of the HTML evaluation report. Set
 `evaluation.time_series.enabled: false` to skip it. Setting it to `true`
@@ -179,12 +179,11 @@ without time-series mode is a configuration error.
 
 ```yaml
 data:
-  time_series:
-    is_timeseries: true
-    timestamp_column: time
+  is_timeseries: true
+  order_training_examples_by: time
 evaluation:
   time_series:
-    enabled: null  # null follows data.time_series.is_timeseries
+    enabled: null  # null follows data.is_timeseries
     autocorrelation:
       value_columns: null
       max_lag: 20
@@ -194,7 +193,7 @@ evaluation:
 
 `value_columns: null` evaluates every column that both datasets share and that
 is inferred as numeric, including 0/1 flags and columns of a few whole-number
-codes. Set an explicit list to evaluate only selected numeric columns. Values are ordered by `data.time_series.timestamp_column` and split into
+codes. Set an explicit list to evaluate only selected numeric columns. Values are ordered by `data.order_training_examples_by` and split into
 sequences by `data.group_training_examples_by`.
 
 If more than `max_groups` groups are shared, the metric evaluates a reproducible

@@ -271,8 +271,7 @@ def resolve_columns(
     data_config = config.data
     user = data_config.columns
     check_column_names(user, [column.name for column in profile.columns])
-    time_series = data_config.time_series
-    protected = get_protected_columns(data_config, time_series)
+    protected = get_protected_columns(data_config)
     llm_allowed = config.column_classification.use_llm if use_llm is None else use_llm
     auto_columns = frozenset(
         column.name for column in profile.columns if data_config.settings_for(column.name).entity_type == AUTO_STR
@@ -305,7 +304,6 @@ def resolve_columns(
             df,
             plan,
             data_config=data_config,
-            time_series=time_series,
             check_pattern_coverage=check_pattern_coverage,
             warn_on_low_pattern_coverage=True,
         )

@@ -11,11 +11,11 @@ from nemo_safe_synthesizer.config import (
     DataParameters,
     DifferentialPrivacyHyperparams,
     SafeSynthesizerParameters,
-    TimeSeriesParameters,
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.configurator.parameters import Parameters
 from nemo_safe_synthesizer.configurator.validators import ValueValidator
+from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.sdk.config_builder import ConfigBuilder
 
 
@@ -175,18 +175,36 @@ class TestSafeSynthesizerParameters:
         assert params.get("group_training_examples_by") == "my_col"
 
     def test_timestamp_required_for_time_series(self):
-        """Test that is_timeseries=True requires timestamp_column or timestamp_interval_seconds."""
-        with pytest.raises(ValidationError):
-            TimeSeriesParameters(is_timeseries=True)
+        """is_timeseries=True requires order_training_examples_by or timestamp_interval_seconds."""
+        with pytest.raises(ValidationError, match="order_training_examples_by or timestamp_interval_seconds"):
+            DataParameters(is_timeseries=True)
 
-    def test_timestamp_only_allowed_when_time_series_enabled(self):
-        """Test that timestamp_column can only be set when is_timeseries is True."""
-        with pytest.raises(ValidationError):
-            TimeSeriesParameters(timestamp_column="event_time")
+    def test_interval_only_allowed_when_time_series_enabled(self):
+        with pytest.raises(ValidationError, match="only be set when is_timeseries is true"):
+            DataParameters(timestamp_interval_seconds=60)
 
-    def test_time_series_configuration_passes_validation(self):
-        params = TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time")
+    def test_order_column_needs_a_group_only_outside_time_series(self):
+        with pytest.raises(ValidationError, match="requires group_training_examples_by"):
+            DataParameters(order_training_examples_by="event_time")
+        params = DataParameters(is_timeseries=True, order_training_examples_by="event_time")
         assert params.timestamp_column == "event_time"
+
+    def test_the_timestamp_column_is_the_order_column_in_time_series_mode(self):
+        params = DataParameters(group_training_examples_by="g", order_training_examples_by="event_time")
+        assert params.timestamp_column is None
+
+    @pytest.mark.parametrize(
+        ("data", "match"),
+        [
+            pytest.param({"time_series": {"is_timeseries": True}}, "data.time_series section moved", id="section"),
+            pytest.param(
+                {"timestamp_column": "t"}, "data.timestamp_column is data.order_training_examples_by", id="column"
+            ),
+        ],
+    )
+    def test_the_old_time_series_settings_name_their_new_place(self, data, match):
+        with pytest.raises((ParameterError, ValidationError), match=match):
+            SafeSynthesizerParameters.model_validate({"data": data})
 
     def test_dp_and_time_series_are_mutually_exclusive(self):
         """DP + time-series raises because DP would force ``max_sequences_per_example=1``,
@@ -195,9 +213,7 @@ class TestSafeSynthesizerParameters:
         with pytest.raises(ValidationError, match="not supported in time-series mode"):
             SafeSynthesizerParameters(
                 privacy=DifferentialPrivacyHyperparams(dp_enabled=True),
-                data=DataParameters(
-                    time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time")
-                ),
+                data=DataParameters(is_timeseries=True, order_training_examples_by="event_time"),
             )
 
     @pytest.mark.parametrize(
@@ -218,7 +234,8 @@ class TestSafeSynthesizerParameters:
         params = SafeSynthesizerParameters(
             data=DataParameters(
                 max_sequences_per_example=max_seq_input,
-                time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="event_time"),
+                is_timeseries=True,
+                order_training_examples_by="event_time",
             ),
         )
         assert params.data.max_sequences_per_example == expected
@@ -241,7 +258,7 @@ class TestSafeSynthesizerParameters:
     def test_timestamp_interval_must_be_positive(self):
         """Negative ``timestamp_interval_seconds`` is rejected at construction time."""
         with pytest.raises(ValueError, match="positive"):
-            TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=-1)
+            DataParameters(is_timeseries=True, timestamp_interval_seconds=-1)
 
     def test_timeseries_without_group_column_warns(self):
         """``is_timeseries=True`` without a group column warns about the auto-injected sequence id."""
@@ -250,7 +267,7 @@ class TestSafeSynthesizerParameters:
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             SafeSynthesizerParameters(
-                data=DataParameters(time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=5)),
+                data=DataParameters(is_timeseries=True, timestamp_interval_seconds=5),
             )
         assert any("group_training_examples_by" in str(warning.message) for warning in w)
 

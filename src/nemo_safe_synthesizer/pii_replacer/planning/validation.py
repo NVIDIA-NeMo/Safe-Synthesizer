@@ -19,7 +19,6 @@ from ...config.replace_pii import (
     PiiColumnPlan,
     PiiReplacementPlan,
 )
-from ...config.time_series import TimeSeriesParameters
 from ...data_processing.actions.dates import strftime_extra, strptime_extra
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
@@ -46,16 +45,10 @@ __all__ = [
 MIN_PATTERN_COVERAGE = 0.99
 
 
-def get_protected_columns(
-    data_config: DataParameters,
-    time_series: TimeSeriesParameters | None = None,
-) -> frozenset[str]:
-    """Return ordering columns that automatic replacement must preserve."""
-    candidates = {
-        data_config.order_training_examples_by,
-        time_series.timestamp_column if time_series is not None else None,
-    }
-    return frozenset(column for column in candidates if column is not None)
+def get_protected_columns(data_config: DataParameters) -> frozenset[str]:
+    """Return the ordering column, also the time-series timestamp column, that automatic replacement must preserve."""
+    order_column = data_config.order_training_examples_by
+    return frozenset() if order_column is None else frozenset({order_column})
 
 
 def _strftime_pattern_error(pattern: str) -> str | None:
@@ -262,7 +255,6 @@ def validate_plan(
     plan: PiiReplacementPlan,
     *,
     data_config: DataParameters,
-    time_series: TimeSeriesParameters | None = None,
     check_pattern_coverage: bool = True,
     warn_on_low_pattern_coverage: bool = False,
 ) -> None:
@@ -276,7 +268,6 @@ def validate_plan(
         df: Data the plan is validated against.
         plan: Final replacement plan.
         data_config: Data parameters, used for grouping and protected columns.
-        time_series: Time-series parameters, used for protected columns.
         check_pattern_coverage: Require each pattern to cover at least 99% of
             the column's values. Pass ``False`` when ``df`` is a subset of
             data the plan was already validated against, such as a training
@@ -293,7 +284,7 @@ def validate_plan(
     if group_column is not None and group_column not in df.columns:
         issues.append(f"group column {group_column!r} is not present in the dataframe")
 
-    issues.extend(_iter_reference_issues(df, plan, get_protected_columns(data_config, time_series)))
+    issues.extend(_iter_reference_issues(df, plan, get_protected_columns(data_config)))
     issues.extend(
         _iter_pattern_issues(
             df, plan, check_coverage=check_pattern_coverage, warn_on_low_coverage=warn_on_low_pattern_coverage
