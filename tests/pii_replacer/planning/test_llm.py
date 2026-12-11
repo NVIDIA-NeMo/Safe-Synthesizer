@@ -1257,11 +1257,13 @@ class TestLLMPlanEnhancer:
         assert len(transport.calls) == 1
         assert "Dropping an LLM-proposed pattern that does not fit the column's values" in caplog.text
 
+    @pytest.mark.parametrize("copies", [1, 2], ids=["distinct", "repeated"])
     def test_identifier_pattern_without_room_for_distinct_replacements_is_dropped(
         self,
         caplog: pytest.LogCaptureFixture,
+        copies: int,
     ) -> None:
-        dataframe = pd.DataFrame({"user": [f"USER-{value}" for value in range(10)]})
+        dataframe = pd.DataFrame({"user": [f"USER-{value}" for value in range(10)] * copies})
         enhancer, transport = _enhancer([_classifications({"user": "unique_identifier"}, patterns={"user": "USER-#"})])
 
         plan = resolve_plan(

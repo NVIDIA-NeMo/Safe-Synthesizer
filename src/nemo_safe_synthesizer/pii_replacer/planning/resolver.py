@@ -227,7 +227,9 @@ def resolve_columns(
        as an ID. Changes in #866.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
-       ``data_processing.column_settings.resolve_column_settings`` decides every other field.
+       ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
+       ID, API key, card or phone number TEXT column gets the character mask its values share, when
+       one fits, so the LLM proposes no pattern for it.
     3. The replacement plan is built once from those settings (``replacement_plan``). When LLM
        classification ran, the LLM then proposes a pattern for each replaced TEXT column that
        lacks one and takes one, repairs a proposal that doesn't fit the data, and, with PII
@@ -322,6 +324,7 @@ def resolve_columns(
         settings, decided = resolve_column_settings(
             profile,
             user,
+            data=df,
             classification=classification,
             protected_columns=protected,
             timestamp_column=data_config.timestamp_column,
