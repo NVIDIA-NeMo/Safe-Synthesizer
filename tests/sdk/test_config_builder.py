@@ -14,7 +14,6 @@ from nemo_safe_synthesizer.config import (
     GenerateParameters,
     PreflightParameters,
     SafeSynthesizerParameters,
-    TimeSeriesParameters,
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.configurator.parameters import Parameters
@@ -30,8 +29,8 @@ from nemo_safe_synthesizer.sdk.config_builder import ConfigBuilder
         pytest.param("with_train", TrainingHyperparams, {"batch_size": 4}, "batch_size", 4, id="train"),
         pytest.param("with_generate", GenerateParameters, {"num_records": 12}, "num_records", 12, id="generate"),
         pytest.param(
-            "with_time_series",
-            TimeSeriesParameters,
+            "with_data",
+            DataParameters,
             {"is_timeseries": True, "timestamp_interval_seconds": 60},
             "is_timeseries",
             True,
@@ -65,7 +64,6 @@ def test_builder_methods_accept_typed_and_mapping_sources(
         "with_data": "_data_config",
         "with_train": "_training_config",
         "with_generate": "_generation_config",
-        "with_time_series": "_data_config.time_series",
         "with_differential_privacy": "_privacy_config",
         "with_evaluate": "_evaluation_config",
     }[method_name]
@@ -74,16 +72,6 @@ def test_builder_methods_accept_typed_and_mapping_sources(
         section = getattr(section, name)
 
     assert getattr(section, field) == expected
-
-
-def test_with_time_series_keeps_the_rest_of_the_data_section():
-    builder = ConfigBuilder().with_data(holdout=0.2).with_time_series(is_timeseries=True, timestamp_interval_seconds=60)
-
-    assert builder._data_config.holdout == 0.2
-    assert builder._data_config.time_series.is_timeseries
-    builder.with_data_source(pd.DataFrame({"value": [1, 2]})).resolve()
-    assert builder._nss_config is not None
-    assert builder._nss_config.data.time_series.timestamp_interval_seconds == 60
 
 
 def test_with_column_classification_sets_the_section():
@@ -97,7 +85,7 @@ def test_with_column_classification_sets_the_section():
 
 @pytest.mark.parametrize(
     "method_name",
-    ["with_data", "with_train", "with_generate", "with_time_series", "with_differential_privacy", "with_evaluate"],
+    ["with_data", "with_train", "with_generate", "with_differential_privacy", "with_evaluate"],
 )
 def test_builder_methods_reject_wrong_typed_model(method_name: str):
     wrong = GenerateParameters() if method_name != "with_generate" else DataParameters()
@@ -330,7 +318,7 @@ def test_resolved_column_settings_survive_a_config_rebuild(tmp_path):
     builder = (
         SafeSynthesizer(save_path=tmp_path)
         .with_data_source(dataframe)
-        .with_time_series(is_timeseries=True, timestamp_column="day")
+        .with_data(is_timeseries=True, order_training_examples_by="day")
         .with_column_classification(use_llm=False)
         .with_replace_pii(enable=False)
     )
@@ -342,7 +330,7 @@ def test_resolved_column_settings_survive_a_config_rebuild(tmp_path):
     assert builder._nss_config is not None
     day = builder._nss_config.data.columns["day"]
     assert (day.value_type, day.pattern) == ("datetime", "%d/%m/%Y")
-    assert builder._nss_config.data.time_series.timestamp_column == "day"
+    assert builder._nss_config.data.timestamp_column == "day"
 
 
 def test_csv_na_filter_false_keeps_empty_cells_as_values(tmp_path):

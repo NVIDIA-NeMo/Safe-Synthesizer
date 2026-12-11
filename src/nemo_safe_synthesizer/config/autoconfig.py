@@ -275,7 +275,7 @@ class AutoConfigResolver:
                 )
             return {"max_sequences_per_example": self._config.data.max_sequences_per_example}
 
-        elif self._config.data.time_series.is_timeseries:
+        elif self._config.data.is_timeseries:
             logger.info(
                 "Parameter `max_sequences_per_example` was automatically set to None for "
                 "time-series mode so each example fills the context window."

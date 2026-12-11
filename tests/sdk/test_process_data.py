@@ -154,13 +154,13 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         group_training_examples_by="group",
         rope_scaling_factor=1,
         replace_pii=None,
         use_llm=False,
     )
-    time_series_before = config.data.time_series.model_dump()
+    time_series_before = (config.data.is_timeseries, config.data.timestamp_interval_seconds)
     order_before = (config.data.group_training_examples_by, config.data.order_training_examples_by)
     builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
     builder._data_source = source
@@ -189,8 +189,8 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
         )
         preflight_issue_codes.append([issue.code for issue in report.issues])
         # Column resolution fills data.columns between the two passes; the time-series settings stay as configured.
-        assert current_config.data.time_series.model_dump() == time_series_before
-        assert current_config.data.time_series.timestamp_format is None
+        assert (current_config.data.is_timeseries, current_config.data.timestamp_interval_seconds) == time_series_before
+        assert current_config.data.timestamp_format is None
         assert (current_config.data.group_training_examples_by, current_config.data.order_training_examples_by) == (
             order_before
         )
@@ -223,7 +223,7 @@ def test_process_data_stops_on_a_text_timestamp_column_before_any_llm(fixture_wo
         }
     )
     config = SafeSynthesizerParameters.from_params(
-        is_timeseries=True, timestamp_column="visit", group_training_examples_by="group", replace_pii=None
+        is_timeseries=True, order_training_examples_by="visit", group_training_examples_by="group", replace_pii=None
     )
     builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
     builder._data_source = source
