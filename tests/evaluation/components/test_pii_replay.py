@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.evaluation.components.pii_replay import (
     PIIReplay,
     _EmbeddedValueIndex,
@@ -28,7 +30,13 @@ def test_pii_replay(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_tes
     )
     pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
 
-    assert len(pii_replay.pii_replay_data) == 3
+    # Detected entities of small_cat and other, plus the free-text column, which the profile classifies as PII
+    # and detection didn't scan, so it is compared as whole values.
+    assert len(pii_replay.pii_replay_data) == 4
+    assert (pii_replay.pii_replay_data[-1].column_name, pii_replay.pii_replay_data[-1].pii_type) == (
+        "text",
+        "free_text",
+    )
 
     assert pii_replay.pii_replay_data[0].column_name == "small_cat"
     assert pii_replay.pii_replay_data[0].pii_type == "some_cats"
@@ -293,3 +301,55 @@ def test_embedded_value_index_matches_the_regex_search(seed: int):
 )
 def test_embedded_value_index_respects_word_boundaries(text: str, value: str, matches: bool):
     assert (value in _EmbeddedValueIndex([value]).find(text)) is matches
+
+
+def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
+    # Replacement replaced nothing here, so detection recorded nothing; the profile still says which columns are PII.
+    training = pd.DataFrame(
+        {
+            "email": [f"user{i}@example.com" for i in range(30)],
+            "doctor": ["Dr. Ada Lovelace", "Dr. Grace Hopper", "Dr. Alan Turing"] * 10,
+            "state": ["CA", "NY", "TX"] * 10,
+        }
+    )
+    synthetic = pd.DataFrame(
+        {
+            "email": ["user1@example.com", "new@example.com"],
+            "doctor": ["Dr. Grace Hopper", "Dr. New"],
+            "state": ["CA"] * 2,
+        }
+    )
+    # A kept name column, as a user listing doctor with replace: false would have.
+    profile = build_profile(training)
+    profile = DatasetProfile(
+        columns=[
+            column.model_copy(update={"entity_type": EntityType.FULL_NAME, "replace": False})
+            if column.name == "doctor"
+            else column
+            for column in profile.columns
+        ]
+    )
+    evaluation_datasets = EvaluationDatasets.from_dataframes(
+        training, synthetic, enable_sampling=False, dataset_profile=profile
+    )
+
+    data = {
+        datum.column_name: datum for datum in PIIReplay.from_evaluation_datasets(evaluation_datasets).pii_replay_data
+    }
+
+    # state is context, not PII, so it isn't checked.
+    assert sorted(data) == ["doctor", "email"]
+    assert (data["email"].pii_type, data["email"].unique_synthetic_data) == ("email", 1)
+    assert (data["doctor"].pii_type, data["doctor"].unique_synthetic_data) == ("full_name", 1)
+
+
+def test_pii_replay_entities_narrow_the_profile_pii_columns():
+    training = pd.DataFrame(
+        {"email": [f"user{i}@example.com" for i in range(30)], "phone": [f"555-010-{i:04d}" for i in range(30)]}
+    )
+    evaluation_datasets = EvaluationDatasets.from_dataframes(training, training.copy(), enable_sampling=False)
+    config = SafeSynthesizerParameters.model_validate({"evaluation": {"pii_replay_entities": ["email"]}})
+
+    data = PIIReplay.from_evaluation_datasets(evaluation_datasets, config).pii_replay_data
+
+    assert [(datum.column_name, datum.pii_type) for datum in data] == [("email", "email")]

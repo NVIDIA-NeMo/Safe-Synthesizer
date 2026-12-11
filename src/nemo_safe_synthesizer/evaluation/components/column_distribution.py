@@ -63,6 +63,7 @@ class ColumnDistribution(Component):
             score = EvaluationField.get_field_distribution_stability(average_divergence)
             return ColumnDistribution(
                 score=score,
+                scored_columns=[str(f.name) for f in tabular_fields],
                 column_statistics=evaluation_datasets.column_statistics,
                 evaluation_fields=evaluation_datasets.evaluation_fields,
             )

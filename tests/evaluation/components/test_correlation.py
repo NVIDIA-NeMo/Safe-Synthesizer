@@ -3,8 +3,10 @@
 
 import logging
 
+import pandas as pd
 import pytest
 
+from nemo_safe_synthesizer.artifacts.base.fields import FieldType
 from nemo_safe_synthesizer.evaluation.components.correlation import (
     Correlation,
 )
@@ -86,3 +88,24 @@ def test_correlation_not_enough_columns(fixture_training_df_5k, fixture_syntheti
     assert correlation.training_correlation is None
     assert correlation.synthetic_correlation is None
     assert correlation.correlation_difference is None
+
+
+def test_correlation_reads_nominal_columns_only_from_the_profile():
+    # "reading" holds numbers written as text: the profile reads it as INTEGER, so Correlation never treats it as
+    # nominal. Its copies don't hold numbers, so it is left out instead.
+    rows = 60
+    training = pd.DataFrame(
+        {
+            "sex": ["F", "M"] * (rows // 2),
+            "age": [20 + i % 40 for i in range(rows)],
+            "reading": [str(1000 + i % 45) for i in range(rows)],
+        }
+    )
+    evaluation_datasets = EvaluationDatasets.from_dataframes(training, training.copy(), enable_sampling=False)
+    assert evaluation_datasets.get_columns_of_type({FieldType.NUMERIC}) == ["age", "reading"]
+
+    correlation = Correlation.from_evaluation_datasets(evaluation_datasets)
+
+    assert correlation.training_correlation is not None
+    assert list(correlation.training_correlation.columns) == ["sex", "age"]
+    assert correlation.scored_columns == ["sex", "age"]

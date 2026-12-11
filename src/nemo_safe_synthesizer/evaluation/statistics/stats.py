@@ -18,7 +18,6 @@ from typing import TypeAlias
 
 import numpy as np
 import pandas as pd
-from category_encoders.count import CountEncoder
 from joblib import Parallel, delayed
 from pandas.api.types import is_numeric_dtype
 from scipy.spatial.distance import jensenshannon
@@ -277,7 +276,7 @@ def calculate_theils_u(x: pd.Series, y: pd.Series) -> float:
 
 def calculate_correlation(
     df: pd.DataFrame,
-    nominal_columns: list[str] | None = None,
+    nominal_columns: list[str],
     job_count: int = _DEFAULT_JOB_COUNT,
     opt: bool = False,
 ) -> pd.DataFrame:
@@ -289,7 +288,8 @@ def calculate_correlation(
 
     Args:
         df: Input dataframe.
-        nominal_columns: Columns to treat as categorical.
+        nominal_columns: Columns the dataset profile marks categorical; every other column of
+            ``df`` must hold numbers.
         job_count: Number of parallel jobs for pairwise computations.
         opt: If ``True``, globally replace NaNs with ``0`` for speed
             (slightly less accurate).
@@ -298,17 +298,13 @@ def calculate_correlation(
         Square correlation dataframe indexed and columned by ``df.columns``.
     """
     # PLAT-1131 Ensure that all nominal columns are present in df.
-    if nominal_columns is not None:
-        _df_cols = df.columns
-        nominal_columns = [col for col in nominal_columns if col in _df_cols]
+    nominal_columns = [col for col in nominal_columns if col in df.columns]
     # If opt is True, then go the faster (just not quite as accurate) route of global replace missing with 0
     if opt:
         df.replace([np.inf, -np.inf], np.nan, inplace=True)
         df.fillna(_DEFAULT_REPLACE_VALUE, inplace=True)
 
     columns = df.columns
-    if nominal_columns is None:
-        nominal_columns = list()
 
     df_cp = df.copy()
     # Convert pd.Int64Dtype() and boolean columns to object dtype to handle NaN values with NaN proxies.
@@ -331,15 +327,10 @@ def calculate_correlation(
         if df_cp[c].nunique() == 1:
             single_value_columns.append(c)
         elif c not in nominal_columns:
-            if df_cp[c].dtype == "object":
-                nominal_columns.append(c)
-            else:
-                numeric_columns.append(c)
+            numeric_columns.append(c)
 
         column_to_index[c] = i
 
-    # Replace NaNs with NaN proxy one more time since the nominal column might have updated.
-    df_cp[nominal_columns] = df_cp[nominal_columns].fillna(f"safe-synthesizer-{uuid.uuid4().hex}")
     nominal = [x for x in nominal_columns if x not in single_value_columns]
     df_rows = df_cp.shape[0]
     high_unique_nominal = []
@@ -466,79 +457,6 @@ def calculate_correlation(
     corr_final.fillna(value=np.nan, inplace=True)
 
     return corr_final
-
-
-def normalize_dataset(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a dataframe for PCA: fill missing values, encode categoricals, and standardize.
-
-    Args:
-        df: Raw dataframe to prepare.
-
-    Returns:
-        Standardized dataframe (mean 0, std 1) with all columns numeric.
-    """
-    df_cp = df.copy()
-    # Divide the dataframe into numeric and categorical
-    nominal_columns = list(df_cp.select_dtypes(include=["object", "category", "boolean"]).columns)
-    int64_dtypes = df_cp.columns[df_cp.dtypes == pd.Int64Dtype()]
-    # Convert pandas boolean dtype columns to object to replace possible NaNs with "Missing" values:
-    boolean_dtypes = df_cp[nominal_columns].columns[
-        df_cp[nominal_columns].dtypes.apply(lambda x: isinstance(x, pd.BooleanDtype))
-    ]
-    df_cp[boolean_dtypes] = df_cp[boolean_dtypes].astype("object")
-    numeric_columns = []
-    for c in df_cp.columns:
-        if c not in nominal_columns:
-            numeric_columns.append(c)
-    df_cat = df_cp.reindex(columns=nominal_columns)
-    df_num = df_cp.reindex(columns=numeric_columns)
-    df_cat_labels = pd.DataFrame()
-    # Fill missing values and encode categorical columns by the frequency of each value
-    if len(numeric_columns) > 0:
-        if len(int64_dtypes) > 0:
-            # pd.Int64Dtype only accepts integers, hence convert any float median to an integer.
-            df_num[int64_dtypes] = df_num[int64_dtypes].fillna(df_num[int64_dtypes].median().astype(int))
-
-        df_num = df_num.fillna(df_num.median())
-
-    if len(nominal_columns) > 0:
-        df_cat = df_cat.fillna("Missing")
-        encoder = CountEncoder()
-        df_cat_labels = pd.DataFrame(encoder.fit_transform(df_cat))
-
-    # Merge numeric and categorical back into one dataframe
-    if len(nominal_columns) == 0:
-        new_df = df_num
-    elif len(numeric_columns) == 0:
-        new_df = df_cat_labels
-    else:
-        new_df = pd.concat([df_num, df_cat_labels], axis=1, sort=False)
-
-    # Finally, standardize all values
-    all_columns = nominal_columns + numeric_columns
-    new_df = pd.DataFrame(StandardScaler().fit_transform(new_df), columns=all_columns)
-
-    return new_df
-
-
-def compute_pca(df: pd.DataFrame, n_components: int = 2) -> pd.DataFrame:
-    """Run PCA on a single dataframe after normalization.
-
-    Args:
-        df: Dataframe to decompose.
-        n_components: Number of principal components to keep.
-
-    Returns:
-        Dataframe with columns ``pc1``, ``pc2``, etc.
-    """
-    seed = 444
-    df_ = df.replace([np.inf, -np.inf], np.nan, inplace=False).dropna(axis="columns", how="all")
-
-    df_norm = normalize_dataset(df_)
-    pca = PCA(n_components=n_components, random_state=seed)
-    projected = pca.fit_transform(df_norm)
-    columns = [f"pc{i + 1}" for i in range(n_components)]
-    return pd.DataFrame(data=projected, columns=columns)
 
 
 def compute_joined_pcas(

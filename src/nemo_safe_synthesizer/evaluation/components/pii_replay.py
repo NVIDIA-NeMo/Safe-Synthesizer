@@ -15,6 +15,7 @@ from ...config.columns import ValueType
 from ...config.data import DEFAULT_REPLACEMENT_LOCALE
 from ...config.parameters import SafeSynthesizerParameters
 from ...config.replace_pii import EntityType
+from ...data_processing.dataset_profile import replaced_by_default
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_score import EvaluationScore
@@ -75,58 +76,75 @@ class PIIReplay(Component):
     def from_evaluation_datasets(
         evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
     ) -> PIIReplay:
-        """Compute PII replay counts from classified entity metadata."""
+        """Count training PII values that appear in the synthetic data.
+
+        Checks the columns the dataset profile classifies as PII, whose entity types PII replacement
+        replaces by default (``replaced_by_default``), whether or not they were replaced; columns PII
+        detection found PII in; and ``evaluation.pii_replay_columns``. ``evaluation.pii_replay_entities``
+        narrows the PII types.
+        Where PII detection scanned a column, replay looks for the values it recorded; otherwise it
+        compares whole values, as for a PII column kept while replacement runs.
+        """
         pii_replay_entities = config.get("pii_replay_entities") if config else None
         pii_replay_columns = config.get("pii_replay_columns") if config else None
         # Phone numbers without a country code are read as PII replacement reads them: in data.locale, else en_US.
         locale = (config.get("data.locale") or DEFAULT_REPLACEMENT_LOCALE) if config else None
         region = phone_region(locale) if isinstance(locale, str) else None
         statistics = evaluation_datasets.column_statistics or {}
-        if not statistics and not pii_replay_columns:
-            logger.warning("No classified entities, skipping PII Replay.")
-            return PIIReplay(score=EvaluationScore())
+        profile = evaluation_datasets.dataset_profile
+        requested = set(pii_replay_columns or [])
+        entities_wanted = set(pii_replay_entities or [])
 
-        # Build up a list of keys of tuple(col_name, entity_type)
-        classified_entities: list[tuple[str, str, str]] = []
-        for col, column_statistics in statistics.items():
-            entity_names = column_statistics.detected_entity_counts.keys()
-            entity_assigned_type = column_statistics.assigned_type or UNKNOWN_ENTITY
-            # Scope down to user supplied set of entities if there is one
-            if pii_replay_entities:
-                entity_names = set(entity_names).intersection(set(pii_replay_entities))
-            classified_entities += [(col, entity_name, entity_assigned_type) for entity_name in entity_names]
-        # Add user-specified columns without detected PII, comparing the whole column. Columns missing from
-        # either dataset are skipped.
-        if pii_replay_columns:
-            for user_specified_col in sorted(set(pii_replay_columns).difference(statistics.keys())):
-                if (
-                    user_specified_col in evaluation_datasets.training.columns
-                    and user_specified_col in evaluation_datasets.synthetic.columns
-                ):
-                    classified_entities.append((user_specified_col, UNKNOWN_ENTITY, UNKNOWN_ENTITY))
+        # (column, PII type, assigned type, whether detection recorded the values), in training column order.
+        classified_entities: list[tuple[str, str, str, bool]] = []
+        for col in evaluation_datasets.training.columns:
+            if col not in evaluation_datasets.synthetic.columns:
+                continue
+            column_profile = profile.get(str(col)) if profile is not None else None
+            is_pii = column_profile is not None and replaced_by_default(column_profile.entity_type)
+            column_statistics = statistics.get(col)
+            if not is_pii and column_statistics is None and col not in requested:
+                continue
+            if column_statistics is not None:
+                # Detection ran on this column, so its detected values are what replay looks for.
+                assigned_type = column_statistics.assigned_type or UNKNOWN_ENTITY
+                classified_entities += [
+                    (col, entity_name, assigned_type, True)
+                    for entity_name in column_statistics.detected_entity_counts
+                    if not entities_wanted or entity_name in entities_wanted
+                ]
+            elif is_pii and column_profile is not None:
+                # A PII column detection didn't scan, such as one kept while replacement runs: compare whole values.
+                entity_name = column_profile.entity_type.value
+                if not entities_wanted or entity_name in entities_wanted or col in requested:
+                    classified_entities.append((col, entity_name, entity_name, False))
+            else:
+                classified_entities.append((col, UNKNOWN_ENTITY, UNKNOWN_ENTITY, False))
+        if not classified_entities:
+            logger.warning("No PII columns to check, skipping PII Replay.")
+            return PIIReplay(score=EvaluationScore())
 
         # Dates are compared as PII replacement reads them: written with the column's pattern, as detection
         # recorded them.
-        profile = evaluation_datasets.dataset_profile
         pii_replay_data = []
-        for col, entity_name, entity_assigned_type in classified_entities:
-            column_profile = profile.get(col) if profile is not None else None
+        for col, entity_name, entity_assigned_type, detected in classified_entities:
+            column_profile = profile.get(str(col)) if profile is not None else None
             training_col = evaluation_datasets.training[col]
             synthetic_col = evaluation_datasets.synthetic[col]
             if column_profile is not None and column_profile.value_type == ValueType.DATETIME:
                 training_col = column_profile.format_datetimes(training_col)
                 synthetic_col = column_profile.format_datetimes(synthetic_col)
-            # UNKNOWN_ENTITY case, use the entire column
+            # Without detection, use the entire column.
             training_entity_count = len(training_col)
             training_entity_unique_values = training_col.unique()
+            substring_match = False
 
-            if entity_name != UNKNOWN_ENTITY:
+            if detected:
                 # Ideal case, use the count of detected entities in training for that (col, entity_type).
                 # Also get the set of unique values tagged with that entity type.
                 training_entity_count = statistics[col].detected_entity_counts[entity_name]
                 training_entity_unique_values = statistics[col].detected_entity_values[entity_name]
-
-            substring_match = entity_name != UNKNOWN_ENTITY and statistics[col].assigned_entity == EntityType.FREE_TEXT
+                substring_match = statistics[col].assigned_entity == EntityType.FREE_TEXT
             # Values that differ only in letter case, or in how a number is written, count once. So does one
             # phone number written in several ways, in a column of whole phone numbers.
             key_of = (
