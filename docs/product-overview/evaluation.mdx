@@ -121,7 +121,7 @@ You should expect some PII replay, and it is often not a cause for concern. We t
 
 ## Time-Series Metrics (beta)
 
-Time-series metrics compare the temporal properties of synthetic and training sequences. They run by default when `data.time_series.is_timeseries` is true and appear in a Time-Series Metrics panel in the Synthetic Quality section of the report. Their scores do not yet contribute to the overall Synthetic Quality Score (SQS) calculation. Set `evaluation.time_series.enabled: false` to skip them.
+Time-series metrics compare the temporal properties of synthetic and training sequences. They run by default when `data.is_timeseries` is true and appear in a Time-Series Metrics panel in the Synthetic Quality section of the report. Their scores do not yet contribute to the overall Synthetic Quality Score (SQS) calculation. Set `evaluation.time_series.enabled: false` to skip them.
 
 Each time-series metric measures one specific temporal property, and not every property matters for every use case. Before treating a low score as a sign that a run or its synthetic data is bad, review what the metric measures and consider whether that property matters for how you plan to use the data. A low score on one metric can coexist with values, distributions, and column relationships that match well. In the end, how well the synthetic data performs in its intended use case is the final measure of its quality.
 

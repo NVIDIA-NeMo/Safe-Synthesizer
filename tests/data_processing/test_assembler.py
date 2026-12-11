@@ -906,7 +906,7 @@ def test_sequential_assembler_end_to_end(
         num_input_records_to_sample=5000,
         rope_scaling_factor=1,
     )
-    config.data.time_series.is_timeseries = True
+    config.data.is_timeseries = True
     max_seq_length = 256
     llm_metadata = ModelMetadata(
         base_max_seq_length=max_seq_length,

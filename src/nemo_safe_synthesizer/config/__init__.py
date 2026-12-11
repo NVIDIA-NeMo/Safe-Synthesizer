@@ -18,7 +18,6 @@ from .job import SafeSynthesizerJobConfig
 from .parameters import SafeSynthesizerParameters
 from .preflight import PreflightParameters
 from .replace_pii import FreeTextDetectionConfig, ReplacePiiConfig
-from .time_series import TimeSeriesParameters
 from .training import TrainingHyperparams
 
 __all__ = [
@@ -38,7 +37,6 @@ __all__ = [
     "SafeSynthesizerSummary",
     "SafeSynthesizerTiming",
     "StructuredGenerationParameters",
-    "TimeSeriesParameters",
     "TrainingHyperparams",
     "ValueType",
 ]

@@ -15,7 +15,6 @@ from nemo_safe_synthesizer.config.evaluate import (
 )
 from nemo_safe_synthesizer.config.evaluation_report_data import WindowMembershipInferenceMetric
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.report_data import window_membership_inference_metric
@@ -35,7 +34,8 @@ def _config(
     return SafeSynthesizerParameters(
         data=DataParameters(
             group_training_examples_by=group_column,
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+            is_timeseries=True,
+            order_training_examples_by="time",
         ),
         evaluation=EvaluationParameters(
             time_series=TimeSeriesEvaluationParameters(

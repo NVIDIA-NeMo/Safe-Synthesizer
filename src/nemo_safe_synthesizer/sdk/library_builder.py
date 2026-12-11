@@ -185,7 +185,7 @@ def _build_telemetry_event(
             pii_plan_source = ss._pii_plan_source or _pii_plan_source(cfg)
             pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(cfg, pii_plan_source, ss._inference)
     dp_enabled = cfg is not None and cfg.privacy is not None and cfg.privacy.dp_enabled
-    ts_enabled = cfg is not None and cfg.data.time_series.is_timeseries
+    ts_enabled = cfg is not None and cfg.data.is_timeseries
     group_by = cfg is not None and cfg.data.group_training_examples_by is not None
     model = sanitize_model_for_telemetry(cfg.training.pretrained_model if cfg is not None else None)
 
@@ -254,7 +254,7 @@ class SafeSynthesizer(ConfigBuilder):
         results = builder.results
 
     ``train()`` uses ``HuggingFaceBackend``. ``generate()`` chooses
-    ``TimeseriesBackend`` when ``config.data.time_series.is_timeseries`` is true and
+    ``TimeseriesBackend`` when ``config.data.is_timeseries`` is true and
     ``VllmBackend`` otherwise. Stepwise callers must call ``save_results()``
     themselves after ``evaluate()``; ``run()`` does this automatically.
 
@@ -699,8 +699,7 @@ class SafeSynthesizer(ConfigBuilder):
             return df
         text = datetimes_to_text(df, self._dataset_profile)
         # Time-series validation reads the timestamp column as datetimes; training writes it as text.
-        time_series = self._nss_config.data.time_series if self._nss_config is not None else None
-        column = time_series.timestamp_column if time_series is not None and time_series.is_timeseries else None
+        column = self._nss_config.data.timestamp_column if self._nss_config is not None else None
         if column is not None and column in df.columns:
             text[column] = df[column]
         return text
@@ -802,8 +801,8 @@ class SafeSynthesizer(ConfigBuilder):
         config = self._nss_config
         if config is None or self._dataset_profile is None:
             return
-        name = config.data.time_series.timestamp_column
-        column = self._dataset_profile.get(name) if config.data.time_series.is_timeseries and name else None
+        name = config.data.timestamp_column
+        column = self._dataset_profile.get(name) if config.data.is_timeseries and name else None
         if column is None or column.value_type not in (ValueType.TEXT, ValueType.EMPTY):
             return
         raise ParameterError(
@@ -968,7 +967,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_replay_skipped_reason = None
 
         resolver = AutoConfigResolver(
-            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.data.time_series),
+            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.data),
             self._nss_config,
         )
         resolved_config = resolver()
@@ -1185,7 +1184,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         assert self._workdir is not None
         # Select backend based on time_series configuration
-        if self._nss_config.data.time_series.is_timeseries:
+        if self._nss_config.data.is_timeseries:
             self.generator = TimeseriesBackend(
                 config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
             )

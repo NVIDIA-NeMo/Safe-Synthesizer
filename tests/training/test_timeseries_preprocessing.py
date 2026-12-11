@@ -27,11 +27,11 @@ def test_process_timeseries_data_adds_pseudo_group_and_elapsed_timestamp():
     assert PSEUDO_GROUP_COLUMN in df_result.columns
     assert result_config.data.group_training_examples_by == PSEUDO_GROUP_COLUMN
     assert result_config.data.order_training_examples_by == "elapsed_seconds"
-    assert result_config.data.time_series.timestamp_column == "elapsed_seconds"
-    assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
-    assert result_config.data.time_series.timestamp_interval_seconds == 60
-    assert result_config.data.time_series.start_timestamp == "0"
-    assert result_config.data.time_series.stop_timestamp == "120"
+    assert result_config.data.timestamp_column == "elapsed_seconds"
+    assert result_config.data.timestamp_format == "elapsed_seconds"
+    assert result_config.data.timestamp_interval_seconds == 60
+    assert result_config.data.start_timestamp == "0"
+    assert result_config.data.stop_timestamp == "120"
     assert list(df_result["elapsed_seconds"]) == [0, 60, 120]
     assert df_result[PSEUDO_GROUP_COLUMN].nunique() == 1
     assert list(df_result.columns) == [PSEUDO_GROUP_COLUMN, "elapsed_seconds", "value"]
@@ -49,14 +49,14 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group_id",
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns={"ts": {"value_type": "datetime", "pattern": "%d/%m/%Y"}},
         rope_scaling_factor=1,
     )
 
     _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-    time_series = result_config.data.time_series
+    time_series = result_config.data
     assert time_series.timestamp_format == "%d/%m/%Y"
     assert time_series.start_timestamp == str(pd.Timestamp("2024-04-03"))
     assert time_series.stop_timestamp == str(pd.Timestamp("2024-04-04"))
@@ -68,14 +68,14 @@ def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group_id",
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns={"ts": {"value_type": "datetime", "pattern": "%-m/%-d/%Y"}},
         rope_scaling_factor=1,
     )
 
     result, result_config, _ = process_timeseries_data(df.copy(), config)
 
-    assert result_config.data.time_series.timestamp_format == "%-m/%-d/%Y"
+    assert result_config.data.timestamp_format == "%-m/%-d/%Y"
     assert result["ts"].tolist() == ["1/2/2024", "1/3/2024"]
 
 
@@ -85,15 +85,15 @@ def test_process_timeseries_data_takes_range_bounds_the_user_moved():
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group_id",
         is_timeseries=True,
-        timestamp_column="ts",
+        order_training_examples_by="ts",
         columns={"ts": {"value_type": "integer", "min_value": 0, "max_value": 300}},
         rope_scaling_factor=1,
     )
 
     _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-    assert result_config.data.time_series.start_timestamp == "0"
-    assert result_config.data.time_series.stop_timestamp == "300"
+    assert result_config.data.start_timestamp == "0"
+    assert result_config.data.stop_timestamp == "300"
 
 
 def test_process_timeseries_data_preserves_existing_group_column():
@@ -126,7 +126,7 @@ def test_process_timeseries_data_sorts_by_group_and_timestamp():
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group_id",
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "decimal"}},
         rope_scaling_factor=1,
     )
@@ -150,7 +150,7 @@ def test_process_timeseries_data_sorts_ungrouped_timestamp_data():
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by=None,
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "decimal"}},
         rope_scaling_factor=1,
     )
@@ -188,14 +188,14 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         """
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
-            timestamp_column="ts",
+            order_training_examples_by="ts",
             columns={"ts": {"value_type": "decimal"}},
             group_training_examples_by="group",
         )
 
         result_df, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
+        assert result_config.data.timestamp_format == "elapsed_seconds"
         assert list(result_df["ts"]) == expected_values
 
     @pytest.mark.parametrize(
@@ -223,7 +223,7 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         """
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
-            timestamp_column="ts",
+            order_training_examples_by="ts",
             columns=columns,
             group_training_examples_by="group",
         )
@@ -246,28 +246,28 @@ class TestProcessTimeseriesElapsedSecondsDetection:
     def test_format_comes_from_the_column_settings(self, ts_values, columns, expected_format_is_elapsed):
         """The timestamp column's value type and pattern in data.columns decide the format."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
-        config = self._make_config(timestamp_column="ts", columns=columns, group_training_examples_by="group")
-        assert config.data.time_series.timestamp_format is None
+        config = self._make_config(order_training_examples_by="ts", columns=columns, group_training_examples_by="group")
+        assert config.data.timestamp_format is None
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        is_elapsed = result_config.data.time_series.timestamp_format == "elapsed_seconds"
+        is_elapsed = result_config.data.timestamp_format == "elapsed_seconds"
         assert is_elapsed is expected_format_is_elapsed
 
     def test_integer_timestamp_is_elapsed_without_group(self):
         """An integer timestamp column holds elapsed seconds when no group_by column is set (pseudo-group path)."""
         df = pd.DataFrame({"ts": [0, 10, 20], "value": [1, 2, 3]})
-        config = self._make_config(timestamp_column="ts", columns={"ts": {"value_type": "integer"}})
-        assert config.data.time_series.timestamp_format is None
+        config = self._make_config(order_training_examples_by="ts", columns={"ts": {"value_type": "integer"}})
+        assert config.data.timestamp_format is None
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        assert result_config.data.time_series.timestamp_format == "elapsed_seconds"
+        assert result_config.data.timestamp_format == "elapsed_seconds"
 
     def test_unresolved_timestamp_settings_are_an_internal_error(self):
         """Columns are resolved before time-series validation, so the format is never guessed."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": [0, 30, 60], "value": [1, 2, 3]})
-        config = self._make_config(timestamp_column="ts", group_training_examples_by="group")
+        config = self._make_config(order_training_examples_by="ts", group_training_examples_by="group")
 
         with pytest.raises(InternalError, match="data.columns.ts must be resolved"):
             process_timeseries_data(df.copy(), config)
@@ -285,7 +285,7 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             }
         )
         config = self._make_config(
-            timestamp_column="not_present",
+            order_training_examples_by="not_present",
             group_training_examples_by="group",
         )
 
@@ -302,14 +302,14 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             }
         )
         config = self._make_config(
-            timestamp_column="ts",
+            order_training_examples_by="ts",
             columns={"ts": {"value_type": "decimal"}},
             group_training_examples_by="group",
         )
 
         _, result_config, _ = process_timeseries_data(df.copy(), config)
 
-        assert result_config.data.time_series.timestamp_interval_seconds == 60
+        assert result_config.data.timestamp_interval_seconds == 60
 
 
 @pytest.fixture
@@ -327,7 +327,6 @@ def fixture_variable_length_sequences():
 def _sequence_config() -> SafeSynthesizerParameters:
     return SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "integer"}},
@@ -363,7 +362,6 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "datetime", "pattern": "%m/%d/%Y"}},
@@ -393,7 +391,7 @@ def test_process_fills_order_column_from_timestamp_column():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         group_training_examples_by="group",
         columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
@@ -403,7 +401,7 @@ def test_process_fills_order_column_from_timestamp_column():
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert resolved.data.order_training_examples_by == resolved.data.time_series.timestamp_column == "timestamp"
+    assert resolved.data.order_training_examples_by == resolved.data.timestamp_column == "timestamp"
     assert result["value"].tolist() == [1, 2, 3, 4]
 
 
@@ -428,7 +426,7 @@ def test_process_order_column_with_interval_is_treated_as_timestamp():
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert resolved.data.time_series.timestamp_column == "event"
+    assert resolved.data.timestamp_column == "event"
     assert resolved.data.order_training_examples_by == "event"
     assert "elapsed_seconds" not in result.columns
     assert result["group"].tolist() == ["A", "A", "B", "B"]
@@ -466,7 +464,7 @@ def test_process_explicit_interval_mismatch_raises_instead_of_flexible_routing()
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         timestamp_interval_seconds=30,
         group_training_examples_by="group",
         columns={"timestamp": {"value_type": "integer"}},
@@ -487,7 +485,7 @@ def test_process_matching_interval_with_different_lengths_routes_flexible():
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
         columns={"timestamp": {"value_type": "integer"}},
@@ -501,7 +499,7 @@ def test_process_matching_interval_with_different_lengths_routes_flexible():
     assert flexible is not None
     assert flexible.source_timestamp_column == "timestamp"
     assert flexible.source_interval_seconds == 60
-    assert resolved.data.time_series.timestamp_column == flexible.index_column
+    assert resolved.data.timestamp_column == flexible.index_column
     assert "_is_last_row" in result.columns
 
 
@@ -596,7 +594,7 @@ def test_process_writes_datetime_timestamps_as_text(groups, pattern, first, last
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "datetime", "pattern": pattern}},
         group_training_examples_by="group",
         rope_scaling_factor=1,

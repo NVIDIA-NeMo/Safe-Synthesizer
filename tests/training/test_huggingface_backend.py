@@ -777,7 +777,7 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -805,7 +805,7 @@ def test_finalize_flexible_timeseries_recomputes_controls_after_preprocessing(ba
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -832,7 +832,7 @@ def test_process_timeseries_stores_deterministic_metadata(backend):
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
@@ -857,7 +857,7 @@ def test_resolved_timestamps_are_saved_with_the_model(backend):
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
         columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,

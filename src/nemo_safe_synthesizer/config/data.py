@@ -5,27 +5,29 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import (
     Annotated,
+    ClassVar,
+    Self,
     cast,
 )
 
 from pydantic import (
     Field,
+    PrivateAttr,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from ..configurator.parameters import (
     CONFIG_DIR_CONTEXT_KEY,
     Parameters,
 )
-from ..configurator.validators import (
-    DependsOnValidator,
-    ValueValidator,
-)
+from ..configurator.validators import ValueValidator
+from ..errors import ParameterError
 from .columns import ColumnSettings, load_column_settings_file, normalize_column_settings
-from .time_series import TimeSeriesParameters
 from .types import (
     AUTO_STR,
     OptionalAutoInt,
@@ -45,7 +47,29 @@ MIN_HOLDOUT = 10
 
 
 class DataParameters(Parameters):
-    """Configuration for grouping, ordering, and splitting input data for training and evaluation."""
+    """Configuration for grouping, ordering, and splitting input data for training and evaluation.
+
+    In time-series mode (``is_timeseries``), ``order_training_examples_by`` names the timestamp
+    column. Its format is its ``pattern`` in ``columns``, which value type detection finds when it
+    is left ``auto``; a number column holds elapsed seconds. The time range generation covers is
+    its ``min_value`` and ``max_value``: its earliest and latest training values unless set in
+    ``columns``. The time-series pipeline is currently experimental.
+    """
+
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            "time_series": (
+                "the data.time_series section moved into data: set data.is_timeseries and "
+                "data.timestamp_interval_seconds directly; the timestamp column is data.order_training_examples_by, "
+                "and its timestamp_format, start_timestamp and stop_timestamp are that column's pattern, min_value "
+                "and max_value in data.columns"
+            ),
+            "timestamp_column": (
+                "data.timestamp_column is data.order_training_examples_by; in time-series mode the order column "
+                "holds the timestamps"
+            ),
+        }
+    )
 
     group_training_examples_by: Annotated[
         str | None,
@@ -59,21 +83,35 @@ class DataParameters(Parameters):
 
     order_training_examples_by: Annotated[
         str | None,
-        DependsOnValidator(
-            depends_on="group_training_examples_by",
-            depends_on_func=lambda v: v is not None,
-            value_func=lambda v: v is not None,
-            message=(
-                "order_training_examples_by requires group_training_examples_by. "
-                "In time-series mode (data.time_series.is_timeseries=true) with a single series, "
-                "set data.time_series.timestamp_column instead; records are grouped automatically."
-            ),
-        ),
         Field(
             description=(
                 "Column to order training examples by. This is useful when you want the model to "
-                "learn sequential relationships for a given ordering of records. If you provide this "
-                "parameter, you must also provide ``group_training_examples_by``."
+                "learn sequential relationships for a given ordering of records. Requires "
+                "``group_training_examples_by``, except in time-series mode, where this is the timestamp "
+                "column (dates, or numbers of elapsed seconds) and a single series needs no group."
+            ),
+        ),
+    ] = None
+
+    is_timeseries: Annotated[
+        bool,
+        Field(
+            description=(
+                "Whether to treat the dataset as time series, with ``order_training_examples_by`` as the "
+                "timestamp column. Requires ``order_training_examples_by`` or ``timestamp_interval_seconds``. "
+                "For grouped time series, set ``group_training_examples_by``. Experimental."
+            ),
+        ),
+    ] = False
+
+    timestamp_interval_seconds: Annotated[
+        int | None,
+        Field(
+            description=(
+                "Positive whole-number interval in seconds between timestamps, for time-series mode. With "
+                "``order_training_examples_by`` set, the timestamps must have this spacing; when this is unset, "
+                "the spacing is inferred. Without an order column, NSS adds a column of elapsed seconds "
+                "with this spacing."
             ),
         ),
     ] = None
@@ -135,11 +173,6 @@ class DataParameters(Parameters):
         ),
     )
 
-    time_series: TimeSeriesParameters = Field(
-        default_factory=TimeSeriesParameters,
-        description="Configuration for time-series mode. Time-series pipeline is currently experimental.",
-    )
-
     random_state: Annotated[
         int | None,
         Field(
@@ -165,6 +198,72 @@ class DataParameters(Parameters):
         if isinstance(value, Mapping):
             return normalize_column_settings(cast(Mapping[object, object], value))
         return value
+
+    # Resolved by time-series preprocessing during training, never configured or saved: the timestamp
+    # column's strftime format (or "elapsed_seconds" for numeric timestamps) and the range generation
+    # covers. Training saves them with the model's time-series metadata, which generation reads on resume.
+    _timestamp_format: str | None = PrivateAttr(default=None)
+    _start_timestamp: str | int | None = PrivateAttr(default=None)
+    _stop_timestamp: str | int | None = PrivateAttr(default=None)
+
+    @property
+    def timestamp_column(self) -> str | None:
+        """The time-series timestamp column: ``order_training_examples_by`` in time-series mode, else None."""
+        return self.order_training_examples_by if self.is_timeseries else None
+
+    @property
+    def timestamp_format(self) -> str | None:
+        """The timestamp column's resolved strftime format, ``"elapsed_seconds"``, or None before preprocessing."""
+        return self._timestamp_format
+
+    @timestamp_format.setter
+    def timestamp_format(self, value: str | None) -> None:
+        self._timestamp_format = value
+
+    @property
+    def start_timestamp(self) -> str | int | None:
+        """Where generation starts, resolved from the timestamp column's ``min_value``; None before preprocessing."""
+        return self._start_timestamp
+
+    @start_timestamp.setter
+    def start_timestamp(self, value: str | int | None) -> None:
+        self._start_timestamp = value
+
+    @property
+    def stop_timestamp(self) -> str | int | None:
+        """Where generation stops, resolved from the timestamp column's ``max_value``; None before preprocessing."""
+        return self._stop_timestamp
+
+    @stop_timestamp.setter
+    def stop_timestamp(self, value: str | int | None) -> None:
+        self._stop_timestamp = value
+
+    @model_validator(mode="after")
+    def _check_ordering_and_time_series(self) -> Self:
+        """Check the order column, time-series mode and the interval against each other.
+
+        Raises:
+            ParameterError: If the order column has no group outside time-series mode, time-series mode
+                has neither an order column nor an interval, or the interval is set without time-series
+                mode or isn't positive.
+        """
+        if self.order_training_examples_by is not None and self.group_training_examples_by is None:
+            if not self.is_timeseries:
+                raise ParameterError(
+                    "order_training_examples_by requires group_training_examples_by, except in time-series mode "
+                    "(is_timeseries: true), where a single series is grouped automatically."
+                )
+        if self.is_timeseries:
+            if self.order_training_examples_by is None and self.timestamp_interval_seconds is None:
+                raise ParameterError(
+                    "Time-series mode needs a timestamp column or an interval: set order_training_examples_by "
+                    "or timestamp_interval_seconds."
+                )
+        elif self.timestamp_interval_seconds is not None:
+            raise ParameterError("timestamp_interval_seconds can only be set when is_timeseries is true.")
+        if self.timestamp_interval_seconds is not None and self.timestamp_interval_seconds <= 0:
+            raise ParameterError("timestamp_interval_seconds must be a positive integer.")
+        return self
 
     @property
     def replacement_locale(self) -> str:

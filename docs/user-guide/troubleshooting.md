@@ -30,7 +30,7 @@ endpoint settings, see [Environment Variables](environment.md).
 | Metrics show UNAVAILABLE | Too few records / columns | [Ensure >= 200 records](evaluating-data.md#minimum-data-requirements) |
 | Low SQS scores | Underfit or too few records | [Review distributions](evaluating-data.md#low-sqs-scores) |
 | Wrong columns replaced, or PII missed | Discovery misclassified a column | [Review and edit the column settings](customize-pii-replacement.md#review-and-reuse-the-column-settings) |
-| "timestamp_column has missing values" | Dirty time series data | Clean NaN/nulls from timestamp column |
+| "Timestamp column '...' has missing values" | Dirty time series data | Clean NaN/nulls from the timestamp column |
 | `timestamp_interval_mismatch` error | Timestamps do not follow `timestamp_interval_seconds` | [Details](#interval-mismatch) |
 | Pre-flight validation fails | Dataset or config issue | [Pre-flight validation codes](#pre-flight-validation-codes) |
 
@@ -716,13 +716,12 @@ Invalid timestamp data:
   errors. Differently shaped groups are handled automatically; malformed
   timestamps are not repaired.
 
-Conflicting timestamp and order columns:
+Time-series settings from earlier configurations:
 
-: In time-series mode, `data.time_series.timestamp_column` and
-  `data.order_training_examples_by` play the same role. Set either one, or
-  both with the same value; differing values are a configuration error.
-  `order_training_examples_by` also requires `data.group_training_examples_by`,
-  so use `timestamp_column` for a single ungrouped series.
+: `data.time_series` and `timestamp_column` are gone. Set `data.is_timeseries`
+  and `data.timestamp_interval_seconds` directly in `data`; the timestamp column
+  is `data.order_training_examples_by`, which in time-series mode needs no
+  `data.group_training_examples_by` for a single series.
 
 Groups skipped during generation:
 

@@ -43,52 +43,38 @@ def test_flexible_timeseries_state_is_not_a_public_parameter(name, value):
 def test_timeseries_config_has_no_flexible_metadata_fields():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
+        order_training_examples_by="timestamp",
     )
 
-    dumped = config.data.time_series.model_dump()
+    dumped = config.data.model_dump()
 
     assert "flexible_timeseries_metadata" not in dumped
     assert not any(name.startswith("sequence_") for name in dumped)
 
 
-def test_timeseries_rejects_contradicting_timestamp_and_order_columns():
-    with pytest.raises(ValidationError, match="must name the same column"):
-        SafeSynthesizerParameters.from_params(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            group_training_examples_by="group",
-            order_training_examples_by="event",
-        )
-
-
-def test_timeseries_accepts_matching_timestamp_and_order_columns():
+def test_timeseries_timestamp_column_is_the_order_column():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
     )
 
-    assert config.data.order_training_examples_by == config.data.time_series.timestamp_column
+    assert config.data.timestamp_column == "timestamp"
 
 
-def test_non_timeseries_order_column_is_not_compared_to_timestamp():
+def test_non_timeseries_order_column_is_not_a_timestamp_column():
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group",
         order_training_examples_by="event",
     )
 
     assert config.data.order_training_examples_by == "event"
+    assert config.data.timestamp_column is None
 
 
-def test_order_column_without_group_suggests_timestamp_column():
-    with pytest.raises(ValidationError, match="In time-series mode .* set data.time_series.timestamp_column"):
-        SafeSynthesizerParameters.from_params(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            order_training_examples_by="timestamp",
-        )
+def test_order_column_without_group_points_to_time_series_mode():
+    with pytest.raises(ValidationError, match="except in time-series mode"):
+        SafeSynthesizerParameters.from_params(order_training_examples_by="timestamp")
 
 
 def test_safe_synthesizer_parameters(monkeypatch):
@@ -1035,7 +1021,7 @@ def test_moved_fields_name_each_new_place_in_one_error():
     with pytest.raises((ParameterError, ValidationError)) as raised:
         SafeSynthesizerParameters.model_validate(old)
     message = str(raised.value)
-    assert "the top-level time_series section moved to data.time_series" in message
+    assert "the top-level time_series section moved into data" in message
     # The top-level move is reported first; the replace_pii moves are all named together.
     with pytest.raises((ParameterError, ValidationError)) as raised:
         SafeSynthesizerParameters.model_validate({"replace_pii": old["replace_pii"]})
@@ -1049,14 +1035,9 @@ def test_moved_fields_are_rejected_even_when_unknown_fields_are_ignored():
         SafeSynthesizerParameters.model_validate({"unknown_fields": "ignore", "replace_pii": {"locale": "en_US"}})
 
 
-@pytest.mark.parametrize(
-    ("field", "new_place"),
-    [
-        ("timestamp_format", "pattern in data.columns"),
-        ("start_timestamp", "min_value in data.columns"),
-        ("stop_timestamp", "max_value in data.columns"),
-    ],
-)
-def test_moved_time_series_fields_name_the_column_setting(field: str, new_place: str):
-    with pytest.raises((ParameterError, ValidationError), match=new_place):
-        SafeSynthesizerParameters.model_validate({"data": {"time_series": {"is_timeseries": True, field: "x"}}})
+def test_the_data_time_series_section_names_every_new_place():
+    with pytest.raises((ParameterError, ValidationError)) as raised:
+        SafeSynthesizerParameters.model_validate({"data": {"time_series": {"is_timeseries": True}}})
+    message = str(raised.value)
+    for new_place in ("data.is_timeseries", "data.order_training_examples_by", "pattern, min_value and max_value"):
+        assert new_place in message
