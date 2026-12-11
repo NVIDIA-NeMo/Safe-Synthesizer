@@ -83,7 +83,7 @@ def process_timeseries_data(
     if routing is None:
         return training_df, config, None
 
-    ts_config = config.data.time_series
+    data_config = config.data
     metadata = routing.timeseries_metadata
     if metadata is not None and metadata.flexible is not None:
         training_df, group_column = prepare_flexible_timeseries_data(
@@ -105,10 +105,10 @@ def process_timeseries_data(
     logger.info("Time-series groups share one shape; using deterministic time-range processing.")
 
     original_group_column = config.data.group_training_examples_by
-    original_timestamp_column = ts_config.timestamp_column
+    original_timestamp_column = data_config.timestamp_column
     validation = validate_deterministic_inspection(
         routing.inspection,
-        ts_config.timestamp_interval_seconds,
+        data_config.timestamp_interval_seconds,
     )
     training_df = validation.data
     if original_group_column is None:
@@ -117,11 +117,12 @@ def process_timeseries_data(
         logger.info(f"Added timestamp column '{validation.timestamp_column}' with elapsed seconds")
     config.data.group_training_examples_by = validation.group_by_column
     config.data.order_training_examples_by = validation.timestamp_column
-    ts_config.timestamp_column = validation.timestamp_column
-    ts_config.timestamp_format = validation.timestamp_format
-    ts_config.timestamp_interval_seconds = validation.timestamp_interval_seconds
-    ts_config.start_timestamp = _bound_or(config, "min_value", validation.start_timestamp, validation.timestamp_format)
-    ts_config.stop_timestamp = _bound_or(config, "max_value", validation.stop_timestamp, validation.timestamp_format)
+    data_config.timestamp_format = validation.timestamp_format
+    data_config.timestamp_interval_seconds = validation.timestamp_interval_seconds
+    data_config.start_timestamp = _bound_or(
+        config, "min_value", validation.start_timestamp, validation.timestamp_format
+    )
+    data_config.stop_timestamp = _bound_or(config, "max_value", validation.stop_timestamp, validation.timestamp_format)
     is_elapsed_time = validation.is_elapsed_time
     logger.info(f"Resolved time-series timestamp format: {validation.timestamp_format}")
     if validation.timestamp_interval_seconds is not None:
@@ -135,11 +136,11 @@ def process_timeseries_data(
     # Skip string conversion for elapsed_seconds format (values are already numeric)
     if (
         not is_elapsed_time
-        and ts_config.timestamp_format is not None
-        and ts_config.timestamp_format != "elapsed_seconds"
+        and data_config.timestamp_format is not None
+        and data_config.timestamp_format != "elapsed_seconds"
     ):
-        training_df[ts_config.timestamp_column] = write_timestamps(
-            training_df[ts_config.timestamp_column], ts_config.timestamp_format
+        training_df[data_config.timestamp_column] = write_timestamps(
+            training_df[data_config.timestamp_column], data_config.timestamp_format
         )
 
     training_df = _reorder_timeseries_columns(
@@ -157,7 +158,7 @@ def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, time
     shares, so ``computed`` is kept as it is written. A bound the user set to another moment, written
     in the column's pattern or as ISO 8601 (or as a number for elapsed seconds), replaces it.
     """
-    column = config.data.time_series.timestamp_column
+    column = config.data.timestamp_column
     settings = config.data.columns.get(column) if column is not None else None
     value = getattr(settings, field, None) if settings is not None else None
     if value is None or value == AUTO_STR:

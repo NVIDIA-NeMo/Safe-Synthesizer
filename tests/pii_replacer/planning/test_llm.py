@@ -141,11 +141,11 @@ def resolve_plan(
     discovery_input = PlanDiscoveryInput(
         dataframe=dataframe,
         group_column=data_config.group_training_examples_by,
-        protected_columns=get_protected_columns(data_config, data_config.time_series),
+        protected_columns=get_protected_columns(data_config),
         column_profiles=_profile_columns(dataframe),
     )
     plan = enhancer.classify_and_plan(discovery_input).plan
-    validate_plan(dataframe, plan, data_config=data_config, time_series=data_config.time_series)
+    validate_plan(dataframe, plan, data_config=data_config)
     return plan
 
 
