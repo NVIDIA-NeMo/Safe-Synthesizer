@@ -12,16 +12,16 @@ from uuid import UUID
 from faker import Faker
 
 from ....config.replace_pii import EntityType, PiiSamplerBackend, PiiSamplerConfig
-from ....errors import GenerationError, InternalError, ParameterError
-from ....observability import get_logger
-from ...phone_numbers import kept_phone_digit_count, phone_in_layout, phone_region
-from ...planning.patterns import (
+from ....data_processing.character_masks import (
     CharacterMaskPart,
     compile_character_mask,
     parse_character_mask,
     render_character_mask,
-    render_name_pattern,
 )
+from ....errors import GenerationError, InternalError, ParameterError
+from ....observability import get_logger
+from ...phone_numbers import kept_phone_digit_count, phone_in_layout, phone_region
+from ...planning.patterns import render_name_pattern
 from ...sampler_catalog import PERSONA_SEX_VALUES
 from ..birth_dates import random_birth_date, shift_birth_date
 from ..national_ids import national_id_check

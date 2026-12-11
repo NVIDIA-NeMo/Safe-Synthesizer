@@ -45,6 +45,7 @@ __all__ = [
     "EXCLUSIVE_DEPENDS_ON_GROUPS",
     "FREE_TEXT_DETECTION_ENTITY_TYPES",
     "GLINER_DETECTION_ENTITY_TYPES",
+    "MIN_PATTERN_COVERAGE",
     "REGEX_DETECTION_ENTITY_TYPES",
     "Entity",
     "EntityAction",
@@ -96,7 +97,6 @@ class EntityType(StrEnum):
 
     # Identify-only (and often original-value conditioners): discovery may classify
     # these so they are not mistaken for free text / replace targets.
-    DATE = "date"  # generic (non-birth) date
     GENDER = "gender"
     ETHNIC_BACKGROUND = "ethnic_background"
     CITY = "city"
@@ -150,6 +150,14 @@ class PatternSyntax(Enum):
 
     NAME_PARTS = auto()
     """Whole-value templates composed of literals and name-part placeholders."""
+
+
+MIN_PATTERN_COVERAGE = 0.99
+"""Share of a column's non-blank values its pattern must match.
+
+A column has one pattern, so it must describe nearly every value; the small tolerance only absorbs
+stray malformed cells.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,8 +270,8 @@ ENTITIES: tuple[Entity, ...] = (
         action=EntityAction.REPLACE,
         can_condition=False,
         description=(
-            "An identifier that refers to a specific person or their records. "
-            "Identifiers of products, places, or events, and row numbers, are not this type."
+            "An identifier of a person or a record, such as a patient, account, order or transaction number. "
+            "Row numbers are not this type."
         ),
         pattern_syntax=PatternSyntax.CHARACTER_MASK,
     ),
@@ -272,14 +280,7 @@ ENTITIES: tuple[Entity, ...] = (
         EntityType.FREE_TEXT,
         action=EntityAction.REPLACE_IN_TEXT,
         can_condition=False,
-        description="Free-form text, such as notes or comments, that may mention personal details.",
-    ),
-    # Identify-only.
-    Entity(
-        EntityType.DATE,
-        action=EntityAction.IDENTIFY_ONLY,
-        can_condition=False,
-        description="A date other than a date of birth.",
+        description="Free-form text, such as notes, comments or reviews, with or without personal details.",
     ),
     # Identify-only and may condition replacements.
     Entity(

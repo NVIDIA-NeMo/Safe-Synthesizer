@@ -58,6 +58,7 @@ from nemo_safe_synthesizer.preflight import (
     TimeSeriesValueColumnCheck,
     TimestampColumnCheck,
     TokenBudgetCheck,
+    UndeclaredPiiCheck,
     VRAMHeadroomCheck,
     get_registry,
     run_preflight,
@@ -1216,6 +1217,42 @@ class TestKeptPiiCheck:
         config = SafeSynthesizerParameters(data=DataParameters(columns={"doctor": ColumnSettings(replace=False)}))
 
         assert KeptPiiCheck().run(make_ctx(config=config)) == []
+
+
+@pytest.mark.unit
+class TestUndeclaredPiiCheck:
+    def _data(self) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "contact": [f"user{i}@example.com" for i in range(20)],
+                "backup": [f"user{i}@example.org" for i in range(20)],
+                "notes": [f"the visit number {i} went well today" for i in range(20)],
+                "sex": ["F", "M"] * 10,
+            }
+        )
+
+    def test_pii_in_a_column_listed_with_a_kept_type_is_warned_about(self):
+        config = SafeSynthesizerParameters(
+            data=DataParameters(
+                columns={
+                    "contact": ColumnSettings(entity_type=EntityType.OTHER),
+                    "backup": ColumnSettings(entity_type=EntityType.EMAIL, replace=False),
+                    "notes": ColumnSettings(entity_type=EntityType.OTHER),
+                    "sex": ColumnSettings(entity_type=EntityType.GENDER),
+                }
+            )
+        )
+
+        issues = UndeclaredPiiCheck().run(make_ctx(config=config, data=self._data()))
+
+        # backup declares email, which KeptPiiCheck reports; the free-text rule alone isn't reported.
+        assert [(issue.code, issue.severity) for issue in issues] == [("undeclared_pii", "warning")]
+        assert issues[0].message.startswith("contact looks like email but data.columns lists it as other")
+
+    def test_columns_left_auto_are_skipped(self):
+        config = SafeSynthesizerParameters(data=DataParameters(columns={"contact": ColumnSettings(replace=False)}))
+
+        assert UndeclaredPiiCheck().run(make_ctx(config=config, data=self._data())) == []
 
 
 @pytest.mark.unit

@@ -14,17 +14,19 @@ import pandas as pd
 from ...config.data import DataParameters
 from ...config.replace_pii import (
     ENTITY_BY_TYPE,
+    MIN_PATTERN_COVERAGE,
     EntityType,
     PatternSyntax,
     PiiColumnPlan,
     PiiReplacementPlan,
 )
 from ...data_processing.actions.dates import strftime_extra, strptime_extra
+from ...data_processing.character_masks import compile_character_mask
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
 from ..replacement.collisions import all_distinct
 from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES, MaskSpace
-from .patterns import compile_character_mask, compile_name_pattern
+from .patterns import compile_name_pattern
 
 logger = get_logger(__name__)
 
@@ -39,10 +41,6 @@ __all__ = [
     "validate_plan",
     "value_matches_pattern",
 ]
-
-# A column has one pattern, so it must describe nearly every value; the small
-# tolerance only absorbs stray malformed cells.
-MIN_PATTERN_COVERAGE = 0.99
 
 
 def get_protected_columns(data_config: DataParameters) -> frozenset[str]:

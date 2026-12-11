@@ -21,8 +21,8 @@ from random import Random
 from typing import Literal
 
 from ...config.replace_pii import EntityType
+from ...data_processing.character_masks import parse_character_mask
 from ...errors import ParameterError
-from ..planning.patterns import parse_character_mask
 
 __all__ = [
     "MASK_ALLOCATED_ENTITY_TYPES",

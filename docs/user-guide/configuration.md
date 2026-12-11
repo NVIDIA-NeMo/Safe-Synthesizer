@@ -413,7 +413,7 @@ column_classification:
 |-------|--------------|--------|
 | `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime`, `nested` or `empty`; a ZIP code with a leading zero stays `text`, and `nested` holds the lists and dicts of a JSONL or Parquet input, which no PII entity type allows |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
-| `pattern` | Detected for dates and numbers; proposed by the LLM for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
+| `pattern` | Detected for dates and numbers; read from the values for IDs, API keys, card and phone numbers when one mask fits them; otherwise proposed by the LLM | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
 | `categorical` | From the entity type and the counts of distinct values | `true` makes generation keep to `enum_values` and evaluation compare each value's share |
 | `replace` | From the entity type: names, contact details, IDs and free text are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates | Whether the quality metrics score the column |
@@ -508,14 +508,45 @@ that names each moved field's new place:
 ## Column Classification
 
 `column_classification` sets how Safe Synthesizer decides each column's entity
-type. Rule-based classification always runs; LLM classification then decides
-every column whose `entity_type` is `auto`. It runs whether PII replacement is
-on or off, because entity types also decide which columns are categorical and
-which are scored.
+type. Rule-based classification always runs on every column whose
+`entity_type` is `auto`; LLM classification then revises its answers. Both run
+whether PII replacement is on or off, because entity types also decide which
+columns are categorical and which are scored.
+
+The rules need no LLM, and they only fire on clear evidence; a column they
+aren't sure of is `other` until LLM classification revises it. In order, the
+first match wins:
+
+- **Values:** email addresses, IP addresses, card numbers that pass the Luhn
+  check, and ID-like UUIDs or MAC addresses (see IDs below).
+- **Column names:** `first_name`, `middle_name`, `last_name`, `full_name`,
+  `street_address`, `city`, `state`, `zipcode`, `country`, `gender`,
+  `ethnic_background` and `national_id` from names such as `first_name`,
+  `surname`, `billing_address`, `zip_code`, `sex` or `passport_number`, when the
+  value type allows the entity type. A `phone` column must also hold phone
+  numbers, an `ssn` column 9-digit numbers such as `123-45-6789`, and an
+  `api_key` or `token` column key-like values. A column named just `name` is
+  `full_name` only when its values look like people's names and are mostly
+  distinct.
+- **Free text:** values average more than 2 spaces, or the column isn't
+  categorical, most of its distinct values appear once, and its values average
+  at least 1 space and 15 characters, such as short notes.
+- **IDs:** a name that says ID, such as `patient_id`, `mrn` or
+  `patientunitstayid`, and values that pick out few rows: at least half the
+  values are distinct, or, when `data.group_training_examples_by` is set, each
+  value belongs to one group. Dates of birth are date columns named like `dob`.
+
+After classification, a text column whose entity type is `unique_identifier`,
+`api_key`, `credit_debit_card` or `phone_number`, whoever set it, gets a
+character mask read from its values, such as `CUST-10[01]###` or
+`###-555-01##`, so its replacements keep the column's format. The mask must fit
+at least 99% of the values, and a column of UUIDs gets none. The mask wins over
+a pattern the LLM proposes, which is used only when no mask fits, such as for a
+column that mixes formats.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find few kinds of PII so far; with `false`, set the `entity_type` of PII columns in `data.columns` |
+| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find common PII by its values or a clear column name; with `false`, set the `entity_type` of any PII column they miss, such as a `doctor` column of names, in `data.columns` |
 | `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 

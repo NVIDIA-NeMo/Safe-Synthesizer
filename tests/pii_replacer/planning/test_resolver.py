@@ -19,17 +19,16 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.column_classification import ColumnClassification
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings
 from nemo_safe_synthesizer.pii_replacer.planning import (
     ClassifiedPlan,
-    ColumnClassification,
     PlanDiscoveryInput,
     PlanEnhancer,
     resolve_columns,
 )
-from nemo_safe_synthesizer.pii_replacer.planning.resolver import row_counter_columns
 
 from ..conftest import FakeLocalServer
 
@@ -134,6 +133,7 @@ def fixture_patient_df() -> pd.DataFrame:
     )
 
 
+_CUSTOMER_IDS = [f"CUST-{100000 + row * 7}" for row in range(200)]
 _EMAIL_PLAN = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
 
 
@@ -148,9 +148,10 @@ class TestResolveColumns:
         assert resolved.used_llm
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is True
-        assert resolved.settings["patient_id"].entity_type is EntityType.OTHER
+        # The LLM found no entity in patient_id, so the rule answer stands: an ID that repeats a little.
+        assert resolved.settings["patient_id"].entity_type is EntityType.UNIQUE_IDENTIFIER
         assert resolved.profile["email"].entity_type is EntityType.EMAIL
-        assert _targets(resolved.plan) == ["name", "email"]
+        assert _targets(resolved.plan) == ["patient_id", "name", "email"]
         assert all(column.is_resolved() or column.enum_values == "auto" for column in resolved.settings.values())
 
     def test_user_set_entity_types_are_not_classified_again(self, fixture_patient_df: pd.DataFrame) -> None:
@@ -191,8 +192,10 @@ class TestResolveColumns:
         assert not resolved.used_llm
         assert fixture_fake_local_servers == []
         assert resolved.settings["notes"].entity_type is EntityType.FREE_TEXT
-        assert resolved.settings["name"].entity_type is EntityType.OTHER
-        assert _targets(resolved.plan) == ["notes"]
+        assert resolved.settings["email"].entity_type is EntityType.EMAIL
+        assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
+        assert resolved.settings["event_index"].entity_type is EntityType.OTHER
+        assert _targets(resolved.plan) == ["patient_id", "name", "email", "notes"]
 
     def test_kept_columns_are_not_replacement_targets(self, fixture_patient_df: pd.DataFrame) -> None:
         classifier = ScriptedClassifier({"name": EntityType.FULL_NAME, "email": EntityType.EMAIL}, _EMAIL_PLAN)
@@ -203,7 +206,7 @@ class TestResolveColumns:
         assert classifier.inputs[0].kept_columns == {"name"}
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is False
-        assert _targets(resolved.plan) == ["email"]
+        assert _targets(resolved.plan) == ["patient_id", "email"]
 
     def test_user_depends_on_is_kept(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Alan"], "sex": ["female", "male"]})
@@ -282,6 +285,58 @@ class TestResolveColumns:
         assert resolved.settings["Unnamed: 0"].replace is False
         assert _targets(resolved.plan) == ["customer_id", "name"]
 
+    def test_rules_give_an_id_column_its_mask(self) -> None:
+        dataframe = pd.DataFrame({"customer_id": _CUSTOMER_IDS})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False))
+
+        assert resolved.settings["customer_id"].pattern == "CUST-10[01]###"
+        assert resolved.plan.columns_to_replace[0].pattern == "CUST-10[01]###"
+
+    def test_a_column_only_the_llm_types_as_an_id_gets_a_mask(self) -> None:
+        dataframe = pd.DataFrame({"account": _CUSTOMER_IDS})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name="account", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="CUST-######")
+            ]
+        )
+        classifier = ScriptedClassifier({"account": EntityType.UNIQUE_IDENTIFIER}, plan)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["account"].pattern == "CUST-10[01]###"
+
+    def test_the_llm_pattern_is_kept_when_no_mask_fits(self) -> None:
+        mixed = [f"CUST-{100000 + row}" for row in range(180)] + [f"C-{row}" for row in range(20)]
+        dataframe = pd.DataFrame({"customer_id": mixed})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(
+                    column_name="customer_id", entity_type=EntityType.UNIQUE_IDENTIFIER, pattern="CUST-######"
+                )
+            ]
+        )
+        classifier = ScriptedClassifier({"customer_id": EntityType.UNIQUE_IDENTIFIER}, plan)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["customer_id"].pattern == "CUST-######"
+
+    def test_a_set_entity_type_gets_a_mask_but_a_set_pattern_wins(self) -> None:
+        dataframe = pd.DataFrame({"ref": _CUSTOMER_IDS, "code": _CUSTOMER_IDS})
+        config = _config(
+            {
+                "ref": {"entity_type": "unique_identifier"},
+                "code": {"entity_type": "unique_identifier", "pattern": "CUST-######"},
+            },
+            use_llm=False,
+        )
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config)
+
+        assert resolved.settings["ref"].pattern == "CUST-10[01]###"
+        assert resolved.settings["code"].pattern == "CUST-######"
+
     def test_unmatched_dependency_values_error_names_sampler_values(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["female", "Q"]})
         config = _config(
@@ -334,20 +389,6 @@ class TestResolveColumns:
         assert set(first_samples) == set(second_samples)
         assert first_samples == tuple(value for value in dataframe["name"] if value in set(first_samples))
         assert second_samples == tuple(value for value in shuffled["name"] if value in set(second_samples))
-
-    @pytest.mark.parametrize(
-        ("values", "is_counter"),
-        [
-            ([3, 0, 2, 1], True),
-            ([1.0, 2.0, 3.0, 4.0], True),
-            ([0, 1, 3, 4], False),
-            ([17, 18, 19, 20], False),
-            ([0, 1, 1, 2], False),
-            ([True, False, True, False], False),
-        ],
-    )
-    def test_row_counter_detection_uses_values_only(self, values: list[object], is_counter: bool) -> None:
-        assert (row_counter_columns(pd.DataFrame({"column": values})) == {"column"}) is is_counter
 
 
 @pytest.mark.unit
