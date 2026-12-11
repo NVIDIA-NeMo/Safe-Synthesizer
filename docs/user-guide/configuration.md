@@ -419,7 +419,7 @@ column_classification:
 |-------|--------------|--------|
 | `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime` or `empty`; a ZIP code with a leading zero stays `text` |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
-| `pattern` | Detected for dates and numbers; inferred for names and IDs | The format of the column's values. A `datetime` column takes a strftime format, like `"%m/%d/%Y"`. An `integer` or `decimal` column takes a Unicode number pattern, like `"$#,##0.00"`. A replaced text column takes a name template, like `"{Last}, {First}"`, or a character mask, like `"PT-######"`. `null` means none, except on a `datetime` column |
+| `pattern` | Detected for dates and numbers; read from the values for IDs, API keys, card and phone numbers when one mask fits them; otherwise proposed by the LLM | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none, except on a `datetime` column |
 | `categorical` | From the entity type and the counts of distinct values; never for the time-series timestamp column | `true` makes generation keep to `enum_values` and evaluation compare each value's share; a categorical column takes no bounds |
 | `replace` | From the entity type: names and contact details are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` column that isn't categorical is an error, because no metric scores those yet |
@@ -551,6 +551,13 @@ first match wins:
   least half the values are distinct, or, when
   `data.group_training_examples_by` is set, each value belongs to one group.
   Dates of birth are date columns named like `dob`.
+
+After classification, a text column whose entity type is `unique_identifier`,
+`api_key`, `credit_debit_card` or `phone_number`, whoever set it, gets a
+character mask read from its values, such as `CUST-10[01]###` or
+`###-555-01##`, so its replacements keep the column's format. The mask must fit
+at least 99% of the values, and a column of UUIDs gets none. The LLM proposes a
+pattern only for a column no mask fits, such as one that mixes formats.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|

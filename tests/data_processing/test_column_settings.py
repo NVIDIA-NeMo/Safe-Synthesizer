@@ -65,7 +65,12 @@ def _resolve(
     df, profile = _read(columns, raw)
     df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, _settings(raw), classification))
     settings, decided = resolve_column_settings(
-        profile, _settings(raw), classification=classification, protected_columns=protected, timestamp_column=timestamp
+        profile,
+        _settings(raw),
+        data=df,
+        classification=classification,
+        protected_columns=protected,
+        timestamp_column=timestamp,
     )
     return df, settings, decided
 

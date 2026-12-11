@@ -56,7 +56,7 @@ from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import InternalError, ParameterError
 from .actions.dates import pattern_has_date
-from .column_classification import RuleClassification
+from .column_classification import MASK_ENTITY_TYPES, RuleClassification, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
@@ -156,6 +156,7 @@ def resolve_column_settings(
     profile: DatasetProfile,
     user_settings: Mapping[str, ColumnSettings],
     *,
+    data: pd.DataFrame,
     classification: Classification,
     protected_columns: Set[str] = frozenset(),
     timestamp_column: str | None = None,
@@ -168,9 +169,11 @@ def resolve_column_settings(
     field the user left ``auto``:
 
     - ``entity_type``: ``classification``'s, or ``other`` for a column it lacks.
-    - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column; none for a TEXT
-      column, for which the LLM later proposes one when the column is replaced, its entity type
-      takes a pattern and ``column_classification.use_llm`` is true (see
+    - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column. For a TEXT column whose
+      entity type is an ID, API key, card or phone number, the character mask its values share
+      (``column_mask``), when one fits. Otherwise none: the LLM later proposes one for a replaced
+      TEXT column that has none, when its entity type takes a pattern and
+      ``column_classification.use_llm`` is true (see
       ``pii_replacer.planning.resolver``).
     - ``replace``: whether PII replacement replaces the entity type by default; never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
@@ -187,6 +190,7 @@ def resolve_column_settings(
     Args:
         profile: The profile value type detection made of the full input.
         user_settings: ``data.columns``, by column name.
+        data: The data ``profile`` describes, which masks are read from.
         classification: Rule-based and LLM classification's entity types for the ``auto`` columns.
         protected_columns: Columns that are never replaced unless the user says so.
         timestamp_column: The time-series timestamp column, which is never inferred categorical.
@@ -206,7 +210,7 @@ def resolve_column_settings(
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
         partial[column.name] = _decide_descriptive_fields(
-            column, user, classification, protected_columns, replacing=replacing
+            column, user, classification, protected_columns, values=data[column.name], replacing=replacing
         )
     decided = finalize_profile(profile, settings=partial, timestamp_column=timestamp_column)
     resolved: dict[str, ColumnSettings] = {}
@@ -231,6 +235,7 @@ def _decide_descriptive_fields(
     classification: Classification,
     protected: Set[str],
     *,
+    values: pd.Series,
     replacing: bool,
 ) -> ColumnSettings:
     """Return ``user`` with ``value_type``, ``entity_type``, ``pattern``, ``replace`` and ``depends_on`` decided."""
@@ -243,6 +248,8 @@ def _decide_descriptive_fields(
         pattern = user.pattern
     elif value_type in (ValueType.DATETIME, ValueType.INTEGER, ValueType.DECIMAL):
         pattern = column.pattern
+    elif value_type == ValueType.TEXT and entity_type in MASK_ENTITY_TYPES:
+        pattern = column_mask(values)
     else:
         pattern = None
     if isinstance(user.replace, bool):
