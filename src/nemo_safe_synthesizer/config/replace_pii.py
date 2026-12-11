@@ -45,6 +45,7 @@ __all__ = [
     "EXCLUSIVE_DEPENDS_ON_GROUPS",
     "FREE_TEXT_DETECTION_ENTITY_TYPES",
     "GLINER_DETECTION_ENTITY_TYPES",
+    "MIN_PATTERN_COVERAGE",
     "REGEX_DETECTION_ENTITY_TYPES",
     "Entity",
     "EntityAction",
@@ -149,6 +150,14 @@ class PatternSyntax(Enum):
 
     NAME_PARTS = auto()
     """Whole-value templates composed of literals and name-part placeholders."""
+
+
+MIN_PATTERN_COVERAGE = 0.99
+"""Share of a column's non-blank values its pattern must match.
+
+A column has one pattern, so it must describe nearly every value; the small tolerance only absorbs
+stray malformed cells.
+"""
 
 
 @dataclass(frozen=True, slots=True)

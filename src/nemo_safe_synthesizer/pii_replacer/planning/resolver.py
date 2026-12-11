@@ -247,7 +247,9 @@ def resolve_columns(
        counter, such as ``Unnamed: 0``, keeps the rule answer, so it is never replaced as an ID.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
-       ``data_processing.column_settings.resolve_column_settings`` decides every other field.
+       ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
+       ID, API key, card or phone number column gets the character mask its values share, when one
+       fits, over LLM classification's pattern.
     3. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
@@ -307,7 +309,12 @@ def resolve_columns(
             )
             df, profile = read_as_text(df, profile, as_text, locale=data_config.locale)
         settings, decided = resolve_column_settings(
-            profile, user, classification=classification, protected_columns=protected, replacing=replacing
+            profile,
+            user,
+            data=df,
+            classification=classification,
+            protected_columns=protected,
+            replacing=replacing,
         )
         plan = replacement_plan(settings)
         replace_pii = config.replace_pii
