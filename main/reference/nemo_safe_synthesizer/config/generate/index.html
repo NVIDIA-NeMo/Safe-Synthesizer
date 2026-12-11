@@ -3023,6 +3023,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.config.generate.GenerateParameters.seed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;seed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#nemo_safe_synthesizer.config.generate.GenerateParameters.patience" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9548,6 +9559,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.config.generate.GenerateParameters.seed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;seed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#nemo_safe_synthesizer.config.generate.GenerateParameters.patience" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -10425,6 +10447,14 @@ They affect the quality, diversity, and validity of the generated synthetic reco
                 (<code><span title="float">float</span></code>)
             </li>
             <li>
+              <code><a class="autorefs autorefs-internal" title="            seed
+
+  
+      pydantic-field
+   (nemo_safe_synthesizer.config.generate.GenerateParameters.seed)" href="#nemo_safe_synthesizer.config.generate.GenerateParameters.seed">seed</a></code>
+                (<code><span title="int">int</span> | None</code>)
+            </li>
+            <li>
               <code><a class="autorefs autorefs-internal" title="            patience
 
   
@@ -10586,6 +10616,28 @@ They affect the quality, diversity, and validity of the generated synthetic reco
     <div class="doc doc-contents ">
 
         <p>Nucleus sampling probability for token selection. Must be in (0, 1].</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="nemo_safe_synthesizer.config.generate.GenerateParameters.seed" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">seed</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-pydantic-field"><code>pydantic-field</code></small>
+  </span>
+
+<a href="#nemo_safe_synthesizer.config.generate.GenerateParameters.seed" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Optional seed for the vLLM engine RNG (set once at engine init, not per request). Must be in [0, 2**32 - 1]. When None, vLLM's default (0) is used.</p>
 
     </div>
 

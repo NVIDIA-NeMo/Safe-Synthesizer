@@ -9960,6 +9960,12 @@ for the full API reference.</p>
 <td>Leave at 1.0; lower (e.g. 0.9) to reduce tail tokens</td>
 </tr>
 <tr>
+<td><code>generation.seed</code></td>
+<td><code>null</code></td>
+<td>Optional seed for the vLLM engine RNG, applied when the engine starts; defaults to vLLM's <code>0</code> when unset</td>
+<td>Set a different seed for each generation run from the same training job (for example, <code>101</code>, <code>102</code>). Reusing a seed makes batches generated from the same adapter repeat each other's rows</td>
+</tr>
+<tr>
 <td><code>generation.repetition_penalty</code></td>
 <td><code>1.0</code></td>
 <td>Penalty for repeated tokens; increase slightly if generation produces repetitive output</td>
