@@ -182,8 +182,8 @@ classification model or your own serving profile, see
 
 ### Where planning requests go
 
-LLM classification sends the LLM column statistics, up to eight cell samples per
-column, up to three sample rows of the columns a dependency could link, and
+LLM classification sends the LLM each column's value type, pattern and counts,
+the entity type the rules gave it, up to eight cell samples per column, up to three sample rows of the columns a dependency could link, and
 distinct values of dependency columns, such as sex or race, that need mapping
 to the sampler's values. Where they go depends only on
 `NSS_INFERENCE_ENDPOINT` (or `--inference-endpoint-url`), or on the endpoint an

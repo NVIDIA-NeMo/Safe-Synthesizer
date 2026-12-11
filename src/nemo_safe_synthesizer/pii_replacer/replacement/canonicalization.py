@@ -14,10 +14,11 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 
+from ...data_processing.actions.dates import strftime_extra
 from ...errors import ParameterError
 from .types import CanonicalValue
 
-__all__ = ["canonicalize_scalar", "is_missing_scalar", "readable_value"]
+__all__ = ["canonicalize_scalar", "cell_texts", "is_missing_scalar", "readable_value"]
 
 
 def is_missing_scalar(value: object) -> bool:
@@ -34,6 +35,23 @@ def is_missing_scalar(value: object) -> bool:
     if isinstance(value, Real):
         return math.isnan(float(value))
     return False
+
+
+def cell_texts(values: pd.Series, pattern: str | None) -> list[str]:
+    """Return each cell of a column as PII replacement reads it as text, missing cells included.
+
+    A DATETIME column holds datetimes, which are written with the column's strftime ``pattern``,
+    as the input wrote them: ``01/15/1980`` with ``%m/%d/%Y``, where ``str`` would give
+    ``1980-01-15 00:00:00``. Plan validation, generators, free-text matching and the detected
+    values all read this text, so a birth date is parsed and written back in its own format.
+    Any other column, or a DATETIME column with no pattern, is read with ``str``.
+    """
+    if pattern is None or not pd.api.types.is_datetime64_any_dtype(values):
+        return values.astype(str).tolist()
+    return [
+        str(value) if is_missing_scalar(value) else strftime_extra(value.to_pydatetime(), pattern)
+        for value in values.tolist()
+    ]
 
 
 def readable_value(value: CanonicalValue) -> str:

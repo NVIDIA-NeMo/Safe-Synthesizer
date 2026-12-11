@@ -406,8 +406,8 @@ parts of replacement were built and tuned for English text and US conventions:
 
 ## Classification LLM
 
-LLM classification decides the entity type of every column you leave `auto`,
-proposes patterns, chooses dependencies, and maps values. It runs whether PII
+LLM classification revises the rules' entity type of every column you leave
+`auto`, proposes patterns, chooses dependencies, and maps values. It runs whether PII
 replacement is on or off, and its settings are in the top-level
 `column_classification` section. It doesn't run when
 `column_classification.use_llm` is false, when every column's entity type is

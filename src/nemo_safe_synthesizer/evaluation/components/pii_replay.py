@@ -11,6 +11,7 @@ from numbers import Integral, Real
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from ...config.columns import ValueType
 from ...config.data import DEFAULT_REPLACEMENT_LOCALE
 from ...config.parameters import SafeSynthesizerParameters
 from ...config.replace_pii import EntityType
@@ -104,11 +105,20 @@ class PIIReplay(Component):
                 ):
                     classified_entities.append((user_specified_col, UNKNOWN_ENTITY, UNKNOWN_ENTITY))
 
+        # Dates are compared as PII replacement reads them: written with the column's pattern, as detection
+        # recorded them.
+        profile = evaluation_datasets.dataset_profile
         pii_replay_data = []
         for col, entity_name, entity_assigned_type in classified_entities:
+            column_profile = profile.get(col) if profile is not None else None
+            training_col = evaluation_datasets.training[col]
+            synthetic_col = evaluation_datasets.synthetic[col]
+            if column_profile is not None and column_profile.value_type == ValueType.DATETIME:
+                training_col = column_profile.format_datetimes(training_col)
+                synthetic_col = column_profile.format_datetimes(synthetic_col)
             # UNKNOWN_ENTITY case, use the entire column
-            training_entity_count = len(evaluation_datasets.training[col])
-            training_entity_unique_values = evaluation_datasets.training[col].unique()
+            training_entity_count = len(training_col)
+            training_entity_unique_values = training_col.unique()
 
             if entity_name != UNKNOWN_ENTITY:
                 # Ideal case, use the count of detected entities in training for that (col, entity_type).
@@ -126,7 +136,6 @@ class PIIReplay(Component):
             )
             training_keys = {key_of(value) for value in training_entity_unique_values if not _is_missing(value)}
             training_entity_unique_count = len(training_keys)
-            synthetic_col = evaluation_datasets.synthetic[col]
             synthetic_entity_count, synthetic_entity_unique_count = _synthetic_replay_counts(
                 synthetic_col,
                 training_keys,

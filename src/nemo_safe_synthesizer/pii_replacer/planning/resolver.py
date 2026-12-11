@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -16,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol
 import pandas as pd
 
 from ...config.column_classification import ColumnClassificationParameters
-from ...config.columns import ColumnSettings, ValueType
+from ...config.columns import ENTITY_VALUE_TYPES, ColumnSettings, ValueType
 from ...config.data import DataParameters
 from ...config.inference_environment import InferenceEnvironment
 from ...config.replace_pii import (
@@ -37,7 +36,7 @@ from ...data_processing.column_settings import (
     resolve_column_settings,
     with_sampler_values,
 )
-from ...data_processing.dataset_profile import DatasetProfile
+from ...data_processing.dataset_profile import ColumnProfile, DatasetProfile
 from ...errors import ParameterError
 from ...observability import get_logger
 from .dependency_mappings import (
@@ -58,27 +57,23 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ClassifiedPlan",
-    "ColumnProfile",
     "PlanDiscoveryInput",
     "PlanEnhancer",
     "ResolvedColumns",
     "resolve_columns",
 ]
 
-MAX_PROFILE_SAMPLES = 8
-MAX_PROFILE_SAMPLE_LENGTH = 128
+REVISABLE_VALUE_TYPES = frozenset(
+    value_type
+    for entity_type, value_types in ENTITY_VALUE_TYPES.items()
+    if entity_type is not EntityType.OTHER
+    for value_type in value_types
+) - {ValueType.EMPTY}
+"""Value types LLM classification revises: those some entity type besides ``other`` allows, except EMPTY.
 
-
-@dataclass(frozen=True, slots=True)
-class ColumnProfile:
-    """Bounded descriptive evidence about one column for plan discovery."""
-
-    column_name: str
-    dtype: str
-    non_null_count: int
-    unique_count: int
-    unique_ratio: float
-    samples: tuple[str, ...]
+A DECIMAL or NESTED column can only be ``other``, and an EMPTY column has no values to read, so
+these keep the rules' answer.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +85,9 @@ class PlanDiscoveryInput:
     each record is replaced independently. This derived choice is intentionally
     not part of the reusable replacement plan.
 
-    ``column_profiles`` describes every column. Only the columns in ``classify`` are sent to
-    LLM classification; the others have an entity type the user set, given in
+    ``profile`` describes every column: its value type, pattern and counts. LLM classification
+    revises ``rule_classifications``, rule-based classification's answers, for the columns in
+    ``classify``; the others have an entity type the user set, given in
     ``fixed_classifications``. ``fixed_patterns`` names the columns whose pattern the user set,
     which are never proposed or repaired. ``kept_columns`` are never replacement targets, as
     for ``replace: false``. A target in ``fixed_dependencies`` keeps the ``depends_on`` the user set.
@@ -99,9 +95,10 @@ class PlanDiscoveryInput:
     """
 
     dataframe: pd.DataFrame
+    profile: DatasetProfile
     group_column: str | None
     protected_columns: frozenset[str]
-    column_profiles: tuple[ColumnProfile, ...]
+    rule_classifications: Mapping[str, ColumnClassification] = field(default_factory=dict)
     classify: frozenset[str] | None = None
     fixed_classifications: tuple[ColumnClassification, ...] = ()
     fixed_patterns: frozenset[str] = frozenset()
@@ -110,11 +107,11 @@ class PlanDiscoveryInput:
     select_dependencies: bool = True
 
     @property
-    def profiles_to_classify(self) -> tuple[ColumnProfile, ...]:
-        """The profiles of the columns LLM classification decides."""
+    def columns_to_classify(self) -> tuple[ColumnProfile, ...]:
+        """The profiles of the columns LLM classification revises, every column when ``classify`` is None."""
         if self.classify is None:
-            return self.column_profiles
-        return tuple(profile for profile in self.column_profiles if profile.column_name in self.classify)
+            return tuple(self.profile.columns)
+        return tuple(column for column in self.profile.columns if column.name in self.classify)
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,43 +140,6 @@ class DependencyMappingDiscoverer(Protocol):
         catalog: Mapping[EntityType, tuple[str, ...]],
     ) -> DataToSamplerValueMapping:
         """Return sparse mappings for non-identity dependency values."""
-
-
-def _stable_samples(series: pd.Series) -> tuple[str, ...]:
-    """Pick a bounded set of distinct raw column values for discovery.
-
-    Nulls are removed, values are converted to truncated strings, and duplicate
-    strings are collapsed. Content hashes assign each distinct value a stable
-    priority, so reordering dataframe rows does not change which values are
-    selected. The selected values are returned in dataframe order.
-    """
-    # astype(str) writes values as pattern validation reads them: a datetime column of midnights as
-    # "1980-01-02", not str(Timestamp)'s "1980-01-02 00:00:00".
-    values = list(dict.fromkeys(value[:MAX_PROFILE_SAMPLE_LENGTH] for value in series.dropna().astype(str).tolist()))
-    # Rank distinct values by content to choose a row-order-independent subset,
-    # then present that subset in first-occurrence dataframe order. The hashes
-    # select values deterministically; they do not anonymize the returned text.
-    selected = set(sorted(values, key=lambda value: hashlib.sha256(value.encode()).digest())[:MAX_PROFILE_SAMPLES])
-    return tuple(value for value in values if value in selected)
-
-
-def _profile_columns(df: pd.DataFrame) -> tuple[ColumnProfile, ...]:
-    profiles: list[ColumnProfile] = []
-    for column in df.columns:
-        non_null = df[column].dropna().astype(str)
-        non_null_count = len(non_null)
-        unique_count = int(non_null.nunique(dropna=True))
-        profiles.append(
-            ColumnProfile(
-                column_name=column,
-                dtype=str(df[column].dtype),
-                non_null_count=non_null_count,
-                unique_count=unique_count,
-                unique_ratio=unique_count / non_null_count if non_null_count else 0.0,
-                samples=_stable_samples(df[column]),
-            )
-        )
-    return tuple(profiles)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,9 +198,13 @@ def resolve_columns(
     """Resolve every column's settings from ``data.columns``, classification and the data.
 
     1. Rule-based classification (``data_processing.column_classification``) for the columns whose
-       ``entity_type`` is ``auto``, on every run, then LLM classification for them unless ``use_llm``
-       is false. Where LLM classification names an entity, its answer wins, except that a row
-       counter, such as ``Unnamed: 0``, keeps the rule answer, so it is never replaced as an ID.
+       ``entity_type`` is ``auto``, on every run, then LLM classification, which revises the rules'
+       answers, unless ``use_llm`` is false. LLM classification reads each column's value type,
+       pattern and counts from ``profile``, the rules' entity type and a few sample values, and
+       skips columns whose value type isn't in ``REVISABLE_VALUE_TYPES``. Its answer wins where it
+       differs, except that a row counter, such as ``Unnamed: 0``, keeps the rule answer, so it is
+       never replaced as an ID. A debug log line names which source decided each column's entity
+       type: the user, the rules or the LLM.
     2. ``data_processing.column_settings.resolve_column_settings`` decides every other field.
     3. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
@@ -252,7 +216,7 @@ def resolve_columns(
     The LLM starts at most once, the first time a step needs it, and stops before this returns.
 
     Args:
-        df: The full input, with dates written as text.
+        df: The full input, in the value types ``profile`` gives it, so dates are datetimes.
         profile: The profile value type detection made of ``df``.
         config: The run's configuration; ``data.columns`` holds the user's settings.
         use_llm: Whether LLM classification may run; defaults to ``column_classification.use_llm``.
@@ -278,21 +242,23 @@ def resolve_columns(
     replacing = config.replace_pii is not None
     group_column = data_config.group_training_examples_by
     rules = classify_columns(df, profile, group_column=group_column, columns=auto_columns)
+    revised = frozenset(name for name in auto_columns if profile[name].value_type in REVISABLE_VALUE_TYPES)
     with ExitStack() as stack:
         session = _LLMSession(stack, config.column_classification, inference)
         classification = Classification.from_rules(rules)
-        used_llm = bool(llm_allowed and auto_columns)
+        used_llm = bool(llm_allowed and revised)
         if used_llm:
             classifier = enhancer or session.enhancer()
             classified = classifier.classify_and_plan(
-                _discovery_input(df, profile, data_config, protected, auto_columns, select_dependencies=replacing)
+                _discovery_input(df, profile, data_config, protected, rules, revised, select_dependencies=replacing)
             )
-            classification = _classification(df, classified, auto_columns, group_column, classification)
+            classification = _classification(df, classified, revised, group_column, classification)
         elif not llm_allowed and auto_columns:
             logger.user.info(
                 "LLM classification is off; entity types come from rules and data.columns",
                 extra={"columns": len(auto_columns)},
             )
+        _log_classification_sources(profile, auto_columns, Classification.from_rules(rules), classification)
         settings, decided = resolve_column_settings(
             profile, user, classification=classification, protected_columns=protected, replacing=replacing
         )
@@ -359,11 +325,12 @@ def _discovery_input(
     profile: DatasetProfile,
     data_config: DataParameters,
     protected: frozenset[str],
-    auto_columns: frozenset[str],
+    rules: Mapping[str, ColumnClassification],
+    revised: frozenset[str],
     *,
     select_dependencies: bool,
 ) -> PlanDiscoveryInput:
-    """Return LLM classification's input: every column's evidence and the settings the user fixed."""
+    """Return LLM classification's input: the profile, the rules' answers and the settings the user fixed."""
     user = data_config.columns
     fixed: list[ColumnClassification] = []
     for name, settings in user.items():
@@ -380,10 +347,11 @@ def _discovery_input(
         fixed.append(ColumnClassification(column_name=name, entity_type=entity_type, pattern=pattern))
     return PlanDiscoveryInput(
         dataframe=df,
+        profile=profile,
         group_column=data_config.group_training_examples_by,
         protected_columns=protected,
-        column_profiles=_profile_columns(df),
-        classify=auto_columns,
+        rule_classifications=rules,
+        classify=revised,
         fixed_classifications=tuple(fixed),
         fixed_patterns=frozenset(name for name, settings in user.items() if settings.pattern != AUTO_STR),
         kept_columns=frozenset(name for name, settings in user.items() if settings.replace is False),
@@ -400,19 +368,18 @@ _PATTERN_VALUE_TYPES = frozenset({ValueType.TEXT, ValueType.DATETIME})
 def _classification(
     df: pd.DataFrame,
     classified: ClassifiedPlan,
-    auto_columns: frozenset[str],
+    revised: frozenset[str],
     group_column: str | None,
     rules: Classification,
 ) -> Classification:
-    """Return ``rules`` revised by LLM classification's answers for the ``auto`` columns, except for row counters.
+    """Return ``rules`` with LLM classification's answer for each column in ``revised``, except for row counters.
 
-    A column LLM classification found no entity in keeps the rule answer.
+    LLM classification's answer wins wherever it differs from the rules', ``other`` included. A row
+    counter keeps the rule answer when LLM classification gives it a replaced entity type.
     """
     counters = row_counter_columns(df, group_column=group_column)
     entity_types = {
-        item.column_name: item.entity_type
-        for item in classified.classifications
-        if item.column_name in auto_columns and item.entity_type is not None
+        item.column_name: item.entity_type for item in classified.classifications if item.column_name in revised
     }
     if skipped := sorted(
         name for name in counters if name in entity_types and is_columns_to_replace_type(entity_types[name])
@@ -427,6 +394,33 @@ def _classification(
         patterns[spec.column_name] = spec.pattern
         depends_on[spec.column_name] = [dependency.column_name for dependency in spec.depends_on]
     return Classification(entity_types=entity_types, patterns=patterns, depends_on=depends_on)
+
+
+def _log_classification_sources(
+    profile: DatasetProfile, auto_columns: frozenset[str], rules: Classification, final: Classification
+) -> None:
+    """Log at debug level which source decided each column's entity type: ``user``, ``rules`` or ``llm``.
+
+    ``llm`` means LLM classification changed the rules' answer; where it agreed, or didn't run, the
+    source is ``rules``. A banned combination can still turn the answer into ``other`` afterwards,
+    with a warning of its own.
+    """
+    for column in profile.columns:
+        name = column.name
+        if name not in auto_columns:
+            logger.debug("Column entity type set by the user", extra={"column": name, "source": "user"})
+            continue
+        rule = rules.entity_types.get(name, EntityType.OTHER)
+        entity_type = final.entity_types.get(name, EntityType.OTHER)
+        logger.debug(
+            "Column entity type decided",
+            extra={
+                "column": name,
+                "entity_type": entity_type.value,
+                "source": "rules" if entity_type is rule else "llm",
+                "rule_entity_type": rule.value,
+            },
+        )
 
 
 def _with_plan_dependencies(
