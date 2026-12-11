@@ -179,7 +179,7 @@ class TimeSeriesDataProcessor(Processor):
         if time_column is None:
             raise ValueError(
                 "time_column is required for TimeSeriesDataProcessor but was None. "
-                "Ensure config.data.time_series.timestamp_column is set."
+                "Ensure the time-series timestamp column was resolved in training."
             )
         if time_format is None:
             raise ValueError(
@@ -413,13 +413,13 @@ def create_processor(
         if datetime_bounds:
             bounds = {column: list(pair) for column, pair in datetime_bounds.items() if column in datetime_patterns}
             schema[DATETIME_BOUNDS_KEY] = bounds
-    if config.data.time_series.is_timeseries:
+    if config.data.is_timeseries:
         processor = TimeSeriesDataProcessor(
             schema,
             config=config.generation.validation,
-            time_column=config.data.time_series.timestamp_column,
-            interval_seconds=config.data.time_series.timestamp_interval_seconds,
-            time_format=config.data.time_series.timestamp_format
+            time_column=config.data.timestamp_column,
+            interval_seconds=config.data.timestamp_interval_seconds,
+            time_format=config.data.timestamp_format
             or (metadata.timeseries_metadata.timestamp_format if metadata.timeseries_metadata is not None else None),
             tokenizer=tokenizer,
         )

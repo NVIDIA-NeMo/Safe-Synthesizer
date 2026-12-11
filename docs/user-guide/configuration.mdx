@@ -352,11 +352,11 @@ For DP error diagnostics, see
 | `data.max_holdout` | `2000` | Upper cap on holdout size | Leave at default for most datasets |
 | `data.random_state` | `null` | Random seed -- auto-generated if `null`; set an explicit integer for reproducible splits | Set to a fixed integer for reproducibility |
 | `data.group_training_examples_by` | `null` | Column to group records by | Use for multi-row entities (e.g. patient ID, session ID) |
-| `data.order_training_examples_by` | `null` | Column to order within groups (requires `data.group_training_examples_by`) | In time-series mode, prefer `data.time_series.timestamp_column`; if both are set they must match |
+| `data.order_training_examples_by` | `null` | Column to order within groups (requires `data.group_training_examples_by` outside time-series mode) | In time-series mode, this is the timestamp column |
 | `data.max_sequences_per_example` | `"auto"` | Max sequences per example (`1` for DP, `null` for time series, `10` otherwise). `null` lets each example fill the context window. DP and time-series mode cannot be enabled together. | Leave at `"auto"` |
 | `data.locale` | `null` | The dataset's locale, such as `en_US` or `de_DE`: whether `01/02/2024` is read day or month first, which separators numbers use, and the locale of generated names and addresses | Set it when dates are ambiguous or numbers use `,` for decimals; PII replacement uses `en_US` when unset |
 | `data.columns` | `{}` | Per-column settings, inline or as the path of a YAML file; see [Per-Column Settings](#per-column-settings) | List a column only to change something about it |
-| `data.time_series` | off | Time-series mode; see [Time Series](#time-series) | |
+| `data.is_timeseries`, `data.timestamp_interval_seconds` | off | Time-series mode; see [Time Series](#time-series) | |
 
 See `DataParameters`
 for the full field list.
@@ -493,7 +493,8 @@ that names each moved field's new place:
 | `replace_pii.locale` | `data.locale` (PII replacement uses `en_US` when unset) |
 | `replace_pii.llm` | `column_classification` (`model_id`, `max_workers`, and the new `use_llm`) |
 | `replace_pii.schema_version` | The top-level `schema_version` |
-| The top-level `time_series` section | `data.time_series` |
+| The top-level `time_series` section, or `data.time_series` | `data.is_timeseries` and `data.timestamp_interval_seconds`, set directly in `data` |
+| `time_series.timestamp_column` | `data.order_training_examples_by` |
 | `time_series.timestamp_format` | The timestamp column's `pattern` in `data.columns` |
 | `time_series.start_timestamp`, `stop_timestamp` | The timestamp column's `min_value` and `max_value` in `data.columns` |
 | `SafeSynthesizer.plan_pii_replacement()` | `SafeSynthesizer.plan_columns()` |
@@ -528,9 +529,16 @@ change between releases.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `data.time_series.is_timeseries` | `false` | Enable time series mode | Enable for datasets with sequential time-ordered records |
-| `data.time_series.timestamp_column` | `null` | Timestamp field | Required unless an interval is provided |
-| `data.time_series.timestamp_interval_seconds` | `null` | Interval in seconds; must match the data when set | Required without a timestamp field; leave unset for irregular intervals |
+| `data.is_timeseries` | `false` | Enable time series mode, with `data.order_training_examples_by` as the timestamp column | Enable for datasets with sequential time-ordered records |
+| `data.timestamp_interval_seconds` | `null` | Interval in seconds; must match the data when set | Required without an order column; leave unset for irregular intervals |
+
+```yaml
+data:
+  group_training_examples_by: patient_id
+  order_training_examples_by: visit_date   # the timestamp column
+  is_timeseries: true
+  timestamp_interval_seconds: 86400        # optional
+```
 
 The timestamp column's format is its `pattern` in `data.columns`, which value
 type detection finds when every timestamp is written one way. Set it when dates
@@ -546,20 +554,17 @@ shaped groups automatically, and then ignores `min_value` and `max_value` for
 the range. Null, unparseable, or otherwise invalid timestamps remain data
 errors.
 
-In time-series mode, `data.time_series.timestamp_column` and
-`data.order_training_examples_by` play the same role: both name the column
-that orders records within a group. You can set either one, or both if they
-are identical; differing values are a configuration error. Prefer
-`timestamp_column`, which also works for a single ungrouped series;
-`order_training_examples_by` requires `data.group_training_examples_by`. When
-only `order_training_examples_by` is set together with
-`timestamp_interval_seconds`, that column is treated as the timestamp.
+In time-series mode, `data.order_training_examples_by` is the timestamp column.
+It needs no `data.group_training_examples_by`: a single ungrouped series is
+grouped automatically. Without an order column, set
+`data.timestamp_interval_seconds`, and Safe Synthesizer adds a column of
+elapsed seconds with that spacing.
 
-`data.time_series.timestamp_interval_seconds` is an assertion: if the spacing of
+`data.timestamp_interval_seconds` is an assertion: if the spacing of
 your timestamps does not match it, the run fails with
 `timestamp_interval_mismatch`. Leave it unset to allow irregular intervals.
 
-See `TimeSeriesParameters`
+See `DataParameters`
 for the full schema. For detailed descriptions and constraints, see the
 [Time Series README](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/src/nemo_safe_synthesizer/TIMESERIES_README.md).
 
@@ -578,7 +583,7 @@ for the full schema. For detailed descriptions and constraints, see the
 | `evaluation.sqs_report_rows` | `5000` | Max rows in the SQS report | Increase for larger datasets (impacts report generation time) |
 | `evaluation.quasi_identifier_count` | `3` | Number of quasi-identifiers sampled for AIA (auto-reduced for small datasets) | Leave at default |
 | `evaluation.mandatory_columns` | `null` | Number of mandatory columns that must be used in evaluation | Leave at default |
-| `evaluation.time_series.enabled` | `null` | Add time-series metrics to evaluation and the HTML report. `null` follows `data.time_series.is_timeseries` | Set `false` to skip in time-series mode; `true` requires `data.time_series.is_timeseries: true` |
+| `evaluation.time_series.enabled` | `null` | Add time-series metrics to evaluation and the HTML report. `null` follows `data.is_timeseries` | Set `false` to skip in time-series mode; `true` requires `data.is_timeseries: true` |
 | `evaluation.time_series.autocorrelation.value_columns` | `null` | Numeric columns included in Autocorrelation Similarity | Leave `null` for inferred numeric columns or provide an explicit list |
 | `evaluation.time_series.autocorrelation.max_lag` | `20` | Largest positive lag requested | Select a horizon relevant to the downstream use case |
 | `evaluation.time_series.autocorrelation.min_points` | `4` | Minimum finite observations required per sequence | Leave at default unless short sequences must be excluded |
@@ -669,7 +674,6 @@ CLI flags -- omit the flag to use the default, or set it in YAML.
 | `column_classification` | `with_column_classification()` | `ColumnClassificationParameters` |
 | `replace_pii` (`null` to disable) | `with_replace_pii()` | `ReplacePiiConfig` |
 | `privacy` (`null` to disable) | `with_differential_privacy()` | `DifferentialPrivacyHyperparams` |
-| `data.time_series` | `with_time_series()` | `TimeSeriesParameters` |
 | `data.columns` | `with_data(columns=...)` | `ColumnSettings` |
 
 ---
