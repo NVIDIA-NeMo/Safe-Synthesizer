@@ -4,10 +4,9 @@
 title: "\ud83d\udd10 NeMo Safe Synthesizer Tutorial: The Basics"
 ---
 
-{/* Generated from the adjacent notebook; regenerate with mise run docs:fern:notebooks. */}
+{/* Generated from the notebook by mise run docs:fern:notebooks. */}
 
 [Open the runnable notebook on GitHub](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/docs/tutorials/safe-synthesizer-101.ipynb). Download the tutorial datasets from the same directory.
-
 
 #### What you'll learn
 
@@ -22,6 +21,7 @@ This notebook requires a Linux machine with an NVIDIA GPU (H100 recommended, A10
 ### ⚡ Install Safe Synthesizer
 
 Run the cell below to install NeMo Safe Synthesizer (engine and CUDA 12.9). The cell requires [uv](https://docs.astral.sh/uv/).
+
 
 ```python
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
@@ -41,6 +41,7 @@ installer = f"{tempfile.mkdtemp()}/install_nss.sh"
 Before training, NeMo Safe Synthesizer replaces personally identifiable information (PII), and an LLM decides which columns contain it. By default, NeMo Safe Synthesizer runs that LLM in a temporary vLLM server on this machine's GPU, so no API key is needed and the data stays on this machine. The local model needs an 80 GB GPU and downloads about 66 GB the first time it runs.
 
 To use a hosted service instead, such as the NVIDIA API at `https://integrate.api.nvidia.com/v1`, set `NSS_INFERENCE_ENDPOINT`, `NSS_INFERENCE_MODEL`, and `NSS_INFERENCE_KEY` in the next cell. You can obtain an API key from [build.nvidia.com](https://build.nvidia.com/settings/api-keys). Column samples are then sent to that service. See [Where planning requests go](/user-guide/environment#where-planning-requests-go) for details.
+
 
 ```python
 import os
@@ -64,6 +65,7 @@ This dataset includes a text column and a categorical intent label supported by 
 
 Each user is responsible for checking the content of datasets and the applicable licenses and determining if suitable for the intended use.
 
+
 ```python
 from datasets import load_dataset
 
@@ -78,6 +80,7 @@ Create the Safe Synthesizer builder and attach your DataFrame. Run the pipeline 
 
 Refer to the [configuration docs](/user-guide/configuration) for the full list of options.
 
+
 ```python
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
@@ -91,11 +94,13 @@ results = builder.results
 
 Inspect the generated synthetic data including row count and preview of the first rows.
 
+
 ```python
 synth = results.synthetic_data
 print(f"Number of synthetic rows: {len(synth)}")
 synth.head()
 ```
+
 
 ```python
 # Synthetic data and evaluation report are automatically saved to the artifacts directory
@@ -106,12 +111,14 @@ print(f"Artifacts automatically saved to: {builder._workdir.generate.path}")
 
 The pipeline computes both quality and privacy metrics. The summary includes timing information and overall scores, while the full evaluation report is rendered as an HTML document.
 
+
 ```python
 import json
 
 print("Summary (timing and scores):")
 print(json.dumps(results.summary.model_dump(), indent=2))
 ```
+
 
 ```python
 # View the evaluation report in a sandboxed iframe
