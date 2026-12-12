@@ -53,5 +53,6 @@ depends = [
     "check:license:headers",
     "check:tasks",
     "check:docs:pairs",
+    "check:notebooks",
 ]
 run = "echo 'quality checks passed'"
