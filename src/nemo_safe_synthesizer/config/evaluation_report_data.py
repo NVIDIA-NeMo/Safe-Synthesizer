@@ -343,7 +343,10 @@ class AutocorrelationDetails(ReportDataModel):
 class AutocorrelationSimilarityMetric(TimeSeriesMetric):
     """Autocorrelation similarity, with the profiles it compares."""
 
-    details: AutocorrelationDetails = Field(description="Profiles, skipped pairs, and summaries.")
+    # Report components read details through the base type and construct it through the concrete model.
+    details: AutocorrelationDetails = Field(  # ty: ignore[invalid-mutable-override]
+        description="Profiles, skipped pairs, and summaries."
+    )
 
 
 class WindowCounts(ReportDataModel):
@@ -438,7 +441,10 @@ class WindowMembershipInferenceDetails(ReportDataModel):
 class WindowMembershipInferenceMetric(TimeSeriesMetric):
     """Window membership inference protection, with its windows and attack results."""
 
-    details: WindowMembershipInferenceDetails = Field(description="Window counts, distances, and attack results.")
+    # Report components read details through the base type and construct it through the concrete model.
+    details: WindowMembershipInferenceDetails = Field(  # ty: ignore[invalid-mutable-override]
+        description="Window counts, distances, and attack results."
+    )
 
 
 class Metrics(ReportDataModel):
