@@ -547,9 +547,11 @@ first match wins:
   `api_key` or `token` column key-like values. A column named just `name` is
   `full_name` only when its values look like people's names and are mostly
   distinct.
-- Free text: values average more than 2 spaces, or the column isn't
-  categorical, most of its distinct values appear once, and its values average
-  at least 1 space and 15 characters, such as short notes.
+- Free text: the column doesn't have few distinct values (at most `√n`
+  distinct values and `∛n` that appear once, for `n` non-blank values), and its values
+  either average more than 2 spaces, or average at least 1 space and 15
+  characters with most distinct values appearing once, such as short notes. A
+  label column with a few long values, such as survey answers, stays `other`.
 - IDs: a name that says ID, such as `patient_id`, `mrn`, `order_number` or
   `patientunitstayid` (`number` and `nbr` count only as the last word, so
   `number_of_followers` isn't one), and values that pick out few rows: at
