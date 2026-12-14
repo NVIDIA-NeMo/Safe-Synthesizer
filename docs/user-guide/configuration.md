@@ -421,7 +421,7 @@ column_classification:
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
 | `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest | On a column others depend on: the PII sampler's values each dataset value stands for |
 | `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
-| `min_value`, `max_value` | The training range | Bounds of an `integer`, `decimal` or `datetime` column; a date is written in the column's pattern |
+| `min_value`, `max_value` | The training range | Bounds of an `integer`, `decimal` or `datetime` column; a date is written in the column's pattern or as ISO 8601, and a column of times of day, such as `11:25:00`, takes times |
 | `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value | Length bounds of a `text` column |
 
 A column name the data lacks is an error. `null` on an allowed-value field
@@ -441,7 +441,7 @@ entity type to `other`, and logs a warning.
 | `categorical: true` with `replace: true` | A replaced column holds only fake values, so there are no labels to keep |
 | `enum_values` with `replace: true` | The listed values would be real data in the generation schema |
 | `enum_values` with `categorical: false` | `enum_values` makes a column categorical |
-| An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth and dates may be `datetime`. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |
+| An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth and dates may be `datetime` if the values have a date, not only a time of day. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |
 | `replace: true` with an entity type replacement can't generate, such as `gender` or `other` | Set the entity type to what the column holds |
 | `pattern` on a `text` column whose entity type takes none | Set an entity type that does, such as `unique_identifier` for an ID mask |
 | `depends_on` or `sampler_values` on an entity type that doesn't use them | Only names and emails depend on other columns; only gender, ethnicity, names and organizations condition them |
