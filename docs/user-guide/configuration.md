@@ -419,7 +419,7 @@ column_classification:
 | `replace` | From the entity type: names, contact details, IDs and free text are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates | Whether the quality metrics score the column |
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
-| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest | On a column others depend on: the PII sampler's values each dataset value stands for |
+| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest; an integer gender or ethnicity column must set it when PII replacement is on | On a column others depend on: the PII sampler's values each dataset value stands for |
 | `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
 | `min_value`, `max_value` | The training range | Bounds of an `integer`, `decimal` or `datetime` column; a date is written in the column's pattern or as ISO 8601, a column of times of day, such as `11:25:00`, takes times, and a two-digit year, as in `23.10.55`, reads 00 to 68 as 2000 to 2068, so a date bound on such a column must fall in 1969 to 2068 |
 | `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value | Length bounds of a `text` column |
