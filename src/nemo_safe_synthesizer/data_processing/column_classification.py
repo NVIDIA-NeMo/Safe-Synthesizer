@@ -25,16 +25,17 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
    another kind of number, the values must also have the shape: a ``phone`` column holds phone
    numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789``. A column named just
    ``name`` is ``full_name`` only when its values look like people's names and are mostly distinct.
-4. Free text: a TEXT column that doesn't have few distinct values (``few_distinct_values``) and
-   whose values either average more than 2 spaces, or average at least 1 space and 15 characters
-   with distinct values that mostly appear once, such as short notes or mixed names and places. A
-   label column with a few long values, such as survey answers like ``Moderate exercise 3 times a
-   week``, has few distinct values, so it stays ``other``.
-5. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn``,
+4. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn``,
    ``order_number`` or ``patientunitstayid``, is ``unique_identifier`` when its values pick out
    few rows: at least half the non-empty values are distinct, or, in grouped data, each value
    belongs to one group, as a patient's ID repeats across their records. A row counter, such as
    ``Unnamed: 0``, is never an ID.
+5. Free text: any other TEXT column whose values average at least 1 space and that doesn't have
+   few distinct values (``few_distinct_values``), such as notes, reviews, or names and addresses
+   in columns whose names the rules don't know. A label column with a few long values, such as
+   survey answers like ``Moderate exercise 3 times a week``, has few distinct values, so it stays
+   ``other``, and so do codes, times and numbers stored as text, such as ``AB-1042`` or
+   ``11:25:00``, which have no spaces.
 6. Otherwise ``other``.
 
 ``column_mask`` reads the character mask a column's values share, such as ``CUST-10[01]###``.
@@ -85,11 +86,8 @@ __all__ = [
     "row_counter_columns",
 ]
 
-FREE_TEXT_MIN_MEAN_SPACES = 2
-"""A TEXT column whose values average more spaces than this is free text."""
-
-FREE_TEXT_MIN_LENGTH = 15
-"""Average characters per value of a free-text column that averages fewer spaces."""
+FREE_TEXT_MIN_MEAN_SPACES = 1
+"""Average spaces per value a free-text column needs, so codes, times and numbers stored as text aren't free text."""
 
 ID_MIN_DISTINCT_SHARE = 0.5
 """Share of an ungrouped ID column's non-empty values that must be distinct."""
@@ -248,10 +246,10 @@ def _classify(
                 not rule.mostly_distinct or _picks_out_few_rows(df, column, group=None)
             ):
                 return rule.entity_type, None
-    if value_type == ValueType.TEXT and _is_free_text(values, column):
-        return EntityType.FREE_TEXT, None
     if _has_id_name(ordered) and not is_row_counter and _picks_out_few_rows(df, column, group=group):
         return EntityType.UNIQUE_IDENTIFIER, None
+    if value_type == ValueType.TEXT and _is_free_text(column):
+        return EntityType.FREE_TEXT, None
     return EntityType.OTHER, None
 
 
@@ -299,21 +297,13 @@ def _has_id_name(words: tuple[str, ...]) -> bool:
     )
 
 
-def _is_free_text(values: pd.Series, column: ColumnProfile) -> bool:
-    """Return whether a TEXT column holds free text; see rule 4 in this module's docstring.
+def _is_free_text(column: ColumnProfile) -> bool:
+    """Return whether a TEXT column no earlier rule labeled is free text; see rule 5 in this module's docstring.
 
     A column without counts, as in a profile rebuilt from a saved run, is never free text here.
     """
     stats = column.stats
-    if stats is None or few_distinct_values(column):
-        return False
-    mean_spaces = stats.mean_spaces
-    if mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
-        return True
-    if mean_spaces < 1 or stats.singleton_count < 0.5 * stats.unique_count:
-        return False
-    present = values.dropna().astype(str)
-    return bool(len(present)) and float(present.str.len().mean()) >= FREE_TEXT_MIN_LENGTH
+    return stats is not None and stats.mean_spaces >= FREE_TEXT_MIN_MEAN_SPACES and not few_distinct_values(column)
 
 
 def _name_words(name: str) -> tuple[str, ...]:

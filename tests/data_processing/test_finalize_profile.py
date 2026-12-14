@@ -302,7 +302,7 @@ class TestJsonColumns:
 @pytest.mark.unit
 class TestEntityTypes:
     def test_without_settings_long_text_is_free_text_and_the_rest_other(self):
-        profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
+        profile = _finalize({"notes": NOTES, "sku": [f"AB-{1000 + i}" for i in range(100)], "age": list(range(100))})
         assert [column.entity_type for column in profile.columns] == ["free_text", "other", "other"]
         # Free text is replaced by default: the PII inside it is rewritten.
         assert [column.name for column in profile.columns if column.replace] == ["notes"]
