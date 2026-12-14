@@ -291,6 +291,12 @@ class TestValueTypes:
         assert found["dob"].pattern == "%Y-%m-%d"
         assert found["visit_date"].entity_type is EntityType.OTHER
 
+    def test_a_birth_time_of_day_is_not_a_date_of_birth(self):
+        text = pd.DataFrame({"birth_time": [f"{hour:02d}:30" for hour in range(24)]})
+        df, profile = read_columns(text, from_text=True)
+        assert profile["birth_time"].is_time_only()
+        assert classify_columns(df, profile)["birth_time"].entity_type is EntityType.OTHER
+
     def test_json_decimal_and_empty_columns_are_other(self):
         df = pd.DataFrame(
             {
