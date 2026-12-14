@@ -12,10 +12,11 @@ this module imports neither. LLM classification, when it runs, revises the answe
 The rules favor precision: a rule fires only on clear evidence, and a column no rule is sure of
 is ``other``, for LLM classification or the user to decide. The first rule that matches wins:
 
-1. JSON columns (``ColumnProfile.holds_json``: every value is a JSON array or object), and
-   EMPTY and DECIMAL columns, are ``other``. A DATETIME column is ``date_of_birth`` when
-   its name says so, such as ``dob`` or ``birth_date``, with its pattern as the format, and
-   ``other`` otherwise.
+1. JSON columns (``ColumnProfile.holds_json``: every value is a JSON array or object), EMPTY
+   and DECIMAL columns, and columns of times of day, such as a ``birth_time`` of ``08:30``, are
+   ``other`` whatever their names (``settled_by_rules``). Any other DATETIME column is
+   ``date_of_birth`` when its name says so, such as ``dob`` or ``birth_date``, with its pattern
+   as the format, and ``other`` otherwise.
 2. Value shapes, from the values alone: at least 90% of a sample of distinct values is an email
    address, an IPv4 or IPv6 address (TEXT columns), or a card number that passes the Luhn check
    (TEXT or INTEGER). A TEXT column of UUIDs or MAC addresses whose values pick out few rows
@@ -84,6 +85,7 @@ __all__ = [
     "NameRule",
     "classify_columns",
     "row_counter_columns",
+    "settled_by_rules",
 ]
 
 FREE_TEXT_MIN_MEAN_SPACES = 1
@@ -224,7 +226,7 @@ def _classify(
     value_type = column.value_type
     ordered = _name_words(column.name)
     words, name = frozenset(ordered), "_".join(ordered)
-    if column.holds_json or value_type in (ValueType.EMPTY, ValueType.DECIMAL):
+    if settled_by_rules(column):
         return EntityType.OTHER, None
     if value_type == ValueType.DATETIME:
         if words & BIRTH_NAME_WORDS:
@@ -251,6 +253,16 @@ def _classify(
     if value_type == ValueType.TEXT and _is_free_text(column):
         return EntityType.FREE_TEXT, None
     return EntityType.OTHER, None
+
+
+def settled_by_rules(column: ColumnProfile) -> bool:
+    """Return whether the rules make a column ``other`` whatever its name, from its profile alone.
+
+    That is a JSON column (``ColumnProfile.holds_json``), which is never free text, an EMPTY
+    column, which has no values to read, a DECIMAL column, which only ``other`` allows, and a
+    column of times of day (``ColumnProfile.is_time_only``), which is never a date of birth.
+    """
+    return column.holds_json or column.value_type in (ValueType.EMPTY, ValueType.DECIMAL) or column.is_time_only()
 
 
 def column_mask(values: pd.Series) -> str | None:
