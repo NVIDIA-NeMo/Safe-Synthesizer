@@ -5,14 +5,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import pandas as pd
 
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
-from ..data_processing.actions.dates import strptime_pattern
+from ..data_processing.actions.dates import pattern_has_date, strftime_extra
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
+from ..data_processing.record_utils import parse_date_bound
 from ..data_processing.timeseries_utils import write_timestamps
 from ..data_processing.timeseries_validation import (
     resolve_timeseries_routing,
@@ -156,7 +155,9 @@ def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, time
 
     A bound NSS measured on the training split is the same moment as ``computed``, which every group
     shares, so ``computed`` is kept as it is written. A bound the user set to another moment, written
-    in the column's pattern or as ISO 8601 (or as a number for elapsed seconds), replaces it.
+    in the column's pattern or as ISO 8601 (or as a number for elapsed seconds), replaces it, written
+    in the column's pattern, since generation starts from it. A column of times of day takes a time,
+    such as ``07:45:00``.
     """
     column = config.data.timestamp_column
     settings = config.data.columns.get(column) if column is not None else None
@@ -169,14 +170,13 @@ def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, time
             return computed if float(computed) == bound else str(int(bound) if bound.is_integer() else bound)
         except (TypeError, ValueError):
             return computed
-    try:
-        moment = pd.Timestamp(datetime.strptime(str(value), strptime_pattern(timestamp_format)))
-    except (TypeError, ValueError):
-        try:
-            moment = pd.Timestamp(str(value))
-        except (TypeError, ValueError):
-            logger.user.warning(
-                f"Ignoring data.columns.{column}.{field} {value!r}: it is not a date in the format {timestamp_format!r}"
-            )
-            return computed
-    return computed if pd.Timestamp(computed) == moment else str(moment)
+    moment = parse_date_bound(str(value), timestamp_format, keep_offset=True)
+    if moment is None:
+        kind = "date" if pattern_has_date(timestamp_format) else "time"
+        logger.user.warning(
+            f"Ignoring data.columns.{column}.{field} {value!r}: it is not a {kind} in the format {timestamp_format!r}"
+        )
+        return computed
+    if parse_date_bound(computed, timestamp_format, keep_offset=True) == moment:
+        return computed
+    return strftime_extra(moment, timestamp_format)
