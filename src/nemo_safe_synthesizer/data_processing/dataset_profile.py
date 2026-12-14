@@ -113,8 +113,8 @@ __all__ = [
     "apply_value_types",
     "build_profile",
     "convert_replaced_columns",
-    "counts_make_categorical",
     "datetimes_to_text",
+    "few_distinct_values",
     "finalize_profile",
     "format_for_output",
     "missing_text_values",
@@ -229,7 +229,7 @@ class ColumnProfile(BaseModel):
         description=(
             "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
             "known meaning applies. Set by rule-based classification from the column's name and values, such "
-            "as free text for values averaging more than 2 spaces, and revised by LLM classification when it "
+            "as free text for values averaging more than 2 spaces in a column without few distinct values, and revised by LLM classification when it "
             "runs. A value set in data.columns wins."
         ),
     )
@@ -686,14 +686,17 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return False
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
-    return counts_make_categorical(column)
+    return few_distinct_values(column)
 
 
-def counts_make_categorical(column: ColumnProfile) -> bool:
-    """Return whether a column's counts alone make it categorical, as rule 3 in ``finalize_profile`` says.
+def few_distinct_values(column: ColumnProfile) -> bool:
+    """Return whether a column has few distinct values, by the counts value type detection made.
 
     With ``n`` rows: at most ``√n`` distinct values (a blank counts as one) and at most ``∛n``
-    values that appear once, or an INTEGER column with at most 10 distinct values.
+    values that appear once, or an INTEGER column with at most 10 distinct values. It reads only
+    the counts, not any column setting or entity type. Rule-based classification never calls a
+    column with few distinct values free text, and the column flags use the same test as their
+    last categorical rule (rule 3 in ``finalize_profile``).
 
     Raises:
         InternalError: If the profile was rebuilt from a saved run, which keeps no counts.
