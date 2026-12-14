@@ -37,7 +37,7 @@ from ...data_processing.column_settings import (
     resolve_column_settings,
     with_sampler_values,
 )
-from ...data_processing.dataset_profile import ColumnProfile, DatasetProfile, read_as_text
+from ...data_processing.dataset_profile import REPLACED_WHEN_PERSONAL, ColumnProfile, DatasetProfile, read_as_text
 from ...errors import ParameterError
 from ...observability import get_logger
 from .dependency_mappings import (
@@ -95,8 +95,10 @@ class PlanDiscoveryInput:
     ``classify``; the others have an entity type the user set, given in
     ``fixed_classifications``. ``fixed_patterns`` names the columns whose pattern the user set,
     which are never proposed or repaired. ``kept_columns`` are never replacement targets, as
-    for ``replace: false``. A target in ``fixed_dependencies`` keeps the ``depends_on`` the user set.
-    With ``select_dependencies`` false, as when PII replacement is off, no dependencies are chosen.
+    for ``replace: false``, and ``replaced_columns`` have ``replace: true``, so LLM classification's
+    answer on whether they are about people doesn't keep them. A target in ``fixed_dependencies``
+    keeps the ``depends_on`` the user set. With ``select_dependencies`` false, as when PII
+    replacement is off, no dependencies are chosen.
     """
 
     dataframe: pd.DataFrame
@@ -108,6 +110,7 @@ class PlanDiscoveryInput:
     fixed_classifications: tuple[ColumnClassification, ...] = ()
     fixed_patterns: frozenset[str] = frozenset()
     kept_columns: frozenset[str] = frozenset()
+    replaced_columns: frozenset[str] = frozenset()
     fixed_dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     select_dependencies: bool = True
 
@@ -121,10 +124,15 @@ class PlanDiscoveryInput:
 
 @dataclass(frozen=True, slots=True)
 class ClassifiedPlan:
-    """Every column's classification and the replacement plan built from them."""
+    """Every column's classification and the replacement plan built from them.
+
+    ``replace`` holds, for each ``REPLACED_WHEN_PERSONAL`` column LLM classification classified,
+    whether the column identifies or describes people, and so should be replaced.
+    """
 
     classifications: tuple[ColumnClassification, ...]
     plan: PiiReplacementPlan
+    replace: Mapping[str, bool] = field(default_factory=dict)
 
 
 class PlanEnhancer(ABC):
@@ -211,8 +219,11 @@ def resolve_columns(
        pattern and counts from ``profile``, the rules' entity type and a few sample values. It
        skips columns whose value type isn't in ``REVISABLE_VALUE_TYPES``, and columns of times of
        day. Its answer wins where it differs, except that a row counter, such as ``Unnamed: 0``,
-       keeps the rule answer, so it is never replaced as an ID. A debug log line names which source
-       decided each column's entity type: the user, the rules or the LLM.
+       keeps the rule answer, so it is never replaced as an ID. For a ``unique_identifier`` or
+       ``free_text`` column whose ``replace`` is ``auto``, LLM classification also answers whether
+       the column identifies or describes people, and that answer is its ``replace``; without LLM
+       classification such columns are replaced. A debug log line names which source decided each
+       column's entity type: the user, the rules or the LLM.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
@@ -279,6 +290,18 @@ def resolve_columns(
                 extra={"columns": len(auto_columns)},
             )
         _log_classification_sources(profile, auto_columns, Classification.from_rules(rules), classification)
+        if replacing and (
+            kept := sorted(
+                name
+                for name, value in classification.replace.items()
+                if not value and not isinstance(data_config.settings_for(name).replace, bool)
+            )
+        ):
+            logger.user.info(
+                "LLM classification found ID or free-text columns that don't identify or describe people, so they "
+                "aren't replaced; set replace: true in data.columns to replace one",
+                extra={"columns": kept},
+            )
         if as_text := columns_to_read_as_text(profile, user, classification):
             logger.user.info(
                 f"Reading columns {as_text!r} as text, because their entity types are codes rather than numbers "
@@ -417,6 +440,7 @@ def _discovery_input(
         fixed_classifications=tuple(fixed),
         fixed_patterns=frozenset(name for name, settings in user.items() if settings.pattern != AUTO_STR),
         kept_columns=frozenset(name for name, settings in user.items() if settings.replace is False),
+        replaced_columns=frozenset(name for name, settings in user.items() if settings.replace is True),
         fixed_dependencies={
             name: tuple(settings.depends_on) for name, settings in user.items() if isinstance(settings.depends_on, list)
         },
@@ -437,7 +461,9 @@ def _classification(
     """Return ``rules`` with LLM classification's answer for each column in ``revised``, except for row counters.
 
     LLM classification's answer wins wherever it differs from the rules', ``other`` included. A row
-    counter keeps the rule answer when LLM classification gives it a replaced entity type.
+    counter keeps the rule answer when LLM classification gives it a replaced entity type. Its
+    ``replace`` answer is kept for each revised column whose final entity type is in
+    ``REPLACED_WHEN_PERSONAL``.
     """
     counters = row_counter_columns(df, group_column=group_column)
     entity_types = {
@@ -455,7 +481,12 @@ def _classification(
     for spec in classified.plan.columns_to_replace:
         patterns[spec.column_name] = spec.pattern
         depends_on[spec.column_name] = [dependency.column_name for dependency in spec.depends_on]
-    return Classification(entity_types=entity_types, patterns=patterns, depends_on=depends_on)
+    replace = {
+        name: value
+        for name, value in classified.replace.items()
+        if name in revised and entity_types.get(name) in REPLACED_WHEN_PERSONAL
+    }
+    return Classification(entity_types=entity_types, patterns=patterns, depends_on=depends_on, replace=replace)
 
 
 def _log_classification_sources(
@@ -465,7 +496,9 @@ def _log_classification_sources(
 
     ``llm`` means LLM classification changed the rules' answer; where it agreed, or didn't run, the
     source is ``rules``. An entity type the column's value type can't hold makes a column read from
-    text be read as text again (``columns_to_read_as_text``), or else raises.
+    text be read as text again (``columns_to_read_as_text``), or else raises. Where LLM
+    classification answered whether an ID or free-text column identifies or describes people, the
+    line also gives that answer as ``llm_replace``.
     """
     for column in profile.columns:
         name = column.name
@@ -481,6 +514,7 @@ def _log_classification_sources(
                 "entity_type": entity_type.value,
                 "source": "rules" if entity_type is rule else "llm",
                 "rule_entity_type": rule.value,
+                **({"llm_replace": final.replace[name]} if name in final.replace else {}),
             },
         )
 

@@ -57,6 +57,7 @@ from .actions.dates import pattern_has_date
 from .column_classification import MASK_ENTITY_TYPES, ColumnClassification, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
+    REPLACED_WHEN_PERSONAL,
     ColumnProfile,
     DatasetProfile,
     finalize_profile,
@@ -80,12 +81,15 @@ class Classification:
     """What classification decided for the columns whose ``entity_type`` is ``auto``.
 
     ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
-    where it ran. ``patterns`` and ``depends_on`` hold LLM classification's proposals.
+    where it ran. ``patterns`` and ``depends_on`` hold LLM classification's proposals. ``replace``
+    holds LLM classification's answer for its ``REPLACED_WHEN_PERSONAL`` columns: whether the
+    column identifies or describes people.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
     patterns: Mapping[str, str | None] = field(default_factory=dict)
     depends_on: Mapping[str, list[str]] = field(default_factory=dict)
+    replace: Mapping[str, bool] = field(default_factory=dict)
 
     @classmethod
     def from_rules(cls, rules: Mapping[str, ColumnClassification]) -> Self:
@@ -178,8 +182,10 @@ def resolve_column_settings(
       entity type is an ID, API key, card or phone number and ``data`` is given, or else LLM
       classification's proposal, which is often looser.
       Otherwise none.
-    - ``replace``: whether PII replacement replaces the entity type by default; never for the
-      time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
+    - ``replace``: whether PII replacement replaces the entity type by default, except that a
+      ``unique_identifier`` or ``free_text`` column takes LLM classification's answer, where it
+      gave one, on whether the column identifies or describes people. Never for the time-series
+      timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
       A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.
     - ``depends_on``: LLM classification's choice for a replaced column, or else none. With
       ``replacing`` false a replaced column's ``depends_on`` stays ``auto``: no run chose it, and a
@@ -267,7 +273,10 @@ def _decide_descriptive_fields(
                 "or data.order_training_examples_by column); replacing it would scramble the order"
             )
     else:
-        replace = replaced_by_default(entity_type) and name not in protected and value_type != ValueType.EMPTY
+        replace = replaced_by_default(entity_type)
+        if entity_type in REPLACED_WHEN_PERSONAL:
+            replace = classification.replace.get(name, replace)
+        replace = replace and name not in protected and value_type != ValueType.EMPTY
     if replace and _is_integer_mask_column(value_type, entity_type) and isinstance(user.pattern, str):
         if user.pattern != AUTO_STR and not _is_digit_mask(user.pattern):
             raise ParameterError(
