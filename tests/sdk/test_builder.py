@@ -234,7 +234,7 @@ def test_builder_with_evaluation_config(fixture_base_builder):
         sqs_report_columns=100,
         sqs_report_rows=2000,
         pii_replay_enabled=True,
-        pii_replay_entities=["email", "phone_number"],
+        mia_excluded_columns=["email", "phone_number"],
     ).resolve()
     assert builder._nss_config is not None
     config = builder._nss_config
@@ -243,7 +243,7 @@ def test_builder_with_evaluation_config(fixture_base_builder):
     assert config.evaluation.sqs_report_columns == 100
     assert config.evaluation.sqs_report_rows == 2000
     assert config.evaluation.pii_replay_enabled is True
-    assert config.evaluation.pii_replay_entities == ["email", "phone_number"]
+    assert config.evaluation.mia_excluded_columns == ["email", "phone_number"]
 
 
 def test_builder_with_data_config():

@@ -185,8 +185,8 @@ for the full field list.
 | `training.lora_r` | `32` | LoRA rank; lower values produce fewer trainable parameters | 16--64 typical; 32 is a reasonable default |
 | `training.lora_alpha_over_r` | `1.0` | LoRA scaling ratio (alpha / rank) | Leave at 1.0 |
 | `training.pretrained_model` | `"HuggingFaceTB/SmolLM3-3B"` | HuggingFace model ID or local path | See supported families below; `TinyLlama/TinyLlama-1.1B-Chat-v1.0` for fast CPU/low-VRAM iteration |
-| `training.quantize_model` | `false` | Enable quantization to reduce VRAM usage | Enable if VRAM is limited; 8-bit has lower quality impact than 4-bit |
-| `training.quantization_scheme` | `"bnb-8bit"` | Quantization scheme: `bnb-4bit`, `bnb-8bit`, `fp8`, `nvfp4`, `mxfp4` | See [Quantization schemes](#quantization-schemes) below |
+| `training.quantization` | `"none"` | How the frozen base model is stored during training: `none` (bf16), `bnb-4bit`, or `bnb-8bit` | Set if VRAM is limited; 8-bit has lower quality impact than 4-bit. See [Quantization and LoftQ](#quantization-and-loftq) below |
+| `training.peft_implementation` | `"lora"` | How the LoRA adapter starts: `lora` (at zero) or `loftq` (at the 4-bit quantization error); `loftq` requires `quantization: bnb-4bit` | Leave at `lora`; see [Quantization and LoftQ](#quantization-and-loftq) below |
 | `training.attn_implementation` | `"sdpa"` | Attention backend for model loading | Leave at default |
 | `training.rope_scaling_factor` | `"auto"` | Scale the base model's context window via RoPE (`"auto"` or int) | Leave at `"auto"` |
 | `training.validation_ratio` | `0.0` | Fraction of training data held out for validation loss monitoring | Leave at 0.0 unless you specifically want to monitor validation loss |
@@ -219,33 +219,36 @@ When `training.pretrained_model` is set to a Hugging Face Hub model ID, the mode
 !!! warning "Security Note: Pretrained models from Hugging Face Hub"
     Loading and using pretrained models from Hugging Face Hub (or any public source) can expose your environment to significant risks, including arbitrary code execution (ACE) or remote code execution (RCE) vulnerabilities. Only use models you have reviewed yourself or from organizations and authors you explicitly trust. Malicious or modified models may contain embedded code, backdoors, or privacy-leaking mechanisms.
 
-### Quantization schemes
+### Quantization and LoftQ
 
-When `training.quantize_model: true`, Safe Synthesizer applies one of the
-following quantization schemes via transformers v5's
-`quantization_config=` interface:
+`training.quantization` sets how the frozen base model is stored while the
+LoRA adapter trains. Quantizing lowers GPU memory and may lower quality.
+Generation always loads the unquantized model.
 
-| Scheme | Backend | Bits/param | Hardware | Notes |
-|--------|---------|-----------:|----------|-------|
-| `bnb-4bit` | bitsandbytes NF4 + bf16 compute | 4 | Ampere+ (sm_80+) | Lowest VRAM of the bitsandbytes schemes. LoftQ-compatible. |
-| `bnb-8bit` | bitsandbytes int8 | 8 | Ampere+ (sm_80+) | Default. Higher quality than 4-bit; uses ~2x the VRAM. LoftQ-compatible. |
-| `fp8` | `FineGrainedFP8Config` | 8 | Hopper (sm_90+) / Blackwell | Float8 with block-wise scaling. Inference-leaning. |
-| `nvfp4` | `TorchAoConfig(NVFP4WeightOnlyConfig())` | 4 | Blackwell (sm_100+) | Weight-only NVIDIA FP4. Requires recent torchao. |
-| `mxfp4` | `Mxfp4Config` | 4 | Varies by torch/torchao version | OCP Microscaling FP4. |
+| Value | Backend | Bits/param | Hardware | Notes |
+|-------|---------|-----------:|----------|-------|
+| `none` | bf16 | 16 | Any supported GPU | Default. |
+| `bnb-4bit` | bitsandbytes NF4 + bf16 compute | 4 | Ampere+ (sm_80+) | Lowest VRAM. With `peft_implementation: lora`, this is QLoRA. |
+| `bnb-8bit` | bitsandbytes int8 | 8 | Ampere+ (sm_80+) | Higher quality than 4-bit; uses ~2x the VRAM. |
 
-Select a scheme with `training.quantization_scheme`:
+Only bitsandbytes schemes are offered, because transformers can train LoRA
+adapters only on bitsandbytes-quantized models.
+
+`training.peft_implementation: loftq` starts the adapter with
+[LoftQ](https://arxiv.org/abs/2310.08659) instead of at zero. Quantizing
+rounds the base model's weights, and LoftQ sets the adapter's starting
+weights to the best low-rank fit of that rounding error, so training starts
+closer to the original model. It requires `quantization: bnb-4bit`, and the
+model's original weights must be available as safetensors files.
 
 ```yaml
 training:
-  quantize_model: true
-  quantization_scheme: nvfp4   # or bnb-4bit / bnb-8bit / fp8 / mxfp4
+  quantization: bnb-4bit
+  peft_implementation: loftq   # or lora, for QLoRA
 ```
 
-!!! note "LoftQ + non-BNB schemes"
-    `peft_implementation: loftq` is incompatible with `fp8`, `nvfp4`, and
-    `mxfp4` — LoftQ requires the bitsandbytes runtime. Setting both will
-    raise a `ParameterError` at startup. Use `qlora` or `lora` with the
-    non-BNB schemes.
+Because generation loads the unquantized model, the saved LoftQ adapter also
+undoes its starting weights, which makes it rank `2 * lora_r`.
 
 ---
 
@@ -269,7 +272,6 @@ for the full API reference.
 | `generation.structured_generation.backend` | `"auto"` | vLLM guided-decoding backend | Leave at `"auto"` |
 | `generation.structured_generation.schema_method` | `"auto"` | Schema method (`"auto"`, `"structural_tag"`, `"json_schema"`, or `"regex"`) | Leave at `"auto"`; it picks `"structural_tag"` on xgrammar-capable backends and `"regex"` otherwise |
 | `generation.structured_generation.use_single_sequence` | `false` | Match exactly one sequence when `max_sequences_per_example` is 1 | Leave at default |
-| `generation.enforce_timeseries_fidelity` | `false` | Enforce time series order, intervals, and timestamps | Enable for time series data |
 | `generation.attention_backend` | `"auto"` | vLLM attention backend | Leave at `"auto"` |
 
 Advanced group-by validation knobs live under `generation.validation`:
@@ -332,7 +334,7 @@ learn about any individual record. Safe Synthesizer implements DP-SGD
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `privacy.dp_enabled` | `false` | Enable DP-SGD training | Enable for formal privacy guarantees |
+| `privacy.dp_enabled` | `false` | Enable DP-SGD training; the only switch, since `privacy` can't be `null` | Enable for formal privacy guarantees; the fields below default to recommended values |
 | `privacy.epsilon` | `8.0` | Privacy budget -- lower values give stronger privacy | 4.0--12.0 typical; values below 4.0 may make convergence difficult |
 | `privacy.delta` | `"auto"` | Privacy failure probability (`"auto"` or float) | Leave at `"auto"` |
 | `privacy.per_sample_max_grad_norm` | `1.0` | Max L2 norm for per-sample gradients | Leave at 1.0 |
@@ -482,9 +484,10 @@ written.* No replacement dependencies or sampler value mappings are chosen, so
 ### Moving from earlier configurations
 
 Configuration `schema_version: 4` moved every per-column setting into
-`data.columns`. The number continues the earlier `replace_pii.schema_version`,
-which was 3. Older configurations are rejected, not translated, with an error
-that names each moved field's new place:
+`data.columns` and replaced or removed a few other settings. The number
+continues the earlier `replace_pii.schema_version`, which was 3. Older
+configurations are rejected, not translated, with an error that names each
+changed field's new place or what replaced it:
 
 | Before version 4 | Version 4 |
 |-----------|-----------|
@@ -499,6 +502,12 @@ that names each moved field's new place:
 | `time_series.timestamp_column` | `data.order_training_examples_by` |
 | `time_series.timestamp_format` | The timestamp column's `pattern` in `data.columns` |
 | `time_series.start_timestamp`, `stop_timestamp` | The timestamp column's `min_value` and `max_value` in `data.columns` |
+| `privacy: null` | `privacy.dp_enabled: false` (the default) |
+| `training.quantize_model` and `training.quantization_scheme` | `training.quantization`: `none`, `bnb-4bit`, or `bnb-8bit` (`fp8`, `nvfp4`, and `mxfp4` could not train and were removed) |
+| `training.peft_implementation: QLORA` | `training.peft_implementation: lora` with `training.quantization: bnb-4bit` |
+| `evaluation.mandatory_columns` | `evaluate_quality` on the column in `data.columns` |
+| `evaluation.pii_replay_columns`, `evaluation.pii_replay_entities` | The `entity_type` of each column in `data.columns`; PII replay checks those columns whether or not PII replacement is on |
+| `generation.enforce_timeseries_fidelity` | Nothing: time-series generation always checks record order, interval, and time range |
 | `SafeSynthesizer.plan_pii_replacement()` | `SafeSynthesizer.plan_columns()` |
 
 ---
@@ -583,7 +592,6 @@ for the full schema. For detailed descriptions and constraints, see the
 | `evaluation.sqs_report_columns` | `250` | Max columns in the Synthetic Quality Score (SQS) report | Increase if your dataset has more columns |
 | `evaluation.sqs_report_rows` | `5000` | Max rows in the SQS report | Increase for larger datasets (impacts report generation time) |
 | `evaluation.quasi_identifier_count` | `3` | Number of quasi-identifiers sampled for AIA (auto-reduced for small datasets) | Leave at default |
-| `evaluation.mandatory_columns` | `null` | Number of mandatory columns that must be used in evaluation | Leave at default |
 | `evaluation.time_series.enabled` | `null` | Add time-series metrics to evaluation and the HTML report. `null` follows `data.is_timeseries` | Set `false` to skip in time-series mode; `true` requires `data.is_timeseries: true` |
 | `evaluation.time_series.autocorrelation.value_columns` | `null` | Numeric columns included in Autocorrelation Similarity | Leave `null` for inferred numeric columns or provide an explicit list |
 | `evaluation.time_series.autocorrelation.max_lag` | `20` | Largest positive lag requested | Select a horizon relevant to the downstream use case |
@@ -674,7 +682,7 @@ safe-synthesizer run --config config.yaml --data-source data.csv \
 | `evaluation` | `with_evaluate()` | [`EvaluationParameters`][nemo_safe_synthesizer.config.evaluate.EvaluationParameters] |
 | `column_classification` | `with_column_classification()` | [`ColumnClassificationParameters`][nemo_safe_synthesizer.config.column_classification.ColumnClassificationParameters] |
 | `replace_pii` (`null` to disable) | `with_replace_pii()` | [`ReplacePiiConfig`][nemo_safe_synthesizer.config.replace_pii.ReplacePiiConfig] |
-| `privacy` (`null` to disable) | `with_differential_privacy()` | [`DifferentialPrivacyHyperparams`][nemo_safe_synthesizer.config.differential_privacy.DifferentialPrivacyHyperparams] |
+| `privacy` (`dp_enabled: true` to enable) | `with_differential_privacy()` | [`DifferentialPrivacyHyperparams`][nemo_safe_synthesizer.config.differential_privacy.DifferentialPrivacyHyperparams] |
 | `data.columns` | `with_data(columns=...)` | [`ColumnSettings`][nemo_safe_synthesizer.config.columns.ColumnSettings] |
 
 ---

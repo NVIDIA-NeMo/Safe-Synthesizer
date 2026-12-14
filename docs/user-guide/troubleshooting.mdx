@@ -128,14 +128,13 @@ Training OOM errors appear during the "Training" phase with HuggingFace Trainer
 stack traces. If you see `torch.cuda.OutOfMemoryError`:
 
 1. Enable 4-bit quantization -- the single largest memory saver. Set
-   `training.quantize_model: true` and `training.quantization_scheme: bnb-4bit`.
+   `training.quantization: bnb-4bit`.
    QLoRA stores the frozen base model in 4-bit NF4 while training LoRA
    adapters in full precision, cutting model weight memory by ~4x. Quantization reduces
    precision in the frozen weights; in practice QLoRA typically produces
    results close to full-precision LoRA, but verify with your evaluation
-   report. On Blackwell hardware, `nvfp4` and `mxfp4` schemes offer similar
-   4-bit footprint with hardware-accelerated matmul — see
-   [Quantization schemes](/user-guide/configuration#quantization-schemes)
+   report. `training.peft_implementation: loftq` can narrow that gap — see
+   [Quantization and LoftQ](/user-guide/configuration#quantization-and-loftq)
 2. Reduce the context window -- see
    [Context Length and Record Fitting](#context-length-and-record-fitting) for
    how to lower `training.rope_scaling_factor`, truncate records, or simplify

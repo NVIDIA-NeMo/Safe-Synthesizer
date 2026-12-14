@@ -168,7 +168,7 @@ class VllmBackend(GeneratorBackend):
 
     ``LoRARequest("lora", 1, str(adapter_path))`` is passed to
     ``llm.generate`` when an adapter is available. The vLLM engine uses
-    ``config.training.lora_r`` as ``max_lora_rank``.
+    ``config.training.adapter_rank`` as ``max_lora_rank``.
 
     Args:
         config: Pipeline configuration.
@@ -301,7 +301,7 @@ class VllmBackend(GeneratorBackend):
                 gpu_memory_utilization=max_vram,
                 max_model_len=self.model_metadata.max_seq_length,
                 enable_lora=True,
-                max_lora_rank=self.config.training.lora_r,
+                max_lora_rank=self.config.training.adapter_rank,
                 structured_outputs_config=structured_outputs_config,
                 attention_config=attention_config,
                 trust_remote_code=model_ref.trust_remote_code,

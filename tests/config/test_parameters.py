@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from nemo_safe_synthesizer.config.job import SafeSynthesizerJobConfig
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import ReplacePiiConfig
-from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
+from nemo_safe_synthesizer.config.training import PeftImplementation, Quantization, TrainingHyperparams
 from nemo_safe_synthesizer.configurator.parameter_paths import (
     AmbiguousParameterName,
     ParameterFieldKind,
@@ -146,14 +146,18 @@ def test_replace_pii_unknown_non_v2_field_uses_generic_error():
         SafeSynthesizerParameters.model_validate({"replace_pii": {"foo": 1}})
 
 
-def test_quantization_scheme_8bit_uses_valid_bitsandbytes_kwargs() -> None:
+def test_quantization_8bit_uses_valid_bitsandbytes_kwargs() -> None:
     config = MagicMock()
 
     with patch("transformers.BitsAndBytesConfig", return_value=config) as bitsandbytes_config:
-        result = QuantizationScheme.BNB_8BIT.to_transformers_config()
+        result = Quantization.BNB_8BIT.to_transformers_config()
 
     assert result is config
     bitsandbytes_config.assert_called_once_with(load_in_8bit=True)
+
+
+def test_no_quantization_builds_no_transformers_config() -> None:
+    assert Quantization.NONE.to_transformers_config() is None
 
 
 # --- replace_pii default_factory invariants ---
@@ -263,12 +267,12 @@ def test_from_params_merges_section_and_leaf_overrides_order_independently(kwarg
 @pytest.mark.parametrize(
     "kwargs",
     [
-        pytest.param({"privacy": None, "privacy.dp_enabled": True}, id="none-then-dotted"),
-        pytest.param({"privacy.dp_enabled": True, "privacy": None}, id="dotted-then-none"),
+        pytest.param({"replace_pii": None, "replace_pii.seed": 1}, id="none-then-dotted"),
+        pytest.param({"replace_pii.seed": 1, "replace_pii": None}, id="dotted-then-none"),
     ],
 )
 def test_from_params_rejects_section_none_with_nested_override(kwargs: dict[str, object]):
-    with pytest.raises(ParameterError, match=r"Cannot assign nested parameter path 'privacy\.dp_enabled'.*'privacy'"):
+    with pytest.raises(ParameterError, match=r"Cannot assign nested parameter path 'replace_pii\.seed'.*'replace_pii'"):
         SafeSynthesizerParameters.from_params(**kwargs)
 
 
@@ -305,11 +309,11 @@ def test_parameter_schema_reports_ambiguous_bare_names_with_candidates():
 
 
 def test_parameters_queries_remain_instance_based_for_disabled_optional_branch():
-    params = SafeSynthesizerParameters(privacy=None)
-    schema_result = ParameterSchema.from_model(SafeSynthesizerParameters).resolve("privacy.dp_enabled")
+    params = SafeSynthesizerParameters(replace_pii=None)
+    schema_result = ParameterSchema.from_model(SafeSynthesizerParameters).resolve("replace_pii.seed")
 
-    assert params.get("privacy.dp_enabled", "missing") == "missing"
-    assert params.has("privacy.dp_enabled") is False
+    assert params.get("replace_pii.seed", "missing") == "missing"
+    assert params.has("replace_pii.seed") is False
     assert isinstance(schema_result, ResolvedParameterName)
 
 
@@ -990,13 +994,68 @@ def test_removed_warmup_ratio_points_to_warmup_steps(validate):
     ],
     ids=["constructor", "nested-model-validate", "from-params-bare-name"],
 )
-def test_removed_quantization_bits_points_to_quantization_scheme(validate):
-    with pytest.raises((ParameterError, ValidationError), match=r"quantization_bits.*removed.*quantization_scheme"):
+def test_removed_quantization_bits_points_to_quantization(validate):
+    with pytest.raises((ParameterError, ValidationError), match=r"quantization_bits.*removed.*training\.quantization "):
         validate()
 
 
-def test_quantization_scheme_defaults_to_bnb_8bit():
-    assert TrainingHyperparams().quantization_scheme is QuantizationScheme.BNB_8BIT
+def test_training_defaults_to_unquantized_lora():
+    training = TrainingHyperparams()
+    assert training.quantization is Quantization.NONE
+    assert training.peft_implementation is PeftImplementation.LORA
+    assert training.adapter_rank == training.lora_r
+
+
+@pytest.mark.parametrize("field", ["quantize_model", "quantization_scheme"])
+def test_old_quantization_fields_point_to_quantization(field):
+    with pytest.raises((ParameterError, ValidationError), match=r"became training\.quantization: none, bnb-4bit"):
+        SafeSynthesizerParameters.model_validate({"training": {field: "bnb-4bit"}})
+
+
+@pytest.mark.parametrize("value", ["QLORA", "qlora"])
+def test_qlora_names_lora_with_4bit_quantization(value):
+    with pytest.raises(
+        (ParameterError, ValidationError), match=r"peft_implementation: lora with quantization: bnb-4bit"
+    ):
+        TrainingHyperparams(peft_implementation=value)
+
+
+@pytest.mark.parametrize("quantization", [Quantization.NONE, Quantization.BNB_8BIT])
+def test_loftq_requires_4bit_quantization(quantization):
+    with pytest.raises((ParameterError, ValidationError), match=r"loftq requires training\.quantization: bnb-4bit"):
+        TrainingHyperparams(peft_implementation=PeftImplementation.LOFTQ, quantization=quantization)
+
+
+def test_loftq_adapter_has_twice_the_lora_rank():
+    training = TrainingHyperparams(
+        peft_implementation=PeftImplementation.LOFTQ, quantization=Quantization.BNB_4BIT, lora_r=16
+    )
+    assert training.adapter_rank == 32
+
+
+@pytest.mark.parametrize("value", ["fp8", "nvfp4", "mxfp4"])
+def test_untrainable_quantization_schemes_are_rejected(value):
+    with pytest.raises(ValidationError):
+        TrainingHyperparams(quantization=value)
+
+
+def test_privacy_null_names_dp_enabled():
+    with pytest.raises((ParameterError, ValidationError), match=r"set privacy\.dp_enabled: false"):
+        SafeSynthesizerParameters.model_validate({"privacy": None})
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "message"),
+    [
+        ("evaluation", "mandatory_columns", r"evaluation\.mandatory_columns was removed; set evaluate_quality"),
+        ("evaluation", "pii_replay_columns", r"pii_replay_columns was removed; PII replay checks the columns"),
+        ("evaluation", "pii_replay_entities", r"pii_replay_entities was removed; PII replay checks the entity types"),
+        ("generation", "enforce_timeseries_fidelity", r"enforce_timeseries_fidelity was removed"),
+    ],
+)
+def test_removed_settings_say_what_replaced_them(section, field, message):
+    with pytest.raises((ParameterError, ValidationError), match=message):
+        SafeSynthesizerParameters.model_validate({section: {field: None}})
 
 
 def test_schema_version_defaults_to_four_and_is_written_first():

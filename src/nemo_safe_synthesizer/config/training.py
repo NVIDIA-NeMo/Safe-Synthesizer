@@ -3,16 +3,18 @@
 
 from __future__ import annotations
 
-import importlib
 import math
+from collections.abc import Mapping
 from enum import StrEnum
+from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Annotated,
     ClassVar,
+    Self,
 )
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 
 from ..configurator.parameters import (
     Parameters,
@@ -21,6 +23,7 @@ from ..configurator.validators import (
     ValueValidator,
     range_validator,
 )
+from ..errors import ParameterError
 from .base import LRScheduler
 from .types import (
     AUTO_STR,
@@ -33,72 +36,42 @@ if TYPE_CHECKING:
     from transformers.utils.quantization_config import QuantizationConfigMixin
 
 __all__ = [
-    "QuantizationScheme",
+    "PeftImplementation",
+    "Quantization",
     "TrainingHyperparams",
 ]
 
 
-class QuantizationScheme(StrEnum):
-    """Quantization schemes supported when ``quantize_model=True``.
+class Quantization(StrEnum):
+    """How the base model's weights are stored during training.
 
-    Members are string values so they serialize cleanly through pydantic
-    and JSON configs. The enum also owns construction of the corresponding
-    transformers ``quantization_config`` object; optional ML dependencies stay
-    locally imported in that construction path.
+    The adapter always trains in bf16; this only changes the frozen base weights. Members are string values so
+    they serialize cleanly through pydantic and JSON configs. Only bitsandbytes schemes are offered, because
+    transformers can train LoRA adapters only on bitsandbytes-quantized models.
 
-    Selection guide:
-    - ``bnb-4bit`` / ``bnb-8bit``: bitsandbytes NF4 / int8. Widest hardware
-      support (Ampere+), works with QLoRA and LoftQ. ``bnb-8bit`` is the default.
-    - ``fp8``: transformers ``FineGrainedFP8Config``. Float8 with block-wise
-      scaling. Requires Hopper (sm_90+) or Blackwell. Inference-leaning.
-    - ``nvfp4``: NVIDIA FP4 via ``torchao.prototype.mx_formats.NVFP4WeightOnlyConfig``
-      wrapped in ``TorchAoConfig``. Requires Blackwell (sm_100+). Weight-only.
-    - ``mxfp4``: OCP Microscaling FP4 via transformers ``Mxfp4Config``.
-      Hardware support varies by torch/torchao version.
+    - ``none``: load the base model in bf16.
+    - ``bnb-4bit``: bitsandbytes NF4 with double quantization (QLoRA). Required by LoftQ.
+    - ``bnb-8bit``: bitsandbytes int8.
     """
 
+    NONE = "none"
     BNB_4BIT = "bnb-4bit"
     BNB_8BIT = "bnb-8bit"
-    FP8 = "fp8"
-    NVFP4 = "nvfp4"
-    MXFP4 = "mxfp4"
 
     @property
-    def effective_bits(self) -> int:
-        """Per-parameter bit width for memory estimation."""
-        return {
-            QuantizationScheme.BNB_4BIT: 4,
-            QuantizationScheme.BNB_8BIT: 8,
-            QuantizationScheme.FP8: 8,
-            QuantizationScheme.NVFP4: 4,
-            QuantizationScheme.MXFP4: 4,
-        }[self]
+    def bits(self) -> int:
+        """Bits per base-model weight, for memory estimates."""
+        return {Quantization.NONE: 16, Quantization.BNB_4BIT: 4, Quantization.BNB_8BIT: 8}[self]
 
-    @property
-    def is_bitsandbytes(self) -> bool:
-        """Whether the scheme is implemented via bitsandbytes (QLoRA-compatible)."""
-        return self in (QuantizationScheme.BNB_4BIT, QuantizationScheme.BNB_8BIT)
-
-    def to_transformers_config(self) -> QuantizationConfigMixin:
-        """Build the transformers quantization config for this scheme."""
-        match self:
-            case QuantizationScheme.BNB_4BIT:
-                return self._bnb_4bit_config()
-            case QuantizationScheme.BNB_8BIT:
-                return self._bnb_8bit_config()
-            case QuantizationScheme.FP8:
-                return self._fp8_config()
-            case QuantizationScheme.NVFP4:
-                return self._nvfp4_config()
-            case QuantizationScheme.MXFP4:
-                return self._mxfp4_config()
-        raise ValueError(f"Unknown quantization scheme: {self!r}")
-
-    @staticmethod
-    def _bnb_4bit_config() -> QuantizationConfigMixin:
+    def to_transformers_config(self) -> QuantizationConfigMixin | None:
+        """Build the transformers ``quantization_config`` for this scheme, or ``None`` for ``none``."""
+        if self is Quantization.NONE:
+            return None
         import torch
         from transformers import BitsAndBytesConfig
 
+        if self is Quantization.BNB_8BIT:
+            return BitsAndBytesConfig(load_in_8bit=True)
         return BitsAndBytesConfig(
             load_in_4bit=True,
             bnb_4bit_quant_type="nf4",
@@ -106,33 +79,18 @@ class QuantizationScheme(StrEnum):
             bnb_4bit_compute_dtype=torch.bfloat16,
         )
 
-    @staticmethod
-    def _bnb_8bit_config() -> QuantizationConfigMixin:
-        from transformers import BitsAndBytesConfig
 
-        return BitsAndBytesConfig(load_in_8bit=True)
+class PeftImplementation(StrEnum):
+    """How the LoRA adapter's weights start.
 
-    @staticmethod
-    def _fp8_config() -> QuantizationConfigMixin:
-        from transformers import FineGrainedFP8Config
+    - ``lora``: standard LoRA, with the adapter starting at zero. With a ``bnb-4bit`` base this is QLoRA.
+    - ``loftq``: LoftQ. Starts the adapter at the low-rank part of the gap between the original and the
+      4-bit-quantized weights, so training starts closer to the original model. Requires
+      ``quantization: bnb-4bit``.
+    """
 
-        return FineGrainedFP8Config()
-
-    @staticmethod
-    def _nvfp4_config() -> QuantizationConfigMixin:
-        from transformers import TorchAoConfig
-
-        # Keep this dynamic because the experimental torchao module is runtime-only
-        # in some type-checker environments.
-        torchao_mx_formats = importlib.import_module("torchao.prototype.mx_formats")
-        nvfp4_weight_only_config = torchao_mx_formats.NVFP4WeightOnlyConfig
-        return TorchAoConfig(quant_type=nvfp4_weight_only_config())
-
-    @staticmethod
-    def _mxfp4_config() -> QuantizationConfigMixin:
-        from transformers.utils.quantization_config import Mxfp4Config
-
-        return Mxfp4Config()
+    LORA = "lora"
+    LOFTQ = "loftq"
 
 
 ValueGTZero = ValueValidator(lambda p: range_validator(p, lambda v: v >= 0))
@@ -163,8 +121,38 @@ class TrainingHyperparams(Parameters):
     removed_legacy_fields_message: ClassVar[str] = (
         "warmup_ratio and quantization_bits were removed in NSS 0.2.0. Use training.warmup_steps instead of "
         "warmup_ratio (a value in (0, 1) is read as a ratio of total training steps), and "
-        "training.quantization_scheme (bnb-4bit or bnb-8bit) instead of quantization_bits."
+        "training.quantization (bnb-4bit or bnb-8bit) instead of quantization_bits."
     )
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            name: (
+                "training.quantize_model and training.quantization_scheme became training.quantization: none, "
+                "bnb-4bit or bnb-8bit"
+            )
+            for name in ("quantize_model", "quantization_scheme")
+        }
+    )
+
+    @field_validator("peft_implementation", mode="before")
+    @classmethod
+    def _reject_qlora(cls, value: object) -> object:
+        """Name the replacement for the retired ``QLORA`` value instead of listing the valid ones."""
+        if isinstance(value, str) and value.lower() == "qlora":
+            raise ParameterError(
+                "training.peft_implementation 'QLORA' was removed in configuration schema_version 4: set "
+                "peft_implementation: lora with quantization: bnb-4bit for QLoRA."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _check_loftq_quantization(self) -> Self:
+        """LoftQ starts the adapter from the 4-bit quantization error, so it needs a 4-bit base."""
+        if self.peft_implementation is PeftImplementation.LOFTQ and self.quantization is not Quantization.BNB_4BIT:
+            raise ParameterError(
+                "training.peft_implementation: loftq requires training.quantization: bnb-4bit; "
+                f"got {self.quantization.value}."
+            )
+        return self
 
     num_input_records_to_sample: Annotated[
         AutoIntParam,
@@ -335,40 +323,29 @@ class TrainingHyperparams(Parameters):
         ),
     ] = "HuggingFaceTB/SmolLM3-3B"
 
-    quantize_model: Annotated[
-        bool,
+    quantization: Annotated[
+        Quantization,
         Field(
-            title="quantize_model",
+            title="quantization",
             description=(
-                "Whether to quantize the model during training. This can reduce memory usage "
-                "and potentially speed up training, but may also impact model accuracy."
+                "How the base model's weights are stored during training: ``none`` (bf16), ``bnb-4bit`` "
+                "(bitsandbytes NF4, as in QLoRA), or ``bnb-8bit`` (bitsandbytes int8). Quantizing reduces GPU "
+                "memory and may reduce quality. Generation always loads the unquantized model."
             ),
         ),
-    ] = False
-
-    quantization_scheme: Annotated[
-        QuantizationScheme,
-        Field(
-            title="quantization_scheme",
-            description=(
-                "Quantization scheme to use when ``quantize_model=True``. Accepts "
-                "``bnb-4bit``, ``bnb-8bit``, ``fp8``, ``nvfp4``, or ``mxfp4``. "
-                "Non-bitsandbytes schemes are incompatible with "
-                "``peft_implementation='loftq'``."
-            ),
-        ),
-    ] = QuantizationScheme.BNB_8BIT
+    ] = Quantization.NONE
 
     peft_implementation: Annotated[
-        str,
+        PeftImplementation,
         Field(
             title="peft_implementation",
             description=(
-                "The PEFT (Parameter-Efficient Fine-Tuning) implementation to use. "
-                "Options: 'lora' for Low-Rank Adaptation, 'QLORA' for Quantized LoRA."
+                "How the LoRA adapter's weights start: ``lora`` starts them at zero; ``loftq`` starts them at the "
+                "low-rank part of the 4-bit quantization error, so training starts closer to the original model. "
+                "``loftq`` requires ``quantization: bnb-4bit`` and saves an adapter of twice ``lora_r``."
             ),
         ),
-    ] = "QLORA"
+    ] = PeftImplementation.LORA
 
     max_vram_fraction: Annotated[
         float,
@@ -403,3 +380,12 @@ class TrainingHyperparams(Parameters):
         checks and logged by the training callbacks.
         """
         return self.batch_size * self.gradient_accumulation_steps
+
+    @property
+    def adapter_rank(self) -> int:
+        """Rank of the saved adapter: ``lora_r``, or twice that for LoftQ.
+
+        A LoftQ adapter is trained on the 4-bit model, but generation loads the unquantized one, so the saved
+        adapter also undoes the starting LoftQ weights, which doubles its rank.
+        """
+        return 2 * self.lora_r if self.peft_implementation is PeftImplementation.LOFTQ else self.lora_r

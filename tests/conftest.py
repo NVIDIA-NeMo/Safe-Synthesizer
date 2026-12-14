@@ -148,11 +148,8 @@ data:
 evaluation:
   aia_enabled: true
   enabled: true
-  mandatory_columns: null
   mia_enabled: true
-  pii_replay_columns: null
   pii_replay_enabled: true
-  pii_replay_entities: null
   quasi_identifier_count: 3
   sqs_report_columns: 250
   sqs_report_rows: 5000

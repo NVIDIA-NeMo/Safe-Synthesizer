@@ -13,7 +13,6 @@ from nemo_safe_synthesizer.llm.utils import (
     _reclaimable_available_bytes,
     get_max_memory_map,
     get_max_vram,
-    get_quantization_config,
     load_fast_tokenizer,
     trust_remote_code_for_model,
 )
@@ -28,21 +27,6 @@ def test_load_fast_tokenizer_forces_fast_backend() -> None:
 
     assert result is tokenizer
     from_pretrained.assert_called_once_with("test-model", use_fast=True, trust_remote_code=True)
-
-
-def test_get_quantization_config_rejects_unknown_scheme() -> None:
-    with pytest.raises(ValueError, match="int4"):
-        get_quantization_config("int4")
-
-
-def test_get_quantization_config_8bit_uses_valid_bitsandbytes_kwargs() -> None:
-    config = MagicMock()
-
-    with patch("transformers.BitsAndBytesConfig", return_value=config) as bitsandbytes_config:
-        result = get_quantization_config("bnb-8bit")
-
-    assert result is config
-    bitsandbytes_config.assert_called_once_with(load_in_8bit=True)
 
 
 @pytest.mark.parametrize(

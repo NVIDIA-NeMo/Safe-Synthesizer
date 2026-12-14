@@ -261,7 +261,7 @@ safe-synthesizer run --data-source data.csv \
 Use repeated flags when values may contain commas or brackets; each repeated
 argument is preserved as one list item. In a single comma-separated argument,
 escape a literal comma as `\,`, for example
-`--evaluation__pii_replay_columns 'last\, first,account_id'`. To preserve
+`--evaluation__mia_excluded_columns 'last\, first,account_id'`. To preserve
 literal brackets in a single value, escape them as `\[customer\]` or use a
 JSON string array such as `'["[customer]"]'`. Lists of structured objects
 require JSON: repeat the flag with one JSON object per item or pass one JSON
@@ -735,8 +735,8 @@ Based on testing, some trade-offs identified compared to SmolLM3 on average:
 ### Quantization
 
 Enabling quantization reduces VRAM consumption at the cost of some numerical
-precision. Set `training.quantize_model` to `true` and choose a scheme with
-`training.quantization_scheme` (default `bnb-8bit`).
+precision. Set `training.quantization` to `bnb-8bit` or `bnb-4bit` (default
+`none`).
 
 | Setting | VRAM | Precision | Speed | Notes |
 |---------|------|-----------|-------|-------|
@@ -748,8 +748,7 @@ precision. Set `training.quantize_model` to `true` and choose a scheme with
 
     ```bash
     safe-synthesizer run \
-      --training__quantize_model true \
-      --training__quantization_scheme bnb-4bit \
+      --training__quantization bnb-4bit \
       --data-source data.csv
     ```
 
@@ -761,7 +760,7 @@ precision. Set `training.quantize_model` to `true` and choose a scheme with
     synthesizer = (
         SafeSynthesizer()
         .with_data_source("data.csv")
-        .with_train(quantize_model=True, quantization_scheme="bnb-4bit")
+        .with_train(quantization="bnb-4bit")
     )
     ```
 
@@ -769,8 +768,7 @@ precision. Set `training.quantize_model` to `true` and choose a scheme with
 
     ```yaml
     training:
-      quantize_model: true
-      quantization_scheme: bnb-4bit
+      quantization: bnb-4bit
     ```
 
 ### Attention Backends

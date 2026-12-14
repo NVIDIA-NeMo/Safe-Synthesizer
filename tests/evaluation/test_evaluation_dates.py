@@ -72,18 +72,6 @@ class TestEvaluationReadsDatetimes:
         assert datum.total_synthetic_data == 30
         assert datum.unique_synthetic_data == 30
 
-    def test_pii_replay_compares_configured_date_columns_as_datetimes(self):
-        training, profile = _typed({"birth_date": BIRTH_DATES})
-        synthetic, _ = _typed({"birth_date": BIRTH_DATES[:30] + [f"01/13/18{i % 90 + 10}" for i in range(90)]})
-        config = SafeSynthesizerParameters(
-            evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_columns=["birth_date"])
-        )
-        report = profiled_report(training, synthetic, config=config, dataset_profile=profile)
-        replay = next(component for component in report.components if isinstance(component, PIIReplay))
-        [datum] = replay.pii_replay_data
-        assert datum.total_synthetic_data == 30
-        assert datum.unique_synthetic_data == 30
-
 
 def test_numbers_written_as_text_are_converted_in_every_frame() -> None:
     """A DataFrame passed in directly with numbers as strings is read as INTEGER in training and synthetic alike."""
