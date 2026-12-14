@@ -326,7 +326,7 @@ def test_replace_pii_keeps_dates_combined_from_csv_columns(tmp_path: Path) -> No
     source = tmp_path / "input.csv"
     source.write_text("email,date,time,zip\nada@example.com,2024-01-02,03:04,02054\n")
     nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path / "artifacts").with_data_source(
-        CsvSource.load(str(source), {"parse_dates": {"timestamp": ["date", "time"]}})
+        CsvSource.load(str(source), {"parse_dates": {"timestamp": ["date", "time"]}, "dtype": {"zip": str}})
     )
 
     nss.replace_pii(tmp_path / "pii_replaced.csv")
@@ -334,8 +334,8 @@ def test_replace_pii_keeps_dates_combined_from_csv_columns(tmp_path: Path) -> No
     written = pd.read_csv(tmp_path / "pii_replaced.csv", dtype=str, na_filter=False)
     assert written.columns.tolist() == ["timestamp", "email", "zip"]
     assert written["timestamp"].tolist() == ["2024-01-02 03:04:00"]
-    # parse_dates makes pandas type the whole file, so the ZIP code is read as a number.
-    assert written["zip"].tolist() == ["2054"]
+    # parse_dates makes pandas type the whole file, so a ZIP code column is loaded as text to keep it a ZIP code.
+    assert written["zip"].tolist() == ["02054"]
 
 
 def test_replace_pii_writes_parquet_output_with_its_column_types(tmp_path: Path) -> None:
