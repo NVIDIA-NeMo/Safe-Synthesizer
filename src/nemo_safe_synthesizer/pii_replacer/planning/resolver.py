@@ -77,6 +77,9 @@ these keep the rules' answer. So does a column of times of day (``ColumnProfile.
 a DATETIME column may otherwise only be ``date_of_birth``, which a time never is.
 """
 
+CODED_ENTITY_TYPES = frozenset({EntityType.GENDER, EntityType.ETHNIC_BACKGROUND})
+"""Entity types whose integer values are codes, such as 0 and 1, that only the user can map to sampler values."""
+
 
 @dataclass(frozen=True, slots=True)
 class PlanDiscoveryInput:
@@ -215,7 +218,9 @@ def resolve_columns(
        ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
        ID, API key, card or phone number column gets the character mask its values share, when one
        fits, over LLM classification's pattern.
-    3. With PII replacement on, the plan is checked against the data, the sampler is chosen
+    3. With PII replacement on, an INTEGER gender or ethnic_background column must have the
+       ``sampler_values`` the user set, before any mapping is asked for. Then the plan is checked
+       against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
        gets built-in entries for common spellings and, with the LLM, entries for the rest. With
@@ -238,7 +243,9 @@ def resolve_columns(
 
     Raises:
         ParameterError: If ``data.columns`` names a column the data lacks, settings break a banned
-            combination, the plan doesn't fit the data, or a conditioning value has no sampler match.
+            combination, the plan doesn't fit the data, an INTEGER gender or ethnic_background column
+            leaves ``sampler_values`` ``auto`` with PII replacement on, or a conditioning value has no
+            sampler match.
     """
     data_config = config.data
     user = data_config.columns
@@ -294,6 +301,7 @@ def resolve_columns(
                 settings=settings, profile=decided, plan=plan, replace_pii=None, used_llm=used_llm, df=df
             )
 
+        _require_sampler_values_for_codes(settings)
         validate_plan(
             df,
             plan,
@@ -345,6 +353,33 @@ def resolve_columns(
     return ResolvedColumns(
         settings=settings, profile=decided, plan=resolved_plan, replace_pii=replace_pii, used_llm=used_llm, df=df
     )
+
+
+def _require_sampler_values_for_codes(settings: Mapping[str, ColumnSettings]) -> None:
+    """Raise when an INTEGER gender or ethnic_background column leaves ``sampler_values`` ``auto``.
+
+    Integer codes such as 0 and 1 don't say which sampler value they stand for, so neither the
+    built-in spellings nor the LLM may guess them. Only the value type matters, not the values, and
+    the check holds whether or not a replaced column depends on the column. A TEXT column, such as
+    one holding F and M, still gets built-in entries and LLM entries.
+
+    Raises:
+        ParameterError: Naming each such column and how to set its ``sampler_values``.
+    """
+    columns = [
+        name
+        for name, column in settings.items()
+        if column.entity_type in CODED_ENTITY_TYPES
+        and column.value_type == ValueType.INTEGER
+        and column.sampler_values == AUTO_STR
+    ]
+    if columns:
+        raise ParameterError(
+            f"data.columns: {', '.join(map(repr, columns))} hold integer codes for gender or ethnic background, "
+            "whose meaning can't be inferred. Set sampler_values on each such column, mapping every code to the "
+            'sampler values it stands for, such as sampler_values: {"0": [male], "1": [female]}. Quote the '
+            "codes, since sampler_values keys are text."
+        )
 
 
 def _discovery_input(
