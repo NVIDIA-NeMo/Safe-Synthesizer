@@ -9,16 +9,19 @@ A run decides each column's settings once, before holdout, and every later step 
    ``value_type`` or ``pattern`` the user set.
 2. Rule-based and LLM classification decide the entity type of the columns the user left
    ``auto`` (see ``pii_replacer.planning.resolver.resolve_columns``, which runs this module).
+   A column whose entity type needs TEXT but whose value type was read from a CSV's text, such
+   as a phone number read as INTEGER, is read again as text (``columns_to_read_as_text``), unless
+   the user set its ``value_type``.
 3. ``resolve_column_settings`` turns those into concrete settings: entity type, pattern,
    ``replace``, ``depends_on`` and the column flags. A field the user set is never changed.
 4. After holdout and PII replacement, ``fill_allowed_values`` measures the allowed values the
    user left ``auto`` on the training split.
 
 Settings are checked against ``config.columns.BANNED_COMBINATIONS``. A combination the user
-set fails when the configuration loads. One that inference produces from a field the user left
-``auto``, such as LLM classification calling an INTEGER column ``first_name``, keeps the value
-type, sets the entity type to ``other`` and logs a warning; any other mix of a set and an
-inferred field that breaks a rule is a configuration error naming the inferred value.
+set fails when the configuration loads. An entity type the value type can't hold, such as
+``phone_number`` on an INTEGER column of a typed DataFrame, is a configuration error: falling
+back to ``other`` would skip replacement and leave the real values in the data. Any other mix
+of a set and an inferred field that breaks a rule is a configuration error naming the inferred value.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import cast
+from typing import NoReturn, cast
 
 import pandas as pd
 from pydantic import ValidationError
@@ -41,6 +44,7 @@ from ..config.replace_pii import (
     ENTITY_BY_TYPE,
     ConditioningColumn,
     EntityType,
+    PatternSyntax,
     PiiColumnPlan,
     PiiReplacementPlan,
     is_columns_to_replace_type,
@@ -48,7 +52,6 @@ from ..config.replace_pii import (
 from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import ParameterError
-from ..observability import get_logger
 from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
@@ -62,13 +65,12 @@ from .record_utils import parse_date_bound
 __all__ = [
     "Classification",
     "check_column_names",
+    "columns_to_read_as_text",
     "fill_allowed_values",
     "replacement_plan",
     "resolve_column_settings",
     "with_sampler_values",
 ]
-
-logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,39 @@ def check_column_names(settings: Mapping[str, ColumnSettings], columns: Iterable
                 raise ParameterError(f"data.columns.{name}.depends_on names the column itself")
 
 
+def columns_to_read_as_text(
+    profile: DatasetProfile,
+    user_settings: Mapping[str, ColumnSettings],
+    classification: Classification | None = None,
+) -> list[str]:
+    """Return the columns to read again as text: those whose entity type needs TEXT, but read as another type.
+
+    Only a column whose value type was read from the text of the cells (``from_text``) and left
+    ``auto`` qualifies, such as a CSV column of phone numbers read as INTEGER. Classification never
+    turns text into a number or a date. A typed DataFrame or Parquet column, or a ``value_type`` the
+    user set, stays as it is, and ``resolve_column_settings`` reports the conflict.
+
+    Pass the columns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
+    """
+    classification = classification or Classification()
+    names = []
+    for column in profile.columns:
+        user = user_settings.get(column.name) or ColumnSettings()
+        if not column.from_text or user.value_type != AUTO_STR:
+            continue
+        allowed = ENTITY_VALUE_TYPES[_entity_type(column, user, classification)]
+        if column.value_type not in allowed and ValueType.TEXT in allowed:
+            names.append(column.name)
+    return names
+
+
+def _entity_type(column: ColumnProfile, user: ColumnSettings, classification: Classification) -> EntityType:
+    """Return a column's entity type: the user's, else LLM classification's, else rule-based classification's."""
+    if user.entity_type != AUTO_STR:
+        return EntityType(user.entity_type)
+    return classification.entity_types.get(column.name) or _rule_entity_type(column)
+
+
 def resolve_column_settings(
     profile: DatasetProfile,
     user_settings: Mapping[str, ColumnSettings],
@@ -115,13 +150,15 @@ def resolve_column_settings(
     """Return every column's settings with each ``auto`` field inferred, and the profile that matches them.
 
     ``value_type`` comes from the profile, which value type detection made honoring the user's
-    settings. For every other field the user left ``auto``:
+    settings; columns ``columns_to_read_as_text`` names must already be TEXT. For every other
+    field the user left ``auto``:
 
     - ``entity_type``: LLM classification's answer, or else rule-based classification's.
     - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column; for a TEXT column,
       LLM classification's proposal when the entity type takes a pattern, or else none.
     - ``replace``: whether PII replacement replaces the entity type by default; never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
+      A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.
     - ``depends_on``: LLM classification's choice for a replaced column, or else none. With
       ``replacing`` false a replaced column's ``depends_on`` stays ``auto``: no run chose it, and a
       later run that replaces does.
@@ -143,8 +180,10 @@ def resolve_column_settings(
         column's entity type, pattern and flags.
 
     Raises:
-        ParameterError: If a field the user set and one NSS inferred break a rule in
-            ``BANNED_COMBINATIONS``, or the user set ``replace: true`` on a protected column.
+        ParameterError: If a column's entity type needs a value type the column doesn't have, a
+            replaced integer ID's pattern writes more than digits, a field the user set and one NSS
+            inferred break a rule in ``BANNED_COMBINATIONS``, or the user set ``replace: true`` on a
+            protected column.
     """
     classification = classification or Classification()
     partial: dict[str, ColumnSettings] = {}
@@ -181,24 +220,9 @@ def _decide_descriptive_fields(
     """Return ``user`` with ``value_type``, ``entity_type``, ``pattern``, ``replace`` and ``depends_on`` decided."""
     name = column.name
     value_type = column.value_type
-    if user.entity_type != AUTO_STR:
-        entity_type = EntityType(user.entity_type)
-        if value_type not in ENTITY_VALUE_TYPES[entity_type]:
-            raise ParameterError(
-                f"data.columns.{name}: entity_type {entity_type.value!r} needs value type "
-                + " or ".join(sorted(v.value for v in ENTITY_VALUE_TYPES[entity_type] - {ValueType.EMPTY}))
-                + f", but value type detection read the column as {value_type.value}. Set value_type, or change "
-                "entity_type"
-            )
-    else:
-        entity_type = classification.entity_types.get(name) or _rule_entity_type(column)
-        if value_type not in ENTITY_VALUE_TYPES[entity_type]:
-            logger.user.warning(
-                f"Column {name!r} was classified as {entity_type.value}, which a {value_type.value} column can't "
-                "be; using entity type other instead. Set its entity_type in data.columns if this is wrong.",
-                extra={"column": name, "entity_type": entity_type.value, "value_type": value_type.value},
-            )
-            entity_type = EntityType.OTHER
+    entity_type = _entity_type(column, user, classification)
+    if value_type not in ENTITY_VALUE_TYPES[entity_type]:
+        _raise_entity_value_type(column, user, entity_type)
     takes_pattern = ENTITY_BY_TYPE[entity_type].pattern_syntax is not None
     if user.pattern != AUTO_STR:
         pattern = user.pattern
@@ -217,6 +241,13 @@ def _decide_descriptive_fields(
             )
     else:
         replace = replaced_by_default(entity_type) and name not in protected and value_type != ValueType.EMPTY
+    if replace and _is_integer_mask_column(value_type, entity_type) and isinstance(user.pattern, str):
+        if user.pattern != AUTO_STR and not _is_digit_mask(user.pattern):
+            raise ParameterError(
+                f"data.columns.{name}.pattern {user.pattern!r} writes more than digits, but the column is integer, "
+                "and PII replacement keeps each column's value type. Give a digits-only mask, such as '######', or "
+                f"set data.columns.{name}.value_type: text to replace the values with {user.pattern!r}"
+            )
     if isinstance(user.depends_on, list):
         depends_on = list(user.depends_on)
     elif replace and not replacing:
@@ -234,6 +265,46 @@ def _decide_descriptive_fields(
             "depends_on": depends_on,
         }
     )
+
+
+def _raise_entity_value_type(column: ColumnProfile, user: ColumnSettings, entity_type: EntityType) -> NoReturn:
+    """Raise for an entity type the column's value type can't hold, saying how to make the column text."""
+    name = column.name
+    needs = " or ".join(sorted(v.value for v in ENTITY_VALUE_TYPES[entity_type] - {ValueType.EMPTY}))
+    what = (
+        f"entity_type is {entity_type.value}"
+        if user.entity_type != AUTO_STR
+        else f"the column was classified as {entity_type.value}"
+    )
+    if user.value_type != AUTO_STR:
+        why = f"data.columns.{name}.value_type is {column.value_type.value}"
+        fix = f"Set data.columns.{name}.value_type to text"
+    elif column.from_text:
+        why = f"value type detection read it as {column.value_type.value}"
+        fix = f"Set data.columns.{name}.value_type to text"
+    else:
+        why = f"the input stores it as {column.input_dtype}"
+        fix = (
+            f"Set data.columns.{name}.value_type: text, or load the column as text, for example with "
+            f"df[{name!r}].astype(str)"
+        )
+    change = "change entity_type" if user.entity_type != AUTO_STR else "set its entity_type"
+    raise ParameterError(
+        f"data.columns.{name}: {what}, which needs value type {needs}, but {why}. "
+        f"{fix}; or, if {entity_type.value} is wrong, {change} in data.columns"
+    )
+
+
+def _is_integer_mask_column(value_type: ValueType | str, entity_type: EntityType) -> bool:
+    """Return whether a column is INTEGER and its entity type's pattern is a character mask, as for an integer ID."""
+    return (
+        value_type == ValueType.INTEGER and ENTITY_BY_TYPE[entity_type].pattern_syntax is PatternSyntax.CHARACTER_MASK
+    )
+
+
+def _is_digit_mask(pattern: str) -> bool:
+    """Return whether a character mask writes only digits, such as ``######`` or ``10####``."""
+    return bool(pattern) and all(character == "#" or character.isdigit() for character in pattern)
 
 
 def _check_inferred_combinations(name: str, settings: ColumnSettings, user: ColumnSettings) -> None:
@@ -308,8 +379,10 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
     """Build the replacement engine's plan from resolved settings.
 
     The plan lists every column whose ``replace`` is true, in settings order, with its entity type,
-    pattern (TEXT and DATETIME columns only; an INTEGER or DECIMAL column's pattern is its number
-    format) and ``depends_on``. Each column a replaced column depends on gives its entity type and
+    pattern and ``depends_on``. An INTEGER or DECIMAL column's pattern is its number format, so
+    it goes to the plan only when it is a digits-only mask, such as ``######`` for an integer ID;
+    ``resolve_column_settings`` rejects any other mask on a replaced integer ID, so replacement
+    never writes a value the column's value type can't hold. Each column a replaced column depends on gives its entity type and
     its ``sampler_values``, which become the value mapping.
 
     Args:
@@ -335,6 +408,8 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
             column = settings[name]
             value_type = column.value_type
             pattern = column.pattern if value_type in (ValueType.TEXT, ValueType.DATETIME) else None
+            if _is_integer_mask_column(value_type, entity_types[name]) and _is_digit_mask(column.pattern or ""):
+                pattern = column.pattern  # an integer ID's digits-only mask, such as ######
             if pattern is not None and ENTITY_BY_TYPE[entity_types[name]].pattern_syntax is None:
                 pattern = None  # a DATETIME column's own date format, for an entity type that takes none
             depends_on = column.depends_on if isinstance(column.depends_on, list) else []

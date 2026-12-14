@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Mapping, Sequence
 
 import pandas as pd
@@ -17,13 +16,14 @@ from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.column_settings import (
     Classification,
     check_column_names,
+    columns_to_read_as_text,
     fill_allowed_values,
     replacement_plan,
     resolve_column_settings,
     with_sampler_values,
 )
 from nemo_safe_synthesizer.data_processing.dataset import computed_allowed_values, make_json_schema
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_as_text, read_columns
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_BOUNDS_KEY,
     DATETIME_PATTERNS_KEY,
@@ -53,7 +53,9 @@ def _resolve(
     classification: Classification | None = None,
     protected: frozenset[str] = frozenset(),
 ) -> tuple[pd.DataFrame, dict[str, ColumnSettings], DatasetProfile]:
+    """Read ``columns`` as ``_read`` does and resolve their settings, as ``resolve_columns`` does."""
     df, profile = _read(columns, raw)
+    df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, _settings(raw), classification))
     settings, decided = resolve_column_settings(
         profile, _settings(raw), classification=classification, protected_columns=protected
     )
@@ -179,17 +181,64 @@ class TestResolve:
         with pytest.raises(ParameterError, match="min_value is later than max_value"):
             _resolve({"visit": dates}, {"visit": {"min_value": "2024-02-01", "max_value": "01/31/2024"}})
 
-    def test_an_inferred_entity_type_the_value_type_forbids_becomes_other(self, caplog: pytest.LogCaptureFixture):
-        classification = Classification(entity_types={"age": EntityType.FIRST_NAME})
-        with caplog.at_level(logging.WARNING):
-            _, settings, _ = _resolve({"age": list(range(20))}, classification=classification)
-        assert settings["age"].value_type == ValueType.INTEGER
-        assert settings["age"].entity_type == EntityType.OTHER
-        assert settings["age"].replace is False
+    def test_a_column_read_from_text_becomes_text_when_its_entity_type_needs_it(self):
+        phones = [str(5551230000 + i) for i in range(20)]
+        classification = Classification(entity_types={"phone": EntityType.PHONE_NUMBER})
+        df, settings, profile = _resolve(
+            {"phone": phones, "zip": ["2139"] * 20}, {"zip": {"entity_type": "zipcode"}}, classification=classification
+        )
+        for name, written in (("phone", phones), ("zip", ["2139"] * 20)):
+            assert (settings[name].value_type, profile[name].value_type) == (ValueType.TEXT, ValueType.TEXT)
+            assert list(df[name]) == written
+        assert (settings["phone"].entity_type, settings["phone"].replace) == (EntityType.PHONE_NUMBER, True)
 
-    def test_a_set_entity_type_the_detected_value_type_forbids_is_a_config_error(self):
-        with pytest.raises(ParameterError, match="first_name.*read the column as integer"):
-            _resolve({"age": list(range(20))}, {"age": {"entity_type": "first_name"}})
+    def test_an_id_or_coded_gender_stays_integer(self):
+        classification = Classification(entity_types={"id": EntityType.UNIQUE_IDENTIFIER, "sex": EntityType.GENDER})
+        _, settings, _ = _resolve(
+            {"id": list(range(20)), "sex": [i % 2 for i in range(20)]}, classification=classification
+        )
+        assert settings["id"].value_type == settings["sex"].value_type == ValueType.INTEGER
+
+    def test_formatted_numbers_and_blanks_are_read_back_as_written(self):
+        text = pd.DataFrame({"phone": ["$1,234", "$56", ""] * 7})
+        df, profile = read_columns(text, from_text=True, locale="en_US")
+        assert profile["phone"].value_type == ValueType.INTEGER
+        df, profile = read_as_text(df, profile, ["phone"], locale="en_US")
+        assert profile["phone"].value_type == ValueType.TEXT and profile["phone"].pattern is None
+        assert df["phone"].tolist()[:2] == ["$1,234", "$56"] and pd.isna(df["phone"].iloc[2])
+        assert profile["phone"].stats is not None and profile["phone"].stats.null_count == 7
+
+    def test_a_value_type_the_user_set_is_not_changed(self):
+        classification = Classification(entity_types={"phone": EntityType.PHONE_NUMBER})
+        with pytest.raises(
+            ParameterError, match=r"phone\.value_type is integer\. Set data\.columns\.phone\.value_type to text"
+        ):
+            _resolve(
+                {"phone": [str(5551230000 + i) for i in range(20)]},
+                {"phone": {"value_type": "integer"}},
+                classification=classification,
+            )
+
+    def test_a_replaced_integer_id_takes_a_digits_only_mask(self):
+        ids = [str(10000 + i) for i in range(20)]
+        _, settings, _ = _resolve({"id": ids}, {"id": {"entity_type": "unique_identifier", "pattern": "######"}})
+        assert settings["id"].value_type == ValueType.INTEGER
+        assert [(c.column_name, c.pattern) for c in replacement_plan(settings).columns_to_replace] == [("id", "######")]
+
+    def test_a_mask_with_letters_on_a_replaced_integer_id_is_a_config_error(self):
+        with pytest.raises(ParameterError, match=r"pattern 'PT-######' writes more than digits.*value_type: text"):
+            _resolve(
+                {"id": [str(10000 + i) for i in range(20)]},
+                {"id": {"entity_type": "unique_identifier", "pattern": "PT-######"}},
+            )
+
+    def test_a_typed_column_its_entity_type_forbids_is_a_config_error(self):
+        # Falling back to entity type other would skip replacement and leave the real phone numbers in the data.
+        _, profile = read_columns(pd.DataFrame({"phone": [5551230000 + i for i in range(20)]}), from_text=False)
+        classification = Classification(entity_types={"phone": EntityType.PHONE_NUMBER})
+        assert columns_to_read_as_text(profile, {}, classification) == []
+        with pytest.raises(ParameterError, match=r"classified as phone_number.*stores it as int64.*astype\(str\)"):
+            resolve_column_settings(profile, {}, classification=classification)
 
     def test_a_set_pattern_on_an_inferred_other_column_is_a_config_error(self):
         with pytest.raises(ParameterError, match="takes no pattern.*entity_type was inferred as other"):

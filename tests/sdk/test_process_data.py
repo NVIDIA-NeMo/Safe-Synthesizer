@@ -499,6 +499,21 @@ class TestProcessDataPiiSeparation:
         assert saved is not None
         assert saved["patient_id"].value_type == ValueType.INTEGER
 
+    @patch("nemo_safe_synthesizer.pii_replacer.TabularPiiReplacer")
+    @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
+    def test_process_data_rejects_a_mask_an_integer_id_cant_hold_before_replacing(
+        self, mock_preflight, mock_replacer_cls, fixture_workdir: Workdir
+    ) -> None:
+        original_df = pd.DataFrame({"patient_id": [str(10000 + i) for i in range(12)]})
+        builder = SafeSynthesizer(
+            config=_rules_only_config({"patient_id": {"entity_type": "unique_identifier", "pattern": "PT-######"}}),
+            workdir=fixture_workdir,
+        ).with_data_source(original_df)
+
+        with pytest.raises(ParameterError, match="pattern 'PT-######' writes more than digits"):
+            builder.process_data()
+        mock_replacer_cls.assert_not_called()
+
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
     @patch("nemo_safe_synthesizer.config.autoconfig.AutoConfigResolver")

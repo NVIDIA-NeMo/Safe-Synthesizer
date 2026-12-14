@@ -30,7 +30,6 @@ from ..data_processing.dataset_profile import (
     apply_value_types,
     convert_replaced_columns,
     datetimes_to_text,
-    finalize_profile,
     format_for_output,
     read_saved_profile,
     restore_input_dtypes,
@@ -761,6 +760,7 @@ class SafeSynthesizer(ConfigBuilder):
             use_llm=False if check_only else None,
             inference=self._inference,
         )
+        self._data_source = resolved.df
         self._dataset_profile = resolved.profile
         self._replacement_plan = resolved.plan
         self._pii_plan_source = "auto_discovery" if resolved.used_llm else "provided"
@@ -790,40 +790,6 @@ class SafeSynthesizer(ConfigBuilder):
             f"The time-series timestamp column {name!r} holds {column.value_type.value}, not dates or numbers: no "
             "single date format reads every value. Set its pattern in data.columns, such as "
             f"data.columns.{name}.pattern: '%Y-%m-%d %H:%M:%S', or clean the values that don't match"
-        )
-
-    def _refinalize_profile(self) -> None:
-        """Set the column flags again after replacement changed some columns' value types.
-
-        Flags the user left ``auto`` are decided again from the new value types, and written back to ``data.columns``.
-        """
-        if self._dataset_profile is None or self._nss_config is None:
-            return
-        user = self._user_column_settings or {}
-        settings = self._nss_config.data.columns
-        inputs = {
-            name: column.model_copy(
-                update={
-                    "pattern": AUTO_STR,
-                    "categorical": (user.get(name) or ColumnSettings()).categorical,
-                    "evaluate_quality": (user.get(name) or ColumnSettings()).evaluate_quality,
-                }
-            )
-            for name, column in settings.items()
-        }
-        self._dataset_profile = finalize_profile(self._dataset_profile, settings=inputs)
-        self._set_column_settings(
-            {
-                name: column.model_copy(
-                    update={
-                        "categorical": self._dataset_profile[name].categorical,
-                        "evaluate_quality": self._dataset_profile[name].evaluate_quality,
-                    }
-                )
-                if name in self._dataset_profile
-                else column
-                for name, column in settings.items()
-            }
         )
 
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
