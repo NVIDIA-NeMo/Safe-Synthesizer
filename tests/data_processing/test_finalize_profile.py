@@ -120,8 +120,7 @@ class TestCategorical:
         assert not _finalize({"empty": [None] * 100})["empty"].categorical
 
     def test_free_text_is_never_categorical(self):
-        notes = ["the patient said the visit went well", "the patient asked for a second opinion"] * 50
-        profile = _finalize({"notes": notes})
+        profile = _finalize({"notes": NOTES})
         assert profile["notes"].entity_type == "free_text"
         assert not profile["notes"].categorical
 
