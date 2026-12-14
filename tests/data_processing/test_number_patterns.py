@@ -38,6 +38,9 @@ class TestDetectNumberPattern:
             (["1.5E10", "2.0E12"], "0.0E0", False),  # two-digit exponents aren't padding
             (["1E-307", "2E1"], "0E0", False),  # the smallest size allowed
             (["€5", "€10.25"], "€0.00", False),
+            (["163.1 lbs", "5 lbs"], "0.0' lbs'", False),  # a unit
+            (["12 kg", "1,234,567 kg"], "#,##0' kg'", True),
+            (["3 years", "10 years"], "0' years'", True),
         ],
     )
     def test_english_patterns(self, values: list[str], pattern: str, is_integer: bool) -> None:
@@ -60,6 +63,10 @@ class TestDetectNumberPattern:
         [
             ["Q1", "Q2"],  # a code, not a currency
             ["Room 5", "Room 12"],
+            ["12B", "5B"],  # letters right after the number are a code, not a unit
+            ["5 lbs", "2 kg"],  # mixed units
+            ["5 sq ft", "6 sq ft"],  # more than one word
+            ["5 lbs.", "6 lbs."],  # not only letters
             ["1,234", "5,678"],  # 1234 in English, 1.234 in German
             ["$5", "USD 5"],  # mixed formats
             ["1,23", "4"],  # separators don't split thousands

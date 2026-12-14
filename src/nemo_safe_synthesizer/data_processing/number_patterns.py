@@ -7,7 +7,8 @@ It also reads formatted numbers such as ``$1,234.50``, ``12%`` and ``(5.00)``: v
 detection (``dataset_profile.read_columns``) tries ``detect_number_pattern`` on a column of raw
 text before it falls back to TEXT. A column qualifies when every non-empty value is a number with
 the same prefix and suffix, which may be a currency sign or code (``$``, ``€``, ``USD``) or a
-percent sign, optionally with thousands separators, accounting negatives in parentheses, or
+percent sign, and the suffix may also be one word after a space, such as the unit in
+``163.1 lbs``. Numbers may have thousands separators, accounting negatives in parentheses, or
 scientific notation (``1.5E3``, ``1.23E+05`` or ``1.5e3``), and when writing each number back in
 the column's format gives its original text, apart from added trailing zeros. Every number must
 also fit in ``Float64``: at most 15 significant digits, and no smaller than 1E-307 or larger than
@@ -264,12 +265,15 @@ def _detect_with(values: list[str], locale: Locale) -> DetectedNumbers | None:
 
 
 def _shared_affixes(parts: pd.DataFrame) -> tuple[str, str] | None:
-    """Return the prefix and suffix every value has, or None if they differ or aren't a currency or percent."""
+    """Return the prefix and suffix every value has, or None if they differ or could be part of a code.
+
+    A prefix may be a currency or percent sign. A suffix may also be a unit, as in ``163.1 lbs``.
+    """
     prefix, suffix = parts["prefix"].fillna(""), parts["suffix"].fillna("")
     if prefix.nunique() != 1 or suffix.nunique() != 1:
-        return None  # mixed formats, such as $5 next to USD 5
-    if not (_is_number_affix(prefix.iloc[0]) and _is_number_affix(suffix.iloc[0])):
-        return None  # a code such as Q1 or Room 5 is text, not a number
+        return None  # mixed formats, such as $5 next to USD 5, or 5 lbs next to 5 kg
+    if not (_is_number_affix(prefix.iloc[0]) and (_is_number_affix(suffix.iloc[0]) or _is_unit(suffix.iloc[0]))):
+        return None  # a code such as Q1, Room 5 or 12B is text, not a number
     return prefix.iloc[0], suffix.iloc[0]
 
 
@@ -342,6 +346,16 @@ def _is_number_affix(text: str) -> bool:
     if all(unicodedata.category(char) == "Sc" for char in stripped):
         return True
     return stripped in _currency_codes()
+
+
+def _is_unit(text: str) -> bool:
+    """Return whether a suffix is one word of letters after a space, such as the unit `` lbs`` or `` kg``.
+
+    No list of units decides, since data writes units its own way: Unicode CLDR writes pounds
+    ``lb``, never ``lbs``. Codes stay text: a word before the number, as in ``Room 5``, is never a
+    unit, and neither are letters right after it, as in ``12B``.
+    """
+    return text[:1].isspace() and text.strip().isalpha()
 
 
 @lru_cache(maxsize=1)

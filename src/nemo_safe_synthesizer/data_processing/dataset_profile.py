@@ -38,7 +38,7 @@ date are ignored. The first rule that matches wins:
   date 1900-01-01, which the pattern never writes and ``restore_input_dtypes`` drops by giving
   Python ``time`` values. All-digit values such as ``20240115`` never match.
 - ``INTEGER`` or ``DECIMAL`` again: every value is a formatted number, such as ``$1,234.50``,
-  ``12%`` or ``(5.00)``, that one Unicode (LDML) number pattern writes back exactly (see
+  ``12%``, ``(5.00)`` or ``163.1 lbs``, that one Unicode (LDML) number pattern writes back exactly (see
   ``number_patterns``). The pattern, such as ``$#,##0.00``, is saved; whole numbers written with
   no decimals are INTEGER, and percentages are stored as fractions, so ``12%`` is 0.12.
 - ``TEXT``: anything else.
