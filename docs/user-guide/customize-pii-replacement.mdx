@@ -311,6 +311,22 @@ data:
         Black or African American: [black]
 ```
 
+A gender or ethnicity column stored as integers, such as `0` and `1`, holds
+codes whose meaning can't be inferred, so neither the built-in spellings nor
+the LLM map them. With PII replacement on, such a column must set
+`sampler_values`, whether or not another column depends on it; otherwise the
+run stops before replacement. Quote the codes, because `sampler_values` keys
+are text:
+
+```yaml
+data:
+  columns:
+    sex:
+      sampler_values:
+        "0": [male]
+        "1": [female]
+```
+
 Each list allows any of the sampler values it names. Gender values are `female`
 and `male` for every sampler; Nemotron-Personas also accepts its locale's own
 words, such as `femme` in `fr_FR`. Ethnicity values exist only in
