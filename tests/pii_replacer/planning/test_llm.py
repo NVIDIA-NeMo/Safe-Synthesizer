@@ -27,7 +27,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiReplacementPlan,
     is_columns_to_replace_type,
 )
-from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
+from nemo_safe_synthesizer.data_processing.column_settings import Classification, replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
@@ -119,13 +119,13 @@ class FixedEnhancer(PlanEnhancer):
     def __init__(self, plan: PiiReplacementPlan) -> None:
         self.plan = plan
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
         found: dict[str, EntityType] = {}
         for spec in self.plan.columns_to_replace:
             found.setdefault(spec.column_name, spec.entity_type)
             for dependency in spec.depends_on:
                 found.setdefault(dependency.column_name, dependency.entity_type)
-        return found
+        return Classification(entity_types=found)
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
         return self.plan
@@ -153,12 +153,14 @@ def resolve_plan(
             protected_columns=protected,
         )
     )
-    entity_types = {str(name): answers.get(str(name)) or EntityType.OTHER for name in dataframe.columns}
+    entity_types = {str(name): answers.entity_types.get(str(name), EntityType.OTHER) for name in dataframe.columns}
+    # An ID or free-text column the LLM found isn't about people is kept, as column settings decide.
+    kept = {name for name, value in answers.replace.items() if not value}
     plan = PiiReplacementPlan(
         columns_to_replace=[
             PiiColumnPlan(column_name=name, entity_type=entity_type)
             for name, entity_type in entity_types.items()
-            if is_columns_to_replace_type(entity_type) and name not in protected
+            if is_columns_to_replace_type(entity_type) and name not in protected | kept
         ]
     )
     targets = [spec.column_name for spec in plan.columns_to_replace]
@@ -195,12 +197,22 @@ def _classifications(
     *,
     patterns: Mapping[str, str] | None = None,
     pattern_responses: Sequence[str | Exception] = (),
+    replace: Mapping[str, bool] | None = None,
 ) -> ClassificationScript:
-    """Script a classification reply and the patterns its batch's patterns request returns."""
+    """Script a classification reply and the patterns its batch's patterns request returns.
+
+    ``replace`` gives the model's answer for the columns it names; the others answer without the key.
+    """
+    replace = replace or {}
     response = json.dumps(
         {
             "classifications": [
-                {"column_name": column, "entity_type": entity_type} for column, entity_type in entities.items()
+                {
+                    "column_name": column,
+                    "entity_type": entity_type,
+                    **({"replace": replace[column]} if column in replace else {}),
+                }
+                for column, entity_type in entities.items()
             ]
         }
     )
@@ -253,9 +265,9 @@ class TestClassificationBatching:
         captured: list[PlanDiscoveryInput] = []
 
         class CapturingClassifier(PlanEnhancer):
-            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
                 captured.append(discovery_input)
-                return {}
+                return Classification()
 
             def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
                 return completion.plan
@@ -601,7 +613,7 @@ class TestLLMPlanEnhancer:
             [_classifications({"dob": "date_of_birth", "customer_id": "unique_identifier"})]
         )
 
-        entity_types = enhancer.classify(
+        classified = enhancer.classify(
             PlanDiscoveryInput(
                 dataframe=dataframe,
                 profile=profile,
@@ -632,7 +644,10 @@ class TestLLMPlanEnhancer:
                 "samples": ["1001", "1002"],
             },
         ]
-        assert entity_types == {"dob": EntityType.DATE_OF_BIRTH, "customer_id": EntityType.UNIQUE_IDENTIFIER}
+        assert classified.entity_types == {
+            "dob": EntityType.DATE_OF_BIRTH,
+            "customer_id": EntityType.UNIQUE_IDENTIFIER,
+        }
 
     def test_only_the_columns_to_classify_are_sent(self) -> None:
         dataframe, profile = read_columns(
@@ -643,7 +658,7 @@ class TestLLMPlanEnhancer:
         }
         enhancer, transport = _enhancer([_classifications({"name": "full_name"})])
 
-        entity_types = enhancer.classify(
+        classified = enhancer.classify(
             PlanDiscoveryInput(
                 dataframe=dataframe,
                 profile=profile,
@@ -657,7 +672,57 @@ class TestLLMPlanEnhancer:
         assert [column["column_name"] for column in json.loads(transport.calls[0][0][1]["content"])["columns"]] == [
             "name"
         ]
-        assert entity_types == {"name": EntityType.FULL_NAME}
+        assert classified.entity_types == {"name": EntityType.FULL_NAME}
+
+    def test_replace_answers_are_kept_for_id_and_free_text_columns(self) -> None:
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "patient_id": ["P1", "P2"],
+                    "receipt_number": ["R1", "R2"],
+                    "notes": ["Ada called about her visit", "Grace asked for a refill today"],
+                    "description": ["A soft cotton shirt with long sleeves", "A blue wool hat for cold days"],
+                    "user_email": ["ada@example.com", "grace@example.com"],
+                }
+            ),
+            from_text=True,
+        )
+        names = list(dataframe.columns)
+        rules = {name: EntityType.OTHER for name in names}
+        enhancer, _ = _enhancer(
+            [
+                _classifications(
+                    {
+                        "patient_id": "unique_identifier",
+                        "receipt_number": "unique_identifier",
+                        "notes": "free_text",
+                        "description": "free_text",
+                        "user_email": "email",
+                    },
+                    replace={
+                        "patient_id": True,
+                        "receipt_number": False,
+                        "notes": True,
+                        "description": False,
+                        "user_email": False,
+                    },
+                )
+            ]
+        )
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+                classify=frozenset(names),
+            )
+        )
+
+        # An answer for another entity type, such as the email's, is ignored.
+        assert classified.replace == {"patient_id": True, "receipt_number": False, "notes": True, "description": False}
 
     def test_types_and_patterns_are_separate_requests(self) -> None:
         dataframe = pd.DataFrame(
@@ -685,11 +750,12 @@ class TestLLMPlanEnhancer:
             "ssn": None,
         }
         type_messages, type_model = transport.calls[0]
-        assert "NSS decides on its own which columns to replace" in type_messages[0]["content"]
+        assert "for IDs and free text, whether it is about people" in type_messages[0]["content"]
         # The classification request asks for no patterns; that is the patterns request's job.
         assert set(type_model.model_json_schema()["$defs"]["_ProposedClassification"]["properties"]) == {
             "column_name",
             "entity_type",
+            "replace",
         }
         type_payload = json.loads(type_messages[1]["content"])
         assert all(

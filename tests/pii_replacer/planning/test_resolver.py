@@ -20,7 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
+from nemo_safe_synthesizer.data_processing.column_settings import Classification, replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings
@@ -50,19 +50,21 @@ class ScriptedClassifier(PlanEnhancer):
         plan: PiiReplacementPlan | None = None,
         *,
         servers: list[FakeLocalServer] | None = None,
+        replace: Mapping[str, bool] | None = None,
     ) -> None:
         self.entity_types = dict(entity_types or {})
+        self.replace = dict(replace or {})
         self.plan = plan or PiiReplacementPlan()
         self.servers = servers
         self.inputs: list[PlanDiscoveryInput] = []
         self.completions: list[PlanCompletion] = []
         self.running_during: dict[str, bool] = {}
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
         self.inputs.append(discovery_input)
         if self.servers:
             self.running_during["classify"] = self.servers[-1].running
-        return dict(self.entity_types)
+        return Classification(entity_types=self.entity_types, replace=self.replace)
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
         self.completions.append(completion)
@@ -103,7 +105,7 @@ class RecordingMapper:
 
 
 class FailingClassifier(PlanEnhancer):
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
         raise AssertionError("LLM classification must not run")
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -627,7 +629,7 @@ class TestResolveColumnsWithLocalServer:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         class BrokenClassifier(PlanEnhancer):
-            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
                 raise RuntimeError("inference failed")
 
             def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -830,3 +832,68 @@ class TestIntegerCodes:
         resolved = resolve_columns(dataframe, _profile(dataframe), config)
 
         assert resolved.settings["sex"].sampler_values == "auto"
+
+
+class TestReplaceWhenPersonal:
+    """For an ID or free-text column whose replace is auto, LLM classification decides whether it is about people."""
+
+    @staticmethod
+    def _dataframe() -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "patient_id": ["P1", "P2", "P3"],
+                "receipt_number": ["R1", "R2", "R3"],
+                "notes": ["Ada called about her visit", "Grace asked for a refill", "Alan missed his appointment"],
+                "description": ["A soft cotton shirt", "A blue wool hat for winter", "A pair of red running shoes"],
+            }
+        )
+
+    def test_the_llm_answer_is_replace_unless_the_user_set_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        dataframe = self._dataframe()
+        classifier = ScriptedClassifier(
+            {
+                "patient_id": EntityType.UNIQUE_IDENTIFIER,
+                "receipt_number": EntityType.UNIQUE_IDENTIFIER,
+                "notes": EntityType.FREE_TEXT,
+                "description": EntityType.FREE_TEXT,
+            },
+            replace={"patient_id": True, "receipt_number": False, "notes": True, "description": False},
+        )
+        config = _config({"description": {"replace": True}})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config, enhancer=classifier)
+
+        assert {name: column.replace for name, column in resolved.settings.items()} == {
+            "patient_id": True,
+            "receipt_number": False,
+            "notes": True,
+            "description": True,
+        }
+        assert sorted(_targets(replacement_plan(resolved.settings))) == ["description", "notes", "patient_id"]
+        kept_logs = [record for record in caplog.records if "don't identify or describe people" in record.getMessage()]
+        assert [getattr(record, "columns", None) for record in kept_logs] == [["receipt_number"]]
+        llm_replace = {
+            getattr(record, "column", None): getattr(record, "llm_replace", None)
+            for record in caplog.records
+            if hasattr(record, "llm_replace")
+        }
+        assert llm_replace == {"patient_id": True, "receipt_number": False, "notes": True, "description": False}
+
+    def test_an_answer_for_a_column_that_ends_up_other_is_ignored(self) -> None:
+        # A row counter isn't sent to the LLM, so it keeps the rules' answer and gets no replace answer.
+        dataframe = pd.DataFrame({"Unnamed: 0": [2, 0, 1], "name": ["Ada", "Grace", "Alan"]})
+        classifier = ScriptedClassifier({"Unnamed: 0": EntityType.UNIQUE_IDENTIFIER}, replace={"Unnamed: 0": True})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["Unnamed: 0"].entity_type == EntityType.OTHER
+        assert resolved.settings["Unnamed: 0"].replace is False
+
+    def test_without_the_llm_id_and_free_text_columns_are_replaced(self) -> None:
+        dataframe = self._dataframe()
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False))
+
+        assert resolved.settings["receipt_number"].entity_type == EntityType.UNIQUE_IDENTIFIER
+        assert resolved.settings["receipt_number"].replace is True

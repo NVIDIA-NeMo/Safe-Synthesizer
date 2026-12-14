@@ -184,9 +184,10 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Whether PII replacement replaces the column, or rewrites the PII in a free_text column. auto "
-            "follows the entity type: names and contact details are replaced; gender, city, state and "
-            "other context columns are kept. replace_pii: null skips replacement and leaves this "
-            "field as written."
+            "follows the entity type: names and contact details are replaced; gender, city, state and other "
+            "context columns are kept. For unique_identifier and free_text, LLM classification decides whether "
+            "the column identifies or describes people, and only those are replaced; without the LLM, all are. "
+            "replace_pii: null skips replacement and leaves this field as written."
         ),
     )
     evaluate_quality: AutoBoolParam = Field(
