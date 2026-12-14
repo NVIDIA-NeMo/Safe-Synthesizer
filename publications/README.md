@@ -1,0 +1,31 @@
+# NeMo Safe Synthesizer Publications and Press
+
+This page lists public papers and press coverage about NeMo Safe Synthesizer. Each section lists items with the newest first. To cite the software itself, see [CITATION.md](../CITATION.md).
+
+## Papers
+
+### NeMo Safe Synthesizer: Multimodal Synthetic Time Series Generation for Sensitive Data
+
+Sean T. Yang, Nina Xu, Marjan Emadi, Alexa Haushalter, Aaron Gonzales, Matthew Kornfield, Kendrick Boyd, and Maarten Van Segbroeck
+
+<details>
+<summary>[To appear in IAAI-27] [<a href="https://arxiv.org/abs/XXXX.XXXXX">arXiv</a>] [BibTeX]</summary>
+
+```bibtex
+@inproceedings{yang2027nemo,
+  title     = {{NeMo Safe Synthesizer}: Multimodal Synthetic Time Series Generation for Sensitive Data},
+  author    = {Yang, Sean T. and Xu, Nina and Emadi, Marjan and Haushalter, Alexa and Gonzales, Aaron and Kornfield, Matthew and Boyd, Kendrick and Van Segbroeck, Maarten},
+  booktitle = {Proceedings of the Innovative Applications of Artificial Intelligence Conference (IAAI-27)},
+  year      = {2027}
+}
+```
+
+</details>
+
+## Press and announcements
+
+### SoftBank Corp. Develops Synthetic Data Generation Pipeline to Enable Secure Training for its Large Telecom Model
+
+SoftBank Corp.
+
+[Press release, March 2026] [[Link](https://www.softbank.jp/en/corp/news/press/sbkk/2026/20260317_01/)]
