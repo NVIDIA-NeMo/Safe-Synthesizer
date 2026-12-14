@@ -457,7 +457,7 @@ NAME_RULES: tuple[NameRule, ...] = (
     NameRule(
         EntityType.PHONE_NUMBER,
         _TEXT_OR_INTEGER,
-        words=frozenset({"phone", "mobile", "telephone", "fax"}),
+        words=frozenset({"phone", "mobile", "cell", "telephone", "fax"}),
         shape=_is_phone_number,
     ),
     NameRule(
