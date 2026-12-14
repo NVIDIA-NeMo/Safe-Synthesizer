@@ -123,6 +123,7 @@ __all__ = [
     "ColumnProfile",
     "DatasetProfile",
     "MissingText",
+    "REPLACED_WHEN_PERSONAL",
     "apply_value_types",
     "build_profile",
     "convert_replaced_columns",
@@ -626,6 +627,15 @@ def finalize_profile(
         )
         columns.append(decided.model_copy(update={"evaluate_quality": evaluate}))
     return profile.model_copy(update={"columns": columns})
+
+
+REPLACED_WHEN_PERSONAL = frozenset({EntityType.UNIQUE_IDENTIFIER, EntityType.FREE_TEXT})
+"""Entity types whose columns are replaced only when they identify or describe people.
+
+An ID may be a person's or a record's, such as an order or receipt number, and free text may or
+may not mention people. For these columns, when ``replace`` is ``auto``, LLM classification
+decides it; without LLM classification they are replaced, as ``is_columns_to_replace_type`` says.
+"""
 
 
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tuple[pd.DataFrame, DatasetProfile]:
