@@ -67,8 +67,9 @@ collect_py_files() {
         done
     fi
 
-    # Like .ipynb files, Jupytext tutorial sources contain notebook cells.
-    # Keep their formatting and interactive semantics intact.
+    # TODO: Temporary exclusion for Jupytext tutorial sources to reduce
+    # diff for making Jupytext files authoritative. Remove in separate
+    # PR that formats and tidies up the Jupytext .py sources.
     local -a lintable_files=()
     local file
     for file in "${PY_FILES[@]}"; do
