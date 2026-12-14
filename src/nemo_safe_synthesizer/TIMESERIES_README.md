@@ -119,7 +119,6 @@ Additional generation parameters in `src/nemo_safe_synthesizer/config/generate.p
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `enforce_timeseries_fidelity` | `bool` | `False` | When enabled, enforces strict time series ordering, intervals, and start/end times during generation for consistent time intervals. |
 | `invalid_fraction_threshold` | `float` | `0.95` | Threshold for invalid record fraction. Groups fail after `patience` consecutive batches exceeding this threshold. |
 | `patience` | `int` | `1` | Number of consecutive batches with high invalid fraction before a group fails. |
 | `num_records` | `int` | - | Target number of records (used for progress tracking, not to limit generation in time-series mode). |
@@ -546,7 +545,6 @@ data:
       pattern: "%Y-%m-%d %H:%M:%S"     # Optional; detected when one format reads every value
 
 generation:
-  enforce_timeseries_fidelity: true
   invalid_fraction_threshold: 0.95
   num_records: 1000
   patience: 1

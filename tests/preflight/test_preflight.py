@@ -29,7 +29,7 @@ from nemo_safe_synthesizer.config.evaluate import (
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
+from nemo_safe_synthesizer.config.training import Quantization, TrainingHyperparams
 from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
@@ -176,7 +176,7 @@ class TestVRAMHeadroomCheck:
     def test_ample_vram_is_silent(self, default_config):
         """Same config on an 80 GiB GPU must not warn (bf16 ~15 GiB base + overhead).
 
-        The default config has quantize_model=False, so bytes_per_base_weight is
+        The default config has quantization=none, so bytes_per_base_weight is
         2.0 (bf16) and the ~8B base weights estimate ~15 GiB; 80 GiB leaves ample
         headroom for both the low_vram warning and the hard-fail threshold.
         """
@@ -228,8 +228,8 @@ class TestVRAMHeadroomCheck:
         assert any(i.code == expected_code and i.severity == expected_severity for i in issues)
         assert not any(i.code == opposite_code for i in issues)
 
-    @pytest.mark.parametrize("quantization_scheme", (QuantizationScheme.BNB_4BIT, QuantizationScheme.BNB_8BIT))
-    def test_quantized_load_can_reduce_full_vram_check_below_warning(self, default_config, quantization_scheme):
+    @pytest.mark.parametrize("quantization", (Quantization.BNB_4BIT, Quantization.BNB_8BIT))
+    def test_quantized_load_can_reduce_full_vram_check_below_warning(self, default_config, quantization):
         """Runtime quantization settings affect the complete VRAM preflight path."""
         metadata = self._metadata(autoconfig=self._autoconfig())
         fake_props = MagicMock(total_memory=14 * 1024**3)
@@ -238,10 +238,9 @@ class TestVRAMHeadroomCheck:
             patch("nemo_safe_synthesizer.llm.utils.get_max_vram", return_value={0: 1.0}),
             patch("torch.cuda.get_device_properties", return_value=fake_props),
         ):
-            default_config.training.quantize_model = True
-            default_config.training.quantization_scheme = quantization_scheme
+            default_config.training.quantization = quantization
             quantized_issues = VRAMHeadroomCheck().run(make_ctx(config=default_config, metadata=metadata))
-            default_config.training.quantize_model = False
+            default_config.training.quantization = Quantization.NONE
             unquantized_issues = VRAMHeadroomCheck().run(make_ctx(config=default_config, metadata=metadata))
 
         assert not any(i.code in {"low_vram", "vram_exceeds_capacity"} for i in quantized_issues)
@@ -297,21 +296,11 @@ class TestVRAMHeadroomCheck:
         n, method = result
         assert method == "approximate"
         assert n > 7e9  # Llama-3-8B shape ~8B params
-        default_config.training.quantize_model = False
+        default_config.training.quantization = Quantization.NONE
         bpw_unquantized = bytes_per_base_weight(default_config.training)
-        default_config.training.quantize_model = True
-        default_config.training.quantization_scheme = QuantizationScheme.BNB_4BIT
+        default_config.training.quantization = Quantization.BNB_4BIT
         bpw_quantized = bytes_per_base_weight(default_config.training)
         assert bpw_unquantized > bpw_quantized
-
-    def test_qlora_peft_label_without_quantize_model_uses_unquantized_base_weights(self, default_config):
-        """Only quantize_model controls k-bit base-weight memory."""
-        from nemo_safe_synthesizer.preflight.checks.environment import bytes_per_base_weight
-
-        default_config.training.peft_implementation = "QLORA"
-        default_config.training.quantize_model = False
-
-        assert bytes_per_base_weight(default_config.training) == 2.0
 
     def test_vram_component_estimate_falls_back_without_activation_shape(self, default_config):
         from nemo_safe_synthesizer.preflight.checks.environment import estimate_training_vram_components

@@ -99,13 +99,12 @@ def test_subsample_columns_keeps_training_column_order(target_column_count):
     test = pd.DataFrame({col: [1, 2] for col in sorted(columns)})
 
     training, synthetic, test = EvaluationDatasets.subsample_columns(
-        training, synthetic, test, target_column_count=target_column_count, mandatory_columns=["omega"]
+        training, synthetic, test, target_column_count=target_column_count
     )
 
     selected = list(training.columns)
     assert selected == [col for col in columns if col in selected]
     assert len(selected) == min(target_column_count, len(columns))
-    assert "omega" in selected
     assert list(synthetic.columns) == selected
     assert test is not None
     assert list(test.columns) == [col for col in columns if col in set(test.columns)]
@@ -133,12 +132,11 @@ def test_subsample_columns_keeps_holdout_in_sync_with_sampled_columns():
     test = pd.DataFrame([range(11)], columns=[*columns, "holdout_only"])
 
     training_out, synthetic_out, test_out = EvaluationDatasets.subsample_columns(
-        training, synthetic, test, target_column_count=4, mandatory_columns=["c0"]
+        training, synthetic, test, target_column_count=4
     )
 
     selected = list(training_out.columns)
     assert len(selected) == 4
-    assert "c0" in selected
     assert list(synthetic_out.columns) == selected
     assert test_out is not None
     assert list(test_out.columns) == selected

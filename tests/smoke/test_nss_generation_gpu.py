@@ -57,3 +57,19 @@ class TestNSSGenerationGPU:
             backend.generate()
         except GenerationError as exc:
             assert "generation stopped prematurely" in str(exc).lower(), f"Unexpected GenerationError: {exc}"
+
+
+def test_nss_generates_with_a_loftq_adapter(
+    _patch_attn_eager, fixture_base_smoke_config, fixture_gpu_smoke_df, tmp_path
+):
+    """VLLM loads the saved LoftQ adapter, of rank ``2 * lora_r``, on the unquantized model."""
+    config = fixture_base_smoke_config.with_config_patch(
+        {"training": {"quantization": "bnb-4bit", "peft_implementation": "loftq"}}
+    )
+    assert config.training.adapter_rank == 2 * config.training.lora_r
+    nss = SafeSynthesizer(config=config, save_path=tmp_path)
+    nss.with_data_source(fixture_gpu_smoke_df).process_data().train()
+    try:
+        nss.generate()
+    except GenerationError as exc:
+        assert "generation stopped prematurely" in str(exc).lower(), f"Unexpected GenerationError: {exc}"
