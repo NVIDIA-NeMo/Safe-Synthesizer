@@ -18,8 +18,9 @@ Do not remove legacy pages or MkDocs configuration during the migration.
 
 For tutorial notebooks, edit the Jupytext sources in `docs/notebook_source/`.
 Run `mise run notebooks:convert` and `mise run docs:fern:notebooks`, then review
-and commit the regenerated notebooks and MDX. Standalone maintainer/repository Markdown without an MDX counterpart
-does not need one. Do not update frozen release snapshots for routine changes.
+the generated pages and commit the runnable notebooks and any tracked MDX changes.
+Standalone maintainer/repository Markdown without an MDX counterpart does not
+need one. Do not update frozen release snapshots for routine changes.
 Verify both renderers with `mise run docs:build` and `mise run docs:fern:check`.
 See [the migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-update-both-formats)
 for the full authoring and cutover workflow. Keep this requirement until cutover

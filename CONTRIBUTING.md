@@ -614,8 +614,8 @@ All mise tasks check the entire project. Pre-commit scopes checks to staged file
 
 > Documentation migration in progress: update paired `docs/**/*.md` and
 > `docs/**/*.mdx` pages together in every documentation change. They do not sync
-> automatically. For notebooks, edit `docs/notebook_source/*.py` and regenerate
-> the runnable notebook and its MDX companion.
+> automatically. For notebooks, edit `docs/notebook_source/*.py` and use
+> `mise run notebooks:convert` to regenerate and commit the runnable notebook.
 > See [the documentation workflow](#adding-or-editing-a-page) before editing docs.
 
 During the Fern migration, every change to a paired documentation page must
@@ -708,13 +708,10 @@ for production publishing and instance setup.
 
 #### Notebooks and visual review
 
-Author tutorials in the Jupytext sources under `docs/notebook_source/`.
-Run `mise run notebooks:convert` to update the checked-in runnable `.ipynb`
-files, then run `mise run docs:fern:notebooks` to update their static reading
-pages. Both commands run without executing notebook cells. Commit the
-source and its generated files together. CI checks notebook freshness with
-`mise run check:notebooks`. Check code formatting and notebook and dataset download
-links in the preview.
+Edit the tutorial's authoritative source and regenerate any checked-in
+artifacts. Run `mise run docs:fern:notebooks` to regenerate the static reading
+pages without executing cells. Review the rendered pages, including code
+formatting and notebook and dataset download links.
 
 Preview affected pages even when validation passes. Check cards, sidebar
 entries, tabs, admonitions, formulas, charts, Dev Notes bylines, and API symbol
@@ -758,9 +755,7 @@ All documentation lives under `docs/`. The structure follows the [Diataxis](http
    `docs/fern/versions/nightly.yml`, keeping display names and order aligned.
    Update links in both formats when changing a route. Retain the legacy sources
    and MkDocs configuration until the documented cutover and cleanup.
-3. For tutorial changes, edit the Jupytext source, then run
-   `mise run notebooks:convert` and `mise run docs:fern:notebooks`. Include
-   the regenerated notebook and MDX in the change.
+3. For tutorial changes, follow the [notebook workflow](#notebooks-and-visual-review).
    Do not edit generated notebook MDX directly. Standalone maintainer/repository
    Markdown without an MDX counterpart does not need a duplicate. Routine edits
    must not change frozen release snapshots.

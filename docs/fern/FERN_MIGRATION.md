@@ -51,9 +51,7 @@ Keep the content equivalent using each renderer's syntax.
 
 - New prose pages need both formats and matching navigation entries in
   `mkdocs.yml` and `docs/fern/versions/nightly.yml`.
-- For notebooks, edit `docs/notebook_source/*.py` and run
-  `mise run notebooks:convert` followed by `mise run docs:fern:notebooks`.
-  Review and commit the generated `.ipynb` and MDX files.
+- For tutorials, follow the [notebook workflow](../../CONTRIBUTING.md#notebooks-and-visual-review).
 - Standalone maintainer/repository Markdown, including this file, does not need
   an MDX counterpart. Do not update frozen release snapshots for routine changes.
 - Verify both renderers with `mise run docs:build` and
