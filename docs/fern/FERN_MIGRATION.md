@@ -38,9 +38,9 @@ team has confirmed the URLs and provisioned the preview token. Production
 publishing and frozen Fern release versions are not configured.
 
 The API Reference entry is omitted pending generated API pages; inline Python
-symbol names currently have no API links. Tutorial notebooks have static MDX
-companions, but their handling and rendering need further work. Historical
-versions remain on GitHub Pages.
+symbol names currently have no API links. Fern check, serve, and preview
+generate gitignored tutorial MDX from the runnable notebooks without executing
+cells or including saved outputs. Historical versions remain on GitHub Pages.
 
 ## Required during migration: update both formats
 
@@ -51,8 +51,7 @@ Keep the content equivalent using each renderer's syntax.
 
 - New prose pages need both formats and matching navigation entries in
   `mkdocs.yml` and `docs/fern/versions/nightly.yml`.
-- For notebooks, edit `.ipynb`, run `mise run docs:fern:notebooks`, and review
-  and include the generated MDX. Do not edit generated notebook MDX directly.
+- For tutorials, follow the [notebook workflow](../../CONTRIBUTING.md#notebooks-and-visual-review).
 - Standalone maintainer/repository Markdown, including this file, does not need
   an MDX counterpart. Do not update frozen release snapshots for routine changes.
 - Verify both renderers with `mise run docs:build` and

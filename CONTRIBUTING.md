@@ -705,14 +705,10 @@ for production publishing and instance setup.
 
 #### Notebooks and visual review
 
-Tutorial `.ipynb` files and their datasets remain the runnable sources. Their
-generated MDX companions provide static reading pages. The exporter does not
-execute cells and omits saved outputs. If a tutorial needs rendered outputs,
-agree on and review an export strategy before relying on them in the docs.
-
-After editing a notebook, run `mise run docs:fern:notebooks` and review the
-generated MDX diff. Check code formatting and notebook and dataset download
-links in the preview.
+Edit the tutorial's authoritative source and regenerate any checked-in
+artifacts. Run `mise run docs:fern:notebooks` to regenerate the static reading
+pages without executing cells. Review the rendered pages, including code
+formatting and notebook and dataset download links.
 
 Preview affected pages even when validation passes. Check cards, sidebar
 entries, tabs, admonitions, formulas, charts, Dev Notes bylines, and API symbol
@@ -756,8 +752,7 @@ All documentation lives under `docs/`. The structure follows the [Diataxis](http
    `docs/fern/versions/nightly.yml`, keeping display names and order aligned.
    Update links in both formats when changing a route. Retain the legacy sources
    and MkDocs configuration until the documented cutover and cleanup.
-3. For tutorial changes, edit the `.ipynb` source, run
-   `mise run docs:fern:notebooks`, and include the regenerated MDX in the change.
+3. For tutorial changes, follow the [notebook workflow](#notebooks-and-visual-review).
    Do not edit generated notebook MDX directly. Standalone maintainer/repository
    Markdown without an MDX counterpart does not need a duplicate. Routine edits
    must not change frozen release snapshots.
