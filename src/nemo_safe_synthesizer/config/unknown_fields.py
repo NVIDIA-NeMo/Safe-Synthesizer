@@ -34,14 +34,15 @@ def raise_if_removed_legacy_fields(
     """Raise when a mapping uses fields a model has explicitly retired or moved.
 
     A field in the model's ``moved_legacy_fields`` map raises an error that names each such field's new
-    place, all at once, so a user rewriting an old configuration sees every move together.
+    place, or says what replaced it, all at once, so a user rewriting an old configuration sees every change
+    together.
     """
     names = list(names)
     moved: Mapping[str, str] = getattr(model_type, "moved_legacy_fields", None) or {}
     if found_moved := sorted(name for name in names if name in moved):
         raise ParameterError(
-            "This configuration uses settings that moved in configuration schema_version 4, and NSS doesn't "
-            "translate them: "
+            "This configuration uses settings that moved or were removed in configuration schema_version 4, and NSS "
+            "doesn't translate them: "
             + "; ".join(moved[name] for name in found_moved)
             + ". See docs/user-guide/configuration.md#per-column-settings."
         )

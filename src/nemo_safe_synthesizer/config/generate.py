@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import (
@@ -279,15 +281,6 @@ class GenerateParameters(Parameters, BaseModel):
         default_factory=StructuredGenerationParameters,
     )
 
-    # TODO: We will merge this with `timestamp_validation_mode` described in the MR !5153
-    enforce_timeseries_fidelity: Annotated[
-        bool,
-        Field(
-            title="enforce_timeseries_fidelity",
-            description="Enforce time-series fidelity by enforcing order, intervals, start and end times of the records.",
-        ),
-    ] = False
-
     validation: ValidationParameters = Field(
         description="Validation parameters controlling validation logic and automatic fixes when parsing LLM output and converting to tabular data.",
         default_factory=ValidationParameters,
@@ -311,6 +304,14 @@ class GenerateParameters(Parameters, BaseModel):
             "structured_generation_backend",
             "structured_generation_schema_method",
             "structured_generation_use_single_sequence",
+        }
+    )
+    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            "enforce_timeseries_fidelity": (
+                "generation.enforce_timeseries_fidelity was removed; time-series generation always checks record "
+                "order, interval and time range"
+            )
         }
     )
     removed_legacy_fields_message: ClassVar[str] = (

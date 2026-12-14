@@ -91,7 +91,6 @@ def base_params():
             gradient_accumulation_steps=4,
             validation_ratio=0.0,
             pretrained_model="test-model",
-            quantize_model=False,
             lora_r=16,
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
