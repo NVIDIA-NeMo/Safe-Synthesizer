@@ -98,12 +98,12 @@ class SafeSynthesizerSummary(NSSBaseModel):
 
     text_semantic_similarity_score: float | None = Field(
         default=None,
-        description="Embedding-based semantic closeness between real and synthetic free-text columns.",
+        description="Embedding-based semantic closeness between real and synthetic text columns that aren't categorical; needs a holdout.",
     )
 
     text_structure_similarity_score: float | None = Field(
         default=None,
-        description="Jensen-Shannon divergence over sentence count, words-per-sentence, and characters-per-word distributions between real and synthetic free-text columns.",
+        description="Jensen-Shannon divergence over sentence count, words-per-sentence, and characters-per-word distributions between real and synthetic text columns that aren't categorical.",
     )
 
     autocorrelation_similarity_score: float | None = Field(

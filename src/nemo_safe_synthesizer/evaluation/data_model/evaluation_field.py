@@ -67,11 +67,11 @@ def field_type(column: ColumnProfile) -> FieldType:
 
     - ``EMPTY``: every value is missing.
     - ``OTHER``: the profile's ``evaluate_quality`` is false, so no quality metric scores it,
-      such as IDs, names and dates that aren't categorical. Changes in #867.
+      such as IDs and dates that aren't categorical.
     - ``CATEGORICAL``: categorical; metrics compare each value's share.
     - ``NUMERIC``: INTEGER or DECIMAL and not categorical; metrics compare histograms.
-    - ``TEXT``: TEXT and not categorical, which ``evaluate_quality`` allows only for free text;
-      scored by the text metrics. Changes in #867.
+    - ``TEXT``: TEXT and not categorical, such as free text, names, cities and ZIP codes; scored
+      by the text metrics.
     """
     if column.value_type == ValueType.EMPTY:
         return FieldType.EMPTY

@@ -593,10 +593,10 @@ def finalize_profile(
     The decisions read only the profile, which holds no data values.
 
     ``evaluate_quality`` is false for EMPTY columns, JSON columns (``holds_json``) that aren't
-    categorical, identifier-like columns (see ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are
-    neither categorical nor free text, and DATETIME columns that aren't categorical; true
-    otherwise. Replacement plays no part (see ``quality_skip_reason``).
-    The TEXT rule changes in #867.
+    categorical, identifier-like columns (see ``IDENTIFIER_ENTITY_TYPES``), and DATETIME columns
+    that aren't categorical; true otherwise, so every other TEXT column is scored: by value shares
+    when categorical, else by the text metrics. Replacement plays no part (see
+    ``quality_skip_reason``).
 
     Args:
         profile: The profile value type detection (``read_columns``) made of the data.
@@ -735,8 +735,10 @@ def quality_skip_reason(column: ColumnProfile) -> str | None:
     ``finalize_profile`` sets ``evaluate_quality`` to whether this returns ``None``, unless the
     column's settings set it. The first rule that matches gives the reason: EMPTY columns, JSON
     columns (``holds_json``) that aren't categorical, identifier-like columns (see
-    ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
-    DATETIME columns that aren't categorical. Replacement plays no part. The TEXT rule changes in #867.
+    ``IDENTIFIER_ENTITY_TYPES``), and DATETIME columns, time-only ones included, that aren't
+    categorical. Every other TEXT column is scored, by the text metrics when it isn't
+    categorical. Replacement plays no part: a replaced column is compared with the real training
+    values.
     """
     if column.value_type == ValueType.EMPTY:
         return "Every value is missing"
@@ -744,10 +746,8 @@ def quality_skip_reason(column: ColumnProfile) -> str | None:
         return "Holds JSON"
     if column.entity_type in IDENTIFIER_ENTITY_TYPES:
         return f"Identifier-like entity type: {column.entity_type.value}"
-    if column.value_type == ValueType.TEXT and not (column.categorical or column.entity_type == EntityType.FREE_TEXT):
-        return "Text that is neither categorical nor free text"
     if column.value_type == ValueType.DATETIME and not column.categorical:
-        return "Dates aren't scored unless the column is categorical"
+        return "Dates and times aren't scored unless the column is categorical"
     return None
 
 

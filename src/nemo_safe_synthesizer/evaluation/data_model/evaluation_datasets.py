@@ -110,7 +110,7 @@ class EvaluationDatasets(BaseModel):
         return self.get_columns_of_type({FieldType.CATEGORICAL})
 
     def get_text_columns(self) -> list[str]:
-        """Return the columns of field type ``TEXT``, which the text metrics score."""
+        """Return the TEXT columns that aren't categorical, which the text metrics score."""
         return self.get_columns_of_type({FieldType.TEXT})
 
     @model_validator(mode="after")
