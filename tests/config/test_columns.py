@@ -69,9 +69,10 @@ def test_a_rule_that_reads_an_auto_field_is_not_checked_yet():
     assert banned_combinations(ColumnSettings(categorical=True)) == []
 
 
-def test_bounds_on_a_replaced_column_follow_the_fake_values():
-    # A replaced INTEGER ID becomes text, so its measured string lengths aren't a banned combination.
-    ColumnSettings(value_type=ValueType.INTEGER, replace=True, min_str_length=6, max_str_length=9)
+def test_bounds_on_a_replaced_column_follow_its_value_type():
+    # Replacement keeps the value type, so a replaced INTEGER column's bounds are numbers like any other's.
+    with pytest.raises(ValidationError, match="min_str_length or max_str_length on a column with value_type integer"):
+        ColumnSettings(value_type=ValueType.INTEGER, replace=True, min_str_length=6, max_str_length=9)
 
 
 @pytest.mark.parametrize(

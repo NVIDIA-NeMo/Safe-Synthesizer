@@ -525,8 +525,10 @@ could be either, the column stays text. To read it as dates, set `data.locale`: 
 month first and `de_DE` day first. *Changes in #861.* If a column's dates have different UTC
 offsets, it also stays text.
 
-PII replacement never changes a column's type. A date column stays a date column and keeps its
-format. An integer column's replacement pattern must write integers, such as `######`.
+PII replacement never changes a column's type. A date column stays a date column, written in
+its own format. A replaced integer ID's `pattern` must be a mask of digits, such as `######`;
+a pattern such as `PT-######` on an integer column is an error before replacement starts. Set
+the column's `value_type: text` to replace its IDs with `PT-######`.
 
 #### Currency and formatted numbers
 
