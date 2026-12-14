@@ -159,9 +159,16 @@ another column's `depends_on`.
 | `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
-`other` means a column has no known meaning. A column the LLM classifies as an
-entity type its value type can't have, such as `first_name` for a column of
-numbers, keeps its value type and becomes `other`, with a warning.
+`other` means a column has no known meaning. Phone numbers, national IDs, card
+numbers and ZIP codes are codes, not quantities, so their columns are `text`.
+When classification gives a column of a CSV, read as numbers or dates, an
+entity type that needs `text`, such as `phone_number` for `5551234567`, the
+column is read as text instead. Classification never turns text into numbers
+or dates. A column whose `value_type` you set, or a typed column of a DataFrame
+or Parquet file, such as an `int64` phone column, is a configuration error
+instead: set its `value_type: text` in `data.columns`, or load it as text, for
+example with `df["phone"].astype(str)`. Making the column `other` would skip
+replacement and leave the real values in the data.
 
 ## Patterns
 

@@ -55,7 +55,12 @@ __all__ = [
 
 
 class ValueType(StrEnum):
-    """How a column's values are stored, set by value type detection. PII replacement never changes it."""
+    """How a column's values are stored, set by value type detection.
+
+    PII replacement never changes it. Classification can change it only to TEXT, for a column
+    whose value type was read from a CSV's text and whose entity type needs text, such as a
+    phone number read as INTEGER.
+    """
 
     TEXT = "text"
     """Anything else, such as codes, names and free text. Stored as Python strings."""
@@ -119,11 +124,11 @@ ENTITY_VALUE_TYPES: Mapping[EntityType, frozenset[ValueType]] = {
     EntityType.LAST_NAME: _TEXT,
     EntityType.FULL_NAME: _TEXT,
     EntityType.EMAIL: _TEXT,
-    EntityType.PHONE_NUMBER: _TEXT_OR_INTEGER,
+    EntityType.PHONE_NUMBER: _TEXT,
     EntityType.DATE_OF_BIRTH: _TEXT_OR_DATETIME,
     EntityType.STREET_ADDRESS: _TEXT,
-    EntityType.NATIONAL_ID: _TEXT_OR_INTEGER,
-    EntityType.CREDIT_DEBIT_CARD: _TEXT_OR_INTEGER,
+    EntityType.NATIONAL_ID: _TEXT,
+    EntityType.CREDIT_DEBIT_CARD: _TEXT,
     EntityType.API_KEY: _TEXT,
     EntityType.IPV4: _TEXT,
     EntityType.IPV6: _TEXT,
@@ -134,12 +139,17 @@ ENTITY_VALUE_TYPES: Mapping[EntityType, frozenset[ValueType]] = {
     EntityType.ETHNIC_BACKGROUND: _TEXT_OR_INTEGER,
     EntityType.CITY: _TEXT,
     EntityType.STATE: _TEXT,
-    EntityType.ZIPCODE: _TEXT_OR_INTEGER,
+    EntityType.ZIPCODE: _TEXT,
     EntityType.COUNTRY: _TEXT,
     EntityType.ORGANIZATION: _TEXT,
     EntityType.OTHER: frozenset(ValueType),
 }
-"""The value types each entity type allows. A ZIP code may be INTEGER when no value has a leading zero.
+"""The value types each entity type allows.
+
+A phone number, national ID, card number or ZIP code is a code, not a quantity, so it is TEXT
+even when every value is digits. An ID may be INTEGER, and gender and ethnic background may be
+coded as integers. A column whose value type was read from a CSV's text and left ``auto``
+becomes TEXT when its entity type needs it (see ``data_processing.column_settings``).
 
 No PII entity type allows NESTED: only ``other`` does, so a list or dict column is never replaced.
 """
@@ -445,7 +455,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         fields=("min_value", "max_value", "value_type"),
         applies=lambda s: (
             (s.min_value is not None or s.max_value is not None)
-            and s.replace is not True
             and s.value_type not in (ValueType.INTEGER, ValueType.DECIMAL, ValueType.DATETIME)
         ),
         explain=lambda s: (
@@ -457,9 +466,7 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         name="string_lengths_type",
         fields=("min_str_length", "max_str_length", "value_type"),
         applies=lambda s: (
-            (s.min_str_length is not None or s.max_str_length is not None)
-            and s.replace is not True
-            and s.value_type != ValueType.TEXT
+            (s.min_str_length is not None or s.max_str_length is not None) and s.value_type != ValueType.TEXT
         ),
         explain=lambda s: (
             f"min_str_length or max_str_length on a column with value_type {cast(str, s.value_type)}; they bound text"
@@ -468,8 +475,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
 )
 """Combinations of column settings that can't hold together.
 
-The bound rules skip replaced columns: their allowed values describe the fake values replacement
-writes, which can have another value type, as an INTEGER ID replaced with ``PT-123456`` becomes text.
 Each rule is checked once every field it reads holds a value. A combination the user sets in
 ``data.columns`` is a configuration error. One the automatic steps produce from a field the user
 left ``auto`` is handled where it is decided; see ``data_processing.column_settings``.

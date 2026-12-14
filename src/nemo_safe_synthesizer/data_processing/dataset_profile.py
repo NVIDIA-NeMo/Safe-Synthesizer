@@ -127,6 +127,7 @@ __all__ = [
     "missing_text_values",
     "quality_skip_reason",
     "read_columns",
+    "read_as_text",
     "read_saved_profile",
     "replaced_by_default",
     "restore_input_dtypes",
@@ -225,8 +226,9 @@ class ColumnProfile(BaseModel):
     name: str = Field(description="Column name.")
     value_type: ValueType = Field(
         description=(
-            "How the column's values are stored. Set by value type detection at load; changed only when PII "
-            "replacement rewrites the column, by fixed rules."
+            "How the column's values are stored. Set by value type detection at load; PII replacement never "
+            "changes it. Classification changes it only to TEXT, for a column read from text whose entity type "
+            "needs text, such as a phone number read as INTEGER."
         )
     )
     entity_type: EntityType = Field(
@@ -744,6 +746,37 @@ def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
             values = values.mask(values.isin(list(missing)), np.nan)
         result[name] = _convert(values, column)
     return result
+
+
+def read_as_text(
+    df: pd.DataFrame, profile: DatasetProfile, names: Collection[str], locale: str | None = None
+) -> tuple[pd.DataFrame, DatasetProfile]:
+    """Return ``df`` and ``profile`` with each column in ``names`` made a TEXT column of the text the input wrote.
+
+    For columns whose value type was read from text (``from_text``) and whose entity type needs
+    text, such as a phone number ``5551234567`` read as INTEGER. Each value is written back with
+    the column's pattern, which value type detection checked prints every value as the input
+    wrote it, so ``5551234567`` and ``$1,234`` come back as written. Missing values stay missing;
+    the counts are taken again from the text.
+
+    Args:
+        df: Records in the profile's value types.
+        profile: The profile value type detection made of ``df``.
+        names: The columns to make TEXT.
+        locale: The dataset's locale, as for ``format_for_output``.
+    """
+    names = [name for name in names if name in df.columns]
+    written = format_for_output(df[names], profile, locale=locale)
+    result = df.copy(deep=False)
+    columns: list[ColumnProfile] = []
+    for column in profile.columns:
+        if column.name in names:
+            column = column.model_copy(update={"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None})
+            values = _convert(written[column.name], column)
+            result[column.name] = values
+            column = column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
+        columns.append(column)
+    return result, profile.model_copy(update={"columns": columns})
 
 
 def convert_replaced_columns(

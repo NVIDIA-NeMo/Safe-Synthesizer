@@ -532,8 +532,9 @@ generated date with another offset is written with the column's, so `09:00Z` bec
 `14:00+05:00`.
 
 PII replacement never changes a column's type. A date column stays a date column, written in
-its own format. An integer column's replacement pattern must write integers, such as `######`;
-a pattern such as `PT-######` on an integer column is an error.
+its own format. A replaced integer ID's `pattern` must be a mask of digits, such as `######`;
+a pattern such as `PT-######` on an integer column is an error before replacement starts. Set
+the column's `value_type: text` to replace its IDs with `PT-######`.
 
 #### Currency and formatted numbers
 
