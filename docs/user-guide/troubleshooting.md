@@ -641,6 +641,11 @@ resolved for another sampler or locale. The error lists every entry the sampler 
 those entries, set them to `auto` to map them again, or set `replace_pii.sampler` and `data.locale` to the
 ones they were written for. Gender entries may always use `female` and `male`.
 
+If a run stops because a column `holds integer codes for gender or ethnic background`, the column's values
+are numbers such as `0` and `1` whose meaning only you know. Set its `sampler_values` in `data.columns`,
+mapping each code to sampler values, with the codes quoted, for example `{"0": [male], "1": [female]}`. If
+the column isn't gender or ethnicity, set its `entity_type` instead.
+
 ---
 
 ## WandB

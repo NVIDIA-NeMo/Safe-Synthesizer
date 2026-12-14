@@ -699,3 +699,77 @@ class TestMappingMatchesTheSampler:
 
         with pytest.raises(ParameterError, match="used because no Nemotron-Personas data was found"):
             resolve_columns(_PEOPLE, _profile(_PEOPLE), config)
+
+
+class TestIntegerCodes:
+    """With PII replacement on, an INTEGER gender or ethnic_background column needs the sampler_values the user set."""
+
+    @pytest.mark.parametrize(
+        ("columns", "use_llm", "classifier"),
+        [
+            pytest.param({"sex": {"entity_type": "gender"}}, False, None, id="user"),
+            pytest.param({}, False, None, id="rules"),
+            pytest.param({}, True, ScriptedClassifier({"sex": EntityType.ETHNIC_BACKGROUND}), id="llm"),
+        ],
+    )
+    def test_auto_sampler_values_fail_whichever_source_set_the_entity_type(
+        self, columns: dict[str, dict[str, object]], use_llm: bool, classifier: PlanEnhancer | None
+    ) -> None:
+        # No column depends on sex: the check doesn't need a dependency.
+        dataframe = pd.DataFrame(
+            {"email": ["ada@example.com", "alan@example.com", "sam@example.com"], "sex": [0, 1, 0]}
+        )
+        config = _config(columns, use_llm=use_llm)
+
+        with pytest.raises(ParameterError, match=r"'sex' hold integer codes.*Set sampler_values"):
+            resolve_columns(
+                dataframe,
+                _profile(dataframe),
+                config,
+                enhancer=classifier,
+                mapping_discoverer=FailingClassifier(),
+                sampler_value_catalog=_GENDER_CATALOG,
+            )
+
+    def test_fails_before_the_llm_is_asked_for_a_mapping(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [0, 1, 0]})
+        config = _config(
+            {"first_name": {"entity_type": "first_name", "depends_on": ["sex"]}, "sex": {"entity_type": "gender"}}
+        )
+
+        # FailingClassifier raises AssertionError if the mapping is asked for, so a ParameterError shows it wasn't.
+        with pytest.raises(ParameterError, match="integer codes"):
+            resolve_columns(
+                dataframe,
+                _profile(dataframe),
+                config,
+                mapping_discoverer=FailingClassifier(),
+                sampler_value_catalog=_GENDER_CATALOG,
+            )
+
+    def test_set_sampler_values_map_the_codes(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [1, 0, 1]})
+        config = _config(
+            {
+                "first_name": {"entity_type": "first_name", "depends_on": ["sex"]},
+                "sex": {"entity_type": "gender", "sampler_values": {"0": ["male"], "1": ["female"]}},
+            }
+        )
+
+        resolved = resolve_columns(
+            dataframe,
+            _profile(dataframe),
+            config,
+            mapping_discoverer=FailingClassifier(),
+            sampler_value_catalog=_GENDER_CATALOG,
+        )
+
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["sex"] == {"0": ["male"], "1": ["female"]}
+
+    def test_replacement_off_skips_the_check(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [0, 1, 0]})
+        config = _config({"sex": {"entity_type": "gender"}}, replace_pii=None, use_llm=False)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config)
+
+        assert resolved.settings["sex"].sampler_values == "auto"
