@@ -614,9 +614,8 @@ All mise tasks check the entire project. Pre-commit scopes checks to staged file
 
 > Documentation migration in progress: update paired `docs/**/*.md` and
 > `docs/**/*.mdx` pages together in every documentation change. They do not sync
-> automatically. For notebooks, edit `docs/notebook_source/*.py` and use
-> `mise run notebooks:convert` to regenerate and commit the runnable notebook.
-> See [the documentation workflow](#adding-or-editing-a-page) before editing docs.
+> automatically. See the [documentation workflow](#adding-or-editing-a-page)
+> and the [tutorial notebook file rules](#tutorial-notebook-files).
 
 During the Fern migration, every change to a paired documentation page must
 update both its `.md` and `.mdx` files. MkDocs remains the production site; Fern
@@ -625,6 +624,19 @@ See [the migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-
 for the overlap policy and eventual cutover requirements.
 
 This project uses [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) for its documentation site, hosted at <https://nvidia-nemo.github.io/Safe-Synthesizer/>.
+
+### Tutorial notebook files
+
+- **Authoritative source** — edit `docs/notebook_source/*.py`, the Jupytext
+  percent-format sources for the tutorials.
+- **Runnable notebook** — run `mise run notebooks:convert` to generate
+  `docs/tutorials/*.ipynb` without executing cells. Commit the generated
+  notebook with its source. CI verifies the pair with `mise run check:notebooks`.
+- **Fern reading page** — run `mise run docs:fern:notebooks` to generate the
+  corresponding `docs/tutorials/<notebook>.mdx`. Include updates to these
+  generated pages while they are tracked. Once the
+  [Fern renderer change](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/863)
+  lands, check, serve, and preview generate gitignored copies.
 
 ### Local Preview
 
