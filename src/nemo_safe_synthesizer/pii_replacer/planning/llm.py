@@ -5,8 +5,9 @@
 
 The LLM reads each column's value type, pattern and counts from the dataset profile, the entity
 type rule-based classification gave it, and a few sample values, and answers with the entity type
-it finds. The same LLM proposes patterns for TEXT columns, chooses dependencies between replaced
-columns, and maps dataset values to sampler values.
+it finds and, for an ID or free-text column, whether the column identifies or describes people,
+which decides whether it is replaced. The same LLM proposes patterns for TEXT columns, chooses
+dependencies between replaced columns, and maps dataset values to sampler values.
 """
 
 from __future__ import annotations
@@ -39,7 +40,8 @@ from ...config.replace_pii import (
     PiiReplacementPlan,
     is_columns_to_replace_type,
 )
-from ...data_processing.dataset_profile import ColumnProfile, format_datetimes
+from ...data_processing.column_settings import Classification
+from ...data_processing.dataset_profile import REPLACED_WHEN_PERSONAL, ColumnProfile, format_datetimes
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
 from ..llm_client import (
@@ -92,10 +94,16 @@ class _StructuredResponse(BaseModel):
 
 
 class _ProposedClassification(_StructuredResponse):
-    """One LLM entity-type classification; its pattern comes from a separate request."""
+    """One LLM entity-type classification; its pattern comes from a separate request.
+
+    ``replace`` answers, for a ``REPLACED_WHEN_PERSONAL`` entity type, whether the column identifies
+    or describes people; it is ignored for other entity types. Strict structured output makes the
+    model write it for every column.
+    """
 
     column_name: str
     entity_type: EntityType
+    replace: bool | None = None
 
 
 class _ClassificationResponse(_StructuredResponse):
@@ -411,8 +419,9 @@ def _classification_messages(
     system = (
         "You are helping NVIDIA NeMo Safe Synthesizer (NSS) describe a table before it is used to train a "
         "synthetic-data model. NSS replaces sensitive values with realistic fake values of the same kind, and uses "
-        "what each column means to generate and evaluate it. Your job is only to say what kind of data each column "
-        "holds. NSS decides on its own which columns to replace.\n"
+        "what each column means to generate and evaluate it. Your job is to say what kind of data each column "
+        "holds and, for IDs and free text, whether it is about people. NSS decides from the entity type whether to "
+        "replace every other column.\n"
         "\n"
         "Input\n"
         "- columns: one entry per submitted column. value_type is how NSS read the values: text, integer or "
@@ -439,14 +448,26 @@ def _classification_messages(
         "events or visits.\n"
         "3. Choose only an entity type whose value_types include the column's value_type, or text when read_from_text "
         "is true, such as phone numbers or ZIP codes read as integers.\n"
+        "4. Set replace for a unique_identifier or free_text column; NSS replaces the column when it is true.\n"
+        "- unique_identifier: true when the ID points to a person, their account or a device they use, such as "
+        "patient, customer, member, user, employee or account IDs, medical record numbers, a patient's stay, visit or "
+        "encounter IDs, and MAC addresses. False "
+        "only when it clearly names a record, document, place, product or event instead, such as order, receipt, "
+        "invoice, ticket, event, ward or hospital numbers and SKUs.\n"
+        "- free_text: true when people wrote it or it may mention a person, such as notes, messages, comments, "
+        "reviews and their titles, reasons, results and event details. False only when it can't mention a person, "
+        "such as product names or descriptions, category labels or system messages.\n"
+        "When unsure, set true. For every other entity type, set replace to null.\n"
         "Classify every submitted column. Classify the group column only if it is one of the submitted columns.\n"
         "\n"
         "Output\n"
         "Return a JSON object with one key, classifications: a list with one object per submitted column, in the "
-        "same order. Do not skip, repeat, or add columns. Each object has exactly the keys column_name and "
-        "entity_type (a catalog value). Example:\n"
-        '{"classifications":[{"column_name":"phone","entity_type":"phone_number"},'
-        '{"column_name":"visit_count","entity_type":"other"}]}'
+        "same order. Do not skip, repeat, or add columns. Each object has exactly the keys column_name, "
+        "entity_type (a catalog value) and replace (true, false or null). Example:\n"
+        '{"classifications":[{"column_name":"phone","entity_type":"phone_number","replace":null},'
+        '{"column_name":"patient_id","entity_type":"unique_identifier","replace":true},'
+        '{"column_name":"receipt_no","entity_type":"unique_identifier","replace":false},'
+        '{"column_name":"visit_count","entity_type":"other","replace":null}]}'
     )
     user = _compact_json(
         {
@@ -883,17 +904,26 @@ class LLMPlanEnhancer(PlanEnhancer):
         self._transport = transport or OpenAICompatibleTransport(self.settings)
         self._sleep = sleep
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
-        """Return the entity type of each column in ``discovery_input.classify``, revising the rules' answer."""
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
+        """Return each column's entity type, revising the rules' answer, and, for IDs and free text, ``replace``.
+
+        A column's ``replace`` answer is kept only when its entity type is in ``REPLACED_WHEN_PERSONAL``.
+        """
         batches = _column_batches(
             [_column_payload(discovery_input, column) for column in discovery_input.columns_to_classify]
         )
         if not batches:
-            return {}
+            return Classification()
         classify = partial(self._classify_batch, discovery_input)
-        return {
-            name: entity_type for batch in self._map_batches(classify, batches) for name, entity_type in batch.items()
-        }
+        proposed = {name: item for batch in self._map_batches(classify, batches) for name, item in batch.items()}
+        return Classification(
+            entity_types={name: item.entity_type for name, item in proposed.items()},
+            replace={
+                name: item.replace
+                for name, item in proposed.items()
+                if item.replace is not None and item.entity_type in REPLACED_WHEN_PERSONAL
+            },
+        )
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
         """Return ``completion.plan`` with proposed patterns and selected dependencies.
@@ -1022,15 +1052,15 @@ class LLMPlanEnhancer(PlanEnhancer):
         self,
         discovery_input: PlanDiscoveryInput,
         batch: list[dict[str, object]],
-    ) -> dict[str, EntityType]:
-        """Return the entity type of each column in the batch."""
+    ) -> dict[str, _ProposedClassification]:
+        """Return the model's answer for each column in the batch."""
         expected = [str(column["column_name"]) for column in batch]
 
-        def parse_types(response: _ClassificationResponse) -> dict[str, EntityType]:
+        def parse_types(response: _ClassificationResponse) -> dict[str, _ProposedClassification]:
             actual = _submitted_names(expected, [item.column_name for item in response.classifications])
             if issue := _classification_coverage_issue(expected, actual):
                 raise _RejectedResponseError(issue)
-            return {name: item.entity_type for name, item in zip(actual, response.classifications)}
+            return dict(zip(actual, response.classifications))
 
         return self._request_structured(
             purpose="PII column classification",

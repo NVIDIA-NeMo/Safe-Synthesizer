@@ -118,8 +118,12 @@ class PlanEnhancer(ABC):
     """Internal seam for LLM classification; ``LLMPlanEnhancer`` is the real one, and tests pass fakes."""
 
     @abstractmethod
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType]:
-        """Return the entity type of each column in ``discovery_input.classify``, ``other`` when none fits."""
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
+        """Return LLM classification's answers for the columns in ``discovery_input.classify``.
+
+        That is each column's entity type, ``other`` when none fits, and, for an ID or free-text
+        column, whether it identifies or describes people (``Classification.replace``).
+        """
 
     @abstractmethod
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -181,8 +185,11 @@ def resolve_columns(
        wins where it differs. It skips the columns the rules settle from the profile alone
        (``settled_by_rules``: decimal, JSON, empty and time-of-day columns), and row counters, such
        as ``Unnamed: 0``, which keep the rule answer, so a row counter is never replaced as an ID.
-       A debug log line names which source decided each column's entity type: the user, the rules
-       or the LLM.
+       For a ``unique_identifier`` or ``free_text`` column whose ``replace`` is ``auto``, LLM
+       classification also answers whether the column identifies or describes people, and column
+       settings take that answer as its ``replace``; without LLM classification such columns are
+       replaced. A debug log line names which source decided each column's entity type: the user,
+       the rules or the LLM.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
@@ -258,7 +265,7 @@ def resolve_columns(
         )
         used_llm = bool(classify)
         if used_llm:
-            entity_types = (enhancer or llm()).classify(
+            answers = (enhancer or llm()).classify(
                 PlanDiscoveryInput(
                     dataframe=df,
                     profile=profile,
@@ -271,8 +278,9 @@ def resolve_columns(
             classification = Classification(
                 entity_types={
                     **classification.entity_types,
-                    **{name: entity_type for name, entity_type in entity_types.items() if name in classify},
-                }
+                    **{name: entity_type for name, entity_type in answers.entity_types.items() if name in classify},
+                },
+                replace={name: value for name, value in answers.replace.items() if name in classify},
             )
         elif not llm_allowed and auto_columns:
             logger.user.info(
@@ -280,6 +288,18 @@ def resolve_columns(
                 extra={"columns": len(auto_columns)},
             )
         _log_classification_sources(profile, auto_columns, Classification(rules), classification)
+        if replacing and (
+            kept := sorted(
+                name
+                for name, value in classification.replace.items()
+                if not value and not isinstance(data_config.settings_for(name).replace, bool)
+            )
+        ):
+            logger.user.info(
+                "LLM classification found ID or free-text columns that don't identify or describe people, so they "
+                "aren't replaced; set replace: true in data.columns to replace one",
+                extra={"columns": kept},
+            )
         if as_text := columns_to_read_as_text(profile, user, classification):
             logger.user.info(
                 f"Reading columns {as_text!r} as text, because their entity types are codes rather than numbers "
@@ -438,7 +458,9 @@ def _log_classification_sources(
 
     ``llm`` means LLM classification changed the rules' answer; where it agreed, or didn't run, the
     source is ``rules``. An entity type the column's value type can't hold makes a column read from
-    text be read as text again (``columns_to_read_as_text``), or else raises.
+    text be read as text again (``columns_to_read_as_text``), or else raises. Where LLM
+    classification answered whether an ID or free-text column identifies or describes people, the
+    line also gives that answer as ``llm_replace``.
     """
     for column in profile.columns:
         name = column.name
@@ -454,6 +476,7 @@ def _log_classification_sources(
                 "entity_type": entity_type.value,
                 "source": "rules" if entity_type is rule else "llm",
                 "rule_entity_type": rule.value,
+                **({"llm_replace": final.replace[name]} if name in final.replace else {}),
             },
         )
 

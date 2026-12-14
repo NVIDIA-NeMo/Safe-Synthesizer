@@ -164,17 +164,23 @@ another column's `depends_on`.
 | `first_name`, `middle_name`, `last_name`, `full_name` | Yes | Name template |
 | `email` | Yes | Name template |
 | `phone_number` | Yes | Character mask |
-| `credit_debit_card`, `api_key`, `unique_identifier` | Yes, unless `replace` is false | Character mask |
+| `credit_debit_card`, `api_key` | Yes | Character mask |
+| `unique_identifier` | Yes when it identifies people, as LLM classification decides | Character mask |
 | `date_of_birth` | Yes, shifted by days or weeks | Date format |
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
-| `free_text` | PII inside the text, unless `replace` is false | None |
+| `free_text` | PII inside the text, when the text describes people, as LLM classification decides | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
 `unique_identifier` covers any ID of a person or a record, such as a patient,
 account, order or transaction number. `free_text` covers all free-form text,
-such as notes and reviews, with or without PII.
+such as notes and reviews, with or without PII. These two are replaced only
+when they identify or describe people: when you leave `replace` as `auto`, LLM
+classification decides for each such column. A patient ID or a column of
+notes is replaced, while an order or receipt number or a product description
+is kept. Without LLM classification, every ID and free-text column is
+replaced. Set `replace` in `data.columns` to decide yourself.
 
 There is no entity type for dates: a date column has the `datetime` value type,
 and only `date_of_birth`, which is replaced, is an entity type.
@@ -456,7 +462,8 @@ parts of replacement were built and tuned for English text and US conventions:
 ## Classification LLM
 
 LLM classification revises the rules' entity type of every column you leave
-`auto`, proposes patterns, chooses dependencies, and maps values. It runs whether PII
+`auto`, decides whether ID and free-text columns are replaced, proposes
+patterns, chooses dependencies, and maps values. It runs whether PII
 replacement is on or off, and its settings are in the top-level
 `column_classification` section. It doesn't run when
 `column_classification.use_llm` is false, when every column's entity type is
