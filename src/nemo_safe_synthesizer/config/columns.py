@@ -211,7 +211,9 @@ class ColumnSettings(NSSBaseModel):
             "On a column other columns depend on, such as sex or race: the PII sampler's values each dataset "
             "value stands for, such as {F: [female], M: [male]}. Matching ignores case. A dataset value without "
             "an entry is looked up in the sampler as it is. A run adds the common spellings it maps to the "
-            "entries set here; auto also asks the LLM for the rest."
+            "entries set here; auto also asks the LLM for the rest. An integer gender or ethnic_background "
+            'column must set it when PII replacement is on, with the codes quoted, such as {"0": [male], "1": '
+            '[female]}.'
         ),
     )
     enum_values: AutoStrL | list[JsonScalar] | None = Field(
