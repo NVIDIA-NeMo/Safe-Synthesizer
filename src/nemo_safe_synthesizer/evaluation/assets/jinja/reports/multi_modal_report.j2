@@ -136,7 +136,9 @@
                             ctx.text_semantic_similarity.score,
                             "Measures meaning preservation in text fields",
                             ctx.tooltips.text_semantic_similarity_info,
-                            expandable=ctx.text_semantic_similarity.figures) %}
+                            expandable=ctx.text_semantic_similarity.figures,
+                            note=ctx.text_semantic_similarity.score.notes
+                                if ctx.text_semantic_similarity.score.grade == "Unavailable") %}
                         {% include "jinja/components/text_semantic_similarity.j2" %}
                     {% endcall %}
                     {% call metric_card("structure-similarity", ctx.text_structure_similarity.name,

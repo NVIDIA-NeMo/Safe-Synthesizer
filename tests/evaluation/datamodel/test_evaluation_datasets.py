@@ -41,8 +41,9 @@ def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, f
             assert f.distribution_distance is not None
             assert f.distribution_distance > 0.01
         elif f.name in ["other"]:
-            assert f.training_field_features.type == FieldType.OTHER
-            assert f.synthetic_field_features.type == FieldType.OTHER
+            # Text that isn't categorical goes to the text metrics, not the distribution metric.
+            assert f.training_field_features.type == FieldType.TEXT
+            assert f.synthetic_field_features.type == FieldType.TEXT
             assert f.training_field_features.unique_count > 90
             assert f.training_distribution is None
             assert f.distribution_distance is None
@@ -158,6 +159,6 @@ def test_get_columns_of_type(fixture_training_df):
         ["num", "num_Int64", "num_cat", "num_cat_Int64", "small_cat", "boolean"]
     )
     assert set(dataset.get_nominal_columns()) == set(["num_cat", "num_cat_Int64", "small_cat", "boolean"])
-    assert dataset.get_text_columns() == ["text"]
+    assert dataset.get_text_columns() == ["other", "text"]
 
 
