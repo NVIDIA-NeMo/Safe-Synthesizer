@@ -87,6 +87,8 @@ def make_df(seed: int, n: int = 100):
         }
     )
     df["text"] = df["other"] + " had a little lamb"
+    # Without spaces, rule-based classification leaves the names other rather than free text.
+    df["other"] = df["other"].str.replace(" ", "", regex=False)
 
     # randomly assign missing values
     df.loc[random.sample(list(df.index), k=10), "num_Int64"] = np.nan
