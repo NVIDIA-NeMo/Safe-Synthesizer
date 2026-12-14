@@ -96,6 +96,22 @@ def test_process_timeseries_data_takes_range_bounds_the_user_moved():
     assert result_config.data.stop_timestamp == "300"
 
 
+def test_process_timeseries_data_writes_a_moved_date_bound_in_the_pattern():
+    """Generation reads the start and stop with the column's pattern, so an ISO bound is written in it."""
+    df = pd.DataFrame({"group_id": ["A", "A", "B", "B"], "ts": ["03/04/2024", "04/04/2024"] * 2, "value": [1, 2, 3, 4]})
+    config = SafeSynthesizerParameters.from_params(
+        group_training_examples_by="group_id",
+        is_timeseries=True,
+        order_training_examples_by="ts",
+        columns={"ts": {"value_type": "datetime", "pattern": "%d/%m/%Y", "max_value": "2024-04-30"}},
+        rope_scaling_factor=1,
+    )
+
+    _, result_config, _ = process_timeseries_data(df.copy(), config)
+
+    assert result_config.data.stop_timestamp == "30/04/2024"
+
+
 def test_process_timeseries_data_preserves_existing_group_column():
     """Grouped time-series data keeps its configured group column."""
     df = pd.DataFrame({"group_id": ["A", "A", "B", "B"], "value": [1, 2, 3, 4]})

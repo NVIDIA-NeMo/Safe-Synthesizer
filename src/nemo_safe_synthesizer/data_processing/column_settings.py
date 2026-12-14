@@ -52,6 +52,7 @@ from ..config.replace_pii import (
 from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import ParameterError
+from .actions.dates import pattern_has_date
 from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
@@ -114,7 +115,8 @@ def columns_to_read_as_text(
     """Return the columns to read again as text: those whose entity type needs TEXT, but read as another type.
 
     Only a column whose value type was read from the text of the cells (``from_text``) and left
-    ``auto`` qualifies, such as a CSV column of phone numbers read as INTEGER. Classification never
+    ``auto`` qualifies, such as a CSV column of phone numbers read as INTEGER, or a column of times
+    of day, such as ``11:25:00``, classified as ``date``. Classification never
     turns text into a number or a date. A typed DataFrame or Parquet column, or a ``value_type`` the
     user set, stays as it is, and ``resolve_column_settings`` reports the conflict.
 
@@ -126,10 +128,20 @@ def columns_to_read_as_text(
         user = user_settings.get(column.name) or ColumnSettings()
         if not column.from_text or user.value_type != AUTO_STR:
             continue
-        allowed = ENTITY_VALUE_TYPES[_entity_type(column, user, classification)]
-        if column.value_type not in allowed and ValueType.TEXT in allowed:
+        entity_type = _entity_type(column, user, classification)
+        if not _fits(column, entity_type) and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
             names.append(column.name)
     return names
+
+
+def _fits(column: ColumnProfile, entity_type: EntityType) -> bool:
+    """Return whether a column's value type can hold ``entity_type``; a time of day is never a date."""
+    if column.value_type not in ENTITY_VALUE_TYPES[entity_type]:
+        return False
+    return not (column.is_time_only() and entity_type in _DATE_ENTITY_TYPES)
+
+
+_DATE_ENTITY_TYPES = frozenset({EntityType.DATE_OF_BIRTH, EntityType.DATE})
 
 
 def _entity_type(column: ColumnProfile, user: ColumnSettings, classification: Classification) -> EntityType:
@@ -221,7 +233,7 @@ def _decide_descriptive_fields(
     name = column.name
     value_type = column.value_type
     entity_type = _entity_type(column, user, classification)
-    if value_type not in ENTITY_VALUE_TYPES[entity_type]:
+    if not _fits(column, entity_type):
         _raise_entity_value_type(column, user, entity_type)
     takes_pattern = ENTITY_BY_TYPE[entity_type].pattern_syntax is not None
     if user.pattern != AUTO_STR:
@@ -276,6 +288,13 @@ def _raise_entity_value_type(column: ColumnProfile, user: ColumnSettings, entity
         if user.entity_type != AUTO_STR
         else f"the column was classified as {entity_type.value}"
     )
+    change = "change entity_type" if user.entity_type != AUTO_STR else "set its entity_type"
+    if column.is_time_only():
+        raise ParameterError(
+            f"data.columns.{name}: {what}, which needs a date, but the column holds only times of day, written "
+            f"{column.pattern!r}. Set data.columns.{name}.value_type to text; or, if {entity_type.value} is wrong, "
+            f"{change} in data.columns"
+        )
     if user.value_type != AUTO_STR:
         why = f"data.columns.{name}.value_type is {column.value_type.value}"
         fix = f"Set data.columns.{name}.value_type to text"
@@ -288,7 +307,6 @@ def _raise_entity_value_type(column: ColumnProfile, user: ColumnSettings, entity
             f"Set data.columns.{name}.value_type: text, or load the column as text, for example with "
             f"df[{name!r}].astype(str)"
         )
-    change = "change entity_type" if user.entity_type != AUTO_STR else "set its entity_type"
     raise ParameterError(
         f"data.columns.{name}: {what}, which needs value type {needs}, but {why}. "
         f"{fix}; or, if {entity_type.value} is wrong, {change} in data.columns"
@@ -332,11 +350,14 @@ def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
     """Raise if a DATETIME column's ``min_value`` or ``max_value`` isn't a date, or ``min_value`` is the later one.
 
     A bound must be written in the column's pattern or as ISO 8601, as generation reads it; a bound
-    neither reads would otherwise be skipped there without a word.
+    neither reads would otherwise be skipped there without a word. For a column of times of day,
+    whose pattern has no date, such as ``%H:%M:%S``, a bound is a time, such as ``07:45:00``.
     """
     if settings.value_type != ValueType.DATETIME:
         return
     pattern = settings.pattern if isinstance(settings.pattern, str) else None
+    has_date = pattern is None or pattern_has_date(pattern)
+    kind = "date" if has_date else "time"
     parsed: dict[str, datetime] = {}
     for field_name in ("min_value", "max_value"):
         bound = getattr(settings, field_name)
@@ -345,8 +366,9 @@ def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
         date = parse_date_bound(bound, pattern)
         if date is None:
             written = f"in the column's pattern {pattern!r} or " if pattern else ""
+            example = "" if has_date else ", such as 07:45:00"
             raise ParameterError(
-                f"data.columns.{name}.{field_name} {bound!r} is not a date written {written}as ISO 8601"
+                f"data.columns.{name}.{field_name} {bound!r} is not a {kind} written {written}as ISO 8601{example}"
             )
         parsed[field_name] = date
     if len(parsed) == 2 and parsed["min_value"] > parsed["max_value"]:

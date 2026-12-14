@@ -16,7 +16,8 @@ import re
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
+from datetime import time as time_of_day
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -45,6 +46,9 @@ _DATETIME_MAX = datetime(2262, 4, 10)
 # Errors pyarrow raises for a column it can't store as it is: mixed types, text that isn't valid UTF-8,
 # and integers beyond 64 bits.
 _PARQUET_ERRORS = (pa.ArrowException, UnicodeError, OverflowError)
+
+_TIME_ONLY_DATE = date(1900, 1, 1)
+"""The placeholder date ``strptime`` gives a value written with a time-only pattern."""
 
 DATETIME_BOUNDS_KEY = "x-nss-datetime-bounds"
 """Key of the validation schema that maps DATETIME columns to their earliest and latest allowed dates.
@@ -382,18 +386,29 @@ def _check_datetime_bounds(column: object, parsed: datetime, pattern: str, bound
             continue
         if (is_min and value < limit) or (not is_min and value > limit):
             side = "earliest" if is_min else "latest"
-            return (f"Value in column {column!r} is a date outside its allowed range ({side} {bound})", "Date range")
+            kind = "date" if pattern_has_date(pattern) else "time"
+            return (f"Value in column {column!r} is a {kind} outside its allowed range ({side} {bound})", "Date range")
     return None
 
 
-def parse_date_bound(text: str, pattern: str | None) -> datetime | None:
-    """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601; None if neither reads it."""
-    parsers = [lambda: datetime.fromisoformat(text)]
+def parse_date_bound(text: str, pattern: str | None, *, keep_offset: bool = False) -> datetime | None:
+    """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601; None if neither reads it.
+
+    A pattern with no date, such as ``%H:%M:%S``, makes the bound a time of day: its ISO 8601 form
+    is a time, such as ``07:45:00``, and the result is on 1900-01-01, the date ``strptime`` gives
+    such values, so it compares with them. The UTC offset is dropped, so bounds compare with naive
+    values, unless ``keep_offset`` is true.
+    """
+    if pattern is not None and not pattern_has_date(pattern):
+        parsers = [lambda: datetime.combine(_TIME_ONLY_DATE, time_of_day.fromisoformat(text))]
+    else:
+        parsers = [lambda: datetime.fromisoformat(text)]
     if pattern is not None:
         parsers.insert(0, lambda: datetime.strptime(text, strptime_pattern(pattern)))
     for parse in parsers:
         try:
-            return parse().replace(tzinfo=None)
+            parsed = parse()
+            return parsed if keep_offset else parsed.replace(tzinfo=None)
         except ValueError:
             continue
     return None
