@@ -14,7 +14,8 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
 
 1. EMPTY, NESTED and DECIMAL columns are ``other``. A DATETIME column is ``date_of_birth`` when
    its name says so, such as ``dob`` or ``birth_date``, with its pattern as the format, and
-   ``other`` otherwise.
+   ``other`` otherwise. A column of times of day, such as a ``birth_time`` of ``08:30``, holds no
+   date, so it is ``other``.
 2. Value shapes, from the values alone: at least 90% of a sample of distinct values is an email
    address, an IPv4 or IPv6 address (TEXT columns), or a card number that passes the Luhn check
    (TEXT or INTEGER). A TEXT column of UUIDs or MAC addresses whose values pick out few rows
@@ -208,7 +209,7 @@ def _classify(
     if value_type in (ValueType.EMPTY, ValueType.NESTED, ValueType.DECIMAL):
         return EntityType.OTHER, None
     if value_type == ValueType.DATETIME:
-        if words & BIRTH_NAME_WORDS:
+        if words & BIRTH_NAME_WORDS and not column.is_time_only():
             return EntityType.DATE_OF_BIRTH, column.pattern
         return EntityType.OTHER, None
     values = df[column.name]
