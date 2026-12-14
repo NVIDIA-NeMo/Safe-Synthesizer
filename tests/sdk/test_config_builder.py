@@ -226,14 +226,14 @@ def test_resolve_runs_top_level_validation_for_direct_typed_assembly():
 
 
 def test_resolved_config_is_independent_of_mapping_source():
-    entities = ["email"]
-    source = {"pii_replay_entities": entities}
+    columns = ["email"]
+    source = {"mia_excluded_columns": columns}
 
     builder = ConfigBuilder().with_data_source(pd.DataFrame({"value": [1]})).with_evaluate(config=source).resolve()
-    entities.append("phone_number")
+    columns.append("phone_number")
 
     assert builder._nss_config is not None
-    assert builder._nss_config.evaluation.pii_replay_entities == ["email"]
+    assert builder._nss_config.evaluation.mia_excluded_columns == ["email"]
 
 
 def test_resolve_preserves_preflight_from_existing_config():

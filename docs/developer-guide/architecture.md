@@ -140,8 +140,9 @@ graph TB
 
 Two paths produce a `SafeSynthesizerParameters` object: the CLI path (via Click
 decorators and YAML merging) and the SDK path (via the builder pattern). Both
-converge on the same Pydantic model and handle nullable sub-configs
-(`replace_pii`, `privacy`) uniformly -- `None` means disabled.
+converge on the same Pydantic model. `replace_pii` is nullable -- `None`
+means disabled -- while `privacy` is always present and `privacy.dp_enabled`
+turns differential privacy on.
 
 ```mermaid
 flowchart TB
@@ -189,12 +190,12 @@ flowchart TB
         gen_p["GenerateParameters"]
         eval_p["EvaluationParameters"]
         pii_p["ReplacePiiConfig | None"]
-        dp_p["DifferentialPrivacyHyperparams | None"]
+        dp_p["DifferentialPrivacyHyperparams"]
     end
 
     subgraph runtime [Runtime Checks]
         pii_check["replace_pii is not None"]
-        dp_check["privacy is not None"]
+        dp_check["privacy.dp_enabled"]
     end
 
     run_cmd & train_cmd & gen_cmd --> common
@@ -204,7 +205,6 @@ flowchart TB
     collect --> leaf & flag
 
     flag -->|"--no-replace-pii"| parse
-    flag -->|"--no-privacy"| parse
     leaf -->|"--training__lr etc"| parse
 
     parse -->|"overrides dict"| clisettings

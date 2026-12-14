@@ -182,7 +182,7 @@ def _build_telemetry_event(
         if ss._pii_plan_source is not None or not ss._loaded_from_save_path:
             pii_plan_source = ss._pii_plan_source or _pii_plan_source(cfg)
             pii_planning_llm_mode, pii_planning_llm_model = _pii_planning_llm_usage(cfg, pii_plan_source, ss._inference)
-    dp_enabled = cfg is not None and cfg.privacy is not None and cfg.privacy.dp_enabled
+    dp_enabled = cfg is not None and cfg.privacy.dp_enabled
     ts_enabled = cfg is not None and cfg.data.is_timeseries
     group_by = cfg is not None and cfg.data.group_training_examples_by is not None
     model = sanitize_model_for_telemetry(cfg.training.pretrained_model if cfg is not None else None)

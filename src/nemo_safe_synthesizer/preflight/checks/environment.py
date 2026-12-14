@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 
 from typing_extensions import override
 
+from ...config.training import Quantization
 from ...config.types import AUTO_STR
 from ...errors import ParameterError
 from ...llm.utils import ModelRef
@@ -207,10 +208,7 @@ def bytes_per_base_weight(training_cfg: TrainingHyperparams) -> float:
     precision dominates VRAM (LoRA adapter params, gradients, and
     optimizer state are comparatively negligible).
 
-    Runtime quantization is controlled by ``training.quantize_model``. The
-    PEFT type string alone is not enough: with ``quantize_model=False`` the
-    base weights are loaded as bf16 even when ``peft_implementation`` is
-    configured as ``"QLORA"``.
+    Base-weight storage is set by ``training.quantization``.
 
     - Quantized load: \(\text{bits}/8 + 0.1\) to cover quant state (absmax /
       block scales) and dequant workspace. Yields \(\approx 0.6\) for 4-bit,
@@ -227,9 +225,9 @@ def bytes_per_base_weight(training_cfg: TrainingHyperparams) -> float:
           scales; the \(+0.1\) term accounts for these scales and the
           dequant workspace. <https://arxiv.org/abs/2305.14314>
     """
-    if training_cfg.quantize_model:
-        return training_cfg.quantization_scheme.effective_bits / 8 + 0.1
-    return 2.0
+    if training_cfg.quantization is Quantization.NONE:
+        return 2.0
+    return training_cfg.quantization.bits / 8 + 0.1
 
 
 _VRAM_LEGACY_OVERHEAD_GIB = 2.0
