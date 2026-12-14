@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import ClassVar, Literal, Self, TypeAlias, cast
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator
 from typing_extensions import override
 
 from ..configurator.parameter_paths import (
@@ -97,8 +97,11 @@ class SafeSynthesizerParameters(Parameters):
         default_factory=GenerateParameters,
     )
 
-    privacy: DifferentialPrivacyHyperparams | None = Field(
-        description="Differential-privacy hyperparameters. When ``None``, differential privacy is disabled entirely.",
+    privacy: DifferentialPrivacyHyperparams = Field(
+        description=(
+            "Differential-privacy settings. ``privacy.dp_enabled`` turns DP on and off; the other fields default "
+            "to the recommended values when DP is on."
+        ),
         default_factory=DifferentialPrivacyHyperparams,
     )
 
@@ -166,6 +169,17 @@ class SafeSynthesizerParameters(Parameters):
             )
         return value
 
+    @field_validator("privacy", mode="before")
+    @classmethod
+    def _reject_null_privacy(cls, value: object) -> object:
+        """``dp_enabled`` is the only off switch, so ``privacy: null`` names it instead of failing on the type."""
+        if value is None:
+            raise ParameterError(
+                "privacy: null is no longer accepted in configuration schema_version 4; set "
+                "privacy.dp_enabled: false to turn differential privacy off."
+            )
+        return value
+
     @model_serializer(mode="wrap")
     def _serialize_schema_version(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         """Write ``schema_version`` first, so a saved configuration says its version at the top.
@@ -209,7 +223,7 @@ class SafeSynthesizerParameters(Parameters):
                 if DP is enabled and ``max_sequences_per_example`` is
                 not ``1``.
         """
-        dp_enabled = self.privacy is not None and self.privacy.dp_enabled
+        dp_enabled = self.privacy.dp_enabled
         is_timeseries = self.data.is_timeseries
 
         if self.evaluation.enabled and self.evaluation.time_series.enabled is True and not is_timeseries:

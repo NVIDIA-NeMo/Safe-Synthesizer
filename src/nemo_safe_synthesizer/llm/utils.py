@@ -22,9 +22,6 @@ from ..observability import get_logger
 if TYPE_CHECKING:
     from peft import PeftModel
     from transformers import AutoConfig, PreTrainedTokenizer
-    from transformers.utils.quantization_config import QuantizationConfigMixin
-
-    from ..config.training import QuantizationScheme
 
 logger = get_logger(__name__)
 
@@ -703,26 +700,3 @@ def count_trainable_params(model: PeftModel) -> tuple[int, int]:
         if param.requires_grad:
             trainable_params += param.numel()
     return trainable_params, all_params
-
-
-def get_quantization_config(scheme: QuantizationScheme | str) -> QuantizationConfigMixin:
-    """Build a transformers v5 quantization config for a scheme.
-
-    Args:
-        scheme: A ``QuantizationScheme`` value or its string equivalent
-            (e.g. ``"nvfp4"``).
-
-    Returns:
-        A transformers ``QuantizationConfigMixin`` subclass instance
-        (``BitsAndBytesConfig``, ``FineGrainedFP8Config``, ``TorchAoConfig``,
-        or ``Mxfp4Config``) ready to pass to ``from_pretrained()`` via the
-        ``quantization_config=`` kwarg.
-
-    Raises:
-        ValueError: If ``scheme`` is not a recognized scheme name.
-        ImportError: If the underlying quantization backend is not installed
-            (e.g. torchao for NVFP4 / MXFP4).
-    """
-    from ..config.training import QuantizationScheme
-
-    return QuantizationScheme(scheme).to_transformers_config()

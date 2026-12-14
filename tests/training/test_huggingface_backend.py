@@ -18,7 +18,7 @@ from nemo_safe_synthesizer.config import (
     SafeSynthesizerParameters,
     TrainingHyperparams,
 )
-from nemo_safe_synthesizer.config.training import QuantizationScheme
+from nemo_safe_synthesizer.config.training import PeftImplementation, Quantization
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.training.callbacks import ProgressBarCallback, SafeSynthesizerWorkerCallback
@@ -80,7 +80,6 @@ def base_params():
             gradient_accumulation_steps=4,
             validation_ratio=0.0,
             pretrained_model="test-model",
-            quantize_model=False,
             lora_r=16,
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
@@ -113,8 +112,7 @@ def params_with_dp(base_params):
 @pytest.fixture
 def params_with_quantization(base_params):
     """Create params with quantization enabled."""
-    base_params.training.quantize_model = True
-    base_params.training.quantization_scheme = QuantizationScheme.BNB_4BIT
+    base_params.training.quantization = Quantization.BNB_4BIT
     return base_params
 
 
@@ -471,58 +469,41 @@ class TestGetQuantizationConfigIfEnabled:
         result = backend._get_quantization_config_if_enabled()
         assert result is None
 
-    @patch("nemo_safe_synthesizer.training.huggingface_backend.get_quantization_config")
-    def test_returns_config_when_enabled(self, mock_get_config, backend_with_quantization):
-        """The configured scheme is passed through to the config builder."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme
-
+    @pytest.mark.parametrize("quantization", [Quantization.BNB_4BIT, Quantization.BNB_8BIT])
+    def test_returns_the_configured_bitsandbytes_config(self, backend_with_quantization, quantization):
+        """The configured quantization builds its bitsandbytes config."""
+        backend_with_quantization.params.training.quantization = quantization
         mock_config = MagicMock()
-        mock_get_config.return_value = mock_config
 
-        result = backend_with_quantization._get_quantization_config_if_enabled()
+        with patch.object(Quantization, "to_transformers_config", return_value=mock_config) as build:
+            result = backend_with_quantization._get_quantization_config_if_enabled()
 
-        mock_get_config.assert_called_once_with(QuantizationScheme.BNB_4BIT)
-        assert result == mock_config
-
-    @patch("nemo_safe_synthesizer.training.huggingface_backend.get_quantization_config")
-    def test_defaults_to_bnb_8bit(self, mock_get_config, backend_with_quantization):
-        """An unset scheme uses the bnb-8bit default."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
-
-        backend_with_quantization.params.training.quantization_scheme = TrainingHyperparams().quantization_scheme
-        mock_config = MagicMock()
-        mock_get_config.return_value = mock_config
-
-        result = backend_with_quantization._get_quantization_config_if_enabled()
-
-        mock_get_config.assert_called_once_with(QuantizationScheme.BNB_8BIT)
-        assert result == mock_config
-
-    @patch("nemo_safe_synthesizer.training.huggingface_backend.get_quantization_config")
-    def test_non_bitsandbytes_scheme(self, mock_get_config, backend_with_quantization):
-        """Non-bitsandbytes schemes reach the config builder unchanged."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme
-
-        backend_with_quantization.params.training.quantization_scheme = QuantizationScheme.NVFP4
-        mock_get_config.return_value = MagicMock()
-
-        backend_with_quantization._get_quantization_config_if_enabled()
-
-        mock_get_config.assert_called_once_with(QuantizationScheme.NVFP4)
+        build.assert_called_once_with()
+        assert result is mock_config
 
 
-class TestPrepareQuantizeBase:
-    @pytest.mark.parametrize("scheme_name", ["FP8", "NVFP4", "MXFP4"])
-    def test_loftq_rejects_non_bitsandbytes_schemes(self, backend_with_quantization, scheme_name):
-        """LoftQ depends on bitsandbytes quantization schemes."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme
+class TestLoraConfig:
+    def test_builds_the_adapter_from_training_settings(self, backend):
+        """LoRA rank, alpha and targets come from ``training``; every adapter starts with standard LoRA weights."""
+        config = backend._lora_config()
 
-        scheme = getattr(QuantizationScheme, scheme_name)
-        backend_with_quantization.params.training.quantization_scheme = scheme
-        backend_with_quantization.params.training.peft_implementation = "loftq"
+        assert config.r == 16
+        assert config.lora_alpha == 16
+        assert set(config.target_modules) == {"q_proj", "v_proj"}
+        assert config.init_lora_weights is True
+        assert config.use_rslora is True
 
-        with pytest.raises(ParameterError, match="requires a bitsandbytes scheme"):
-            backend_with_quantization._prepare_quantize_base()
+    def test_loftq_is_set_after_wrapping_and_its_starting_adapter_is_kept(self, backend_with_quantization):
+        """LoftQ replaces the standard starting weights after wrapping, and keeps them for the saved adapter."""
+        backend_with_quantization.params.training.peft_implementation = PeftImplementation.LOFTQ
+        peft_model = MagicMock()
+
+        with patch("nemo_safe_synthesizer.training.huggingface_backend.replace_lora_weights_loftq") as loftq:
+            backend_with_quantization._init_lora_with_loftq(peft_model)
+
+        loftq.assert_called_once()
+        assert loftq.call_args.args[0] is peft_model
+        peft_model.save_pretrained.assert_called_once_with(str(backend_with_quantization._loftq_init_dir))
 
 
 class TestApplyRopeScaling:

@@ -156,12 +156,12 @@ def test_parse_overrides_custom_separator_rejects_empty_segments(key: str):
 @pytest.mark.parametrize(
     "values",
     [
-        pytest.param({"no_privacy": True, "privacy__epsilon": 1.0}, id="parent-then-child"),
-        pytest.param({"privacy__epsilon": 1.0, "no_privacy": True}, id="child-then-parent"),
+        pytest.param({"no_replace_pii": True, "replace_pii__seed": 1}, id="parent-then-child"),
+        pytest.param({"replace_pii__seed": 1, "no_replace_pii": True}, id="child-then-parent"),
     ],
 )
 def test_parse_overrides_rejects_parent_child_collisions(values: dict[str, object]):
-    with pytest.raises(ValueError, match=r"Conflicting override paths.*privacy"):
+    with pytest.raises(ValueError, match=r"Conflicting override paths.*replace_pii"):
         parse_overrides(values)
 
 
@@ -444,14 +444,17 @@ def test_no_replace_pii_flag_on_nss_params():
     assert "replace_pii__seed" in param_names
 
 
-def test_no_privacy_flag_on_nss_params():
+def test_privacy_has_no_disable_flag_on_nss_params():
+    """``privacy`` can't be null, so DP is turned off with ``--privacy__dp_enabled false``, not ``--no-privacy``."""
+
     @pydantic_options(SafeSynthesizerParameters, field_separator="__")
     @click.command()
     def cmd(**kwargs):
         pass
 
     param_names = {p.name for p in cmd.params}
-    assert "no_privacy" in param_names
+    assert "no_privacy" not in param_names
+    assert "privacy__dp_enabled" in param_names
 
 
 def test_no_replace_pii_end_to_end_via_click_runner():

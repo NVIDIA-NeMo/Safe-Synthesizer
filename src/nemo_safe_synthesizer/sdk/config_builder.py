@@ -74,7 +74,7 @@ class ConfigBuilder:
             self._evaluation_config = self._nss_config.evaluation
             self._replace_pii_config = self._nss_config.replace_pii
             self._preflight_config = self._nss_config.preflight
-            self._privacy_config: DifferentialPrivacyHyperparams | None = self._nss_config.privacy
+            self._privacy_config: DifferentialPrivacyHyperparams = self._nss_config.privacy
             self._training_config = self._nss_config.training
             self._generation_config = self._nss_config.generation
             self._data_config = self._nss_config.data
