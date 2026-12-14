@@ -25,9 +25,11 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
    another kind of number, the values must also have the shape: a ``phone`` column holds phone
    numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789``. A column named just
    ``name`` is ``full_name`` only when its values look like people's names and are mostly distinct.
-4. Free text: a TEXT column whose values average more than 2 spaces, or one that isn't
-   categorical by its counts, whose distinct values mostly appear once, and whose values average
-   at least 1 space and 15 characters, such as short notes or mixed names and places.
+4. Free text: a TEXT column that doesn't have few distinct values (``few_distinct_values``) and
+   whose values either average more than 2 spaces, or average at least 1 space and 15 characters
+   with distinct values that mostly appear once, such as short notes or mixed names and places. A
+   label column with a few long values, such as survey answers like ``Moderate exercise 3 times a
+   week``, has few distinct values, so it stays ``other``.
 5. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn``,
    ``order_number`` or ``patientunitstayid``, is ``unique_identifier`` when its values pick out
    few rows: at least half the non-empty values are distinct, or, in grouped data, each value
@@ -68,7 +70,7 @@ from ..config.replace_pii import (
     validate_pattern_eligibility,
 )
 from .character_masks import infer_character_mask, mask_capacity_shortfall, mask_coverage
-from .dataset_profile import ColumnProfile, DatasetProfile, counts_make_categorical
+from .dataset_profile import ColumnProfile, DatasetProfile, few_distinct_values
 from .value_shapes import is_ipv4, is_ipv6, is_luhn_valid
 
 __all__ = [
@@ -298,14 +300,17 @@ def _has_id_name(words: tuple[str, ...]) -> bool:
 
 
 def _is_free_text(values: pd.Series, column: ColumnProfile) -> bool:
-    """Return whether a TEXT column holds free text; see rule 4 in this module's docstring."""
-    mean_spaces = _mean_spaces(values, column)
+    """Return whether a TEXT column holds free text; see rule 4 in this module's docstring.
+
+    A column without counts, as in a profile rebuilt from a saved run, is never free text here.
+    """
+    stats = column.stats
+    if stats is None or few_distinct_values(column):
+        return False
+    mean_spaces = stats.mean_spaces
     if mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
         return True
-    stats = column.stats
-    if stats is None or mean_spaces < 1 or counts_make_categorical(column):
-        return False
-    if stats.singleton_count < 0.5 * stats.unique_count:
+    if mean_spaces < 1 or stats.singleton_count < 0.5 * stats.unique_count:
         return False
     present = values.dropna().astype(str)
     return bool(len(present)) and float(present.str.len().mean()) >= FREE_TEXT_MIN_LENGTH
@@ -482,14 +487,6 @@ NAME_RULES: tuple[NameRule, ...] = (
     NameRule(EntityType.ETHNIC_BACKGROUND, _TEXT_OR_INTEGER, words=frozenset({"race", "ethnicity", "ethnic"})),
 )
 """The column-name rules, checked in order after the value shapes and before the free-text rule."""
-
-
-def _mean_spaces(values: pd.Series, column: ColumnProfile) -> float:
-    """Return the average number of spaces per non-empty value, from the profile's counts when it has them."""
-    if column.stats is not None:
-        return column.stats.mean_spaces
-    present = values.dropna().astype(str)
-    return float(present.str.count(" ").mean()) if len(present) else 0.0
 
 
 def _picks_out_few_rows(df: pd.DataFrame, column: ColumnProfile, *, group: str | None) -> bool:

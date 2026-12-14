@@ -203,7 +203,7 @@ class TestResolveColumns:
     def test_use_llm_false_uses_rules_only(
         self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
     ) -> None:
-        dataframe = fixture_patient_df.assign(notes=["felt fine all week long"] * 4)
+        dataframe = fixture_patient_df.assign(notes=[f"felt fine all week long, day {day}" for day in range(4)])
 
         resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False), enhancer=FailingClassifier())
 

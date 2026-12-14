@@ -77,6 +77,11 @@ class TestFreeText:
         notes = [f"Saw Dr. Lee {i}" if i % 2 else f"Clinic visit {i}" for i in range(ROWS)]
         assert _entity_types({"provider": notes})["provider"] is EntityType.FREE_TEXT
 
+    def test_a_few_long_labels_are_not_free_text(self):
+        answers = ["Moderate exercise 3 times a week", "No regular exercise at all", "Daily walks of an hour or more"]
+        survey = [answers[i % len(answers)] for i in range(ROWS)]  # 3 labels averaging over 2 spaces
+        assert _entity_types({"exercise": survey})["exercise"] is EntityType.OTHER
+
     def test_labels_that_repeat_are_not_free_text(self):
         labels = [f"Support Ticket {i % 50}" for i in range(ROWS * 5)]  # 50 labels, 4 rows each
         assert _entity_types({"document_type": labels})["document_type"] is EntityType.OTHER
