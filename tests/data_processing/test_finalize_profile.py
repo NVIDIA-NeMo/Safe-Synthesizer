@@ -12,7 +12,11 @@ import pytest
 
 from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.data_processing.column_settings import check_column_names, resolve_column_settings
+from nemo_safe_synthesizer.data_processing.column_settings import (
+    check_column_names,
+    columns_to_read_as_text,
+    resolve_column_settings,
+)
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
@@ -20,6 +24,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     build_profile,
     finalize_profile,
     quality_skip_reason,
+    read_as_text,
     read_columns,
 )
 from nemo_safe_synthesizer.errors import ParameterError
@@ -38,14 +43,16 @@ def _finalize(
 ) -> DatasetProfile:
     """Run ``read_columns`` and resolve the column settings on a CSV-like input whose cells are all text.
 
-    Blanks are empty strings. ``settings`` holds ``data.columns`` entries, by column name.
+    Blanks are empty strings. ``settings`` holds ``data.columns`` entries, by column name. Columns
+    whose entity type needs text are read as text first, as ``resolve_columns`` does.
     """
     text = pd.DataFrame(
         {name: ["" if value is None else str(value) for value in values] for name, values in columns.items()}
     )
-    _, profile = read_columns(text, from_text=True)
+    df, profile = read_columns(text, from_text=True)
     user = _settings(settings)
     check_column_names(user, profile_names(profile))
+    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user))
     _, decided = resolve_column_settings(profile, user)
     return decided
 

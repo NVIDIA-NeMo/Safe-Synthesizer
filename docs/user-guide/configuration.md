@@ -441,11 +441,11 @@ entity type to `other`, and logs a warning.
 | `categorical: true` with `replace: true` | A replaced column holds only fake values, so there are no labels to keep |
 | `enum_values` with `replace: true` | The listed values would be real data in the generation schema |
 | `enum_values` with `categorical: false` | `enum_values` makes a column categorical |
-| An entity type with a value type it can't have, such as `first_name` on an `integer` column | Names, emails and addresses are `text`; IDs, phone numbers and ZIP codes may be `integer`; dates of birth may be `datetime` |
+| An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth and dates may be `datetime`. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |
 | `replace: true` with an entity type replacement can't generate, such as `gender` or `other` | Set the entity type to what the column holds |
 | `pattern` on a `text` column whose entity type takes none | Set an entity type that does, such as `unique_identifier` for an ID mask |
 | `depends_on` or `sampler_values` on an entity type that doesn't use them | Only names and emails depend on other columns; only gender, ethnicity, names and organizations condition them |
-| `min_value`/`max_value` on a `text` column, or string lengths on a non-`text` column | The bound doesn't apply to the value type; replaced columns are exempt, since their fake values can change type |
+| `min_value`/`max_value` on a `text` column, or string lengths on a non-`text` column | The bound doesn't apply to the value type |
 
 Each column with a PII entity type and `replace: false` gets a preflight
 warning, such as `doctor (full_name) is kept, not replaced`.
