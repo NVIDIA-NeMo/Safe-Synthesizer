@@ -234,7 +234,7 @@ class ColumnProfile(BaseModel):
         description=(
             "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
             "known meaning applies. Set by rule-based classification from the column's name and values, such "
-            "as free text for values averaging more than 2 spaces in a column without few distinct values, and revised by LLM classification when it "
+            "as free text for values averaging at least 1 space in a column without few distinct values, and revised by LLM classification when it "
             "runs. A value set in data.columns wins."
         ),
     )

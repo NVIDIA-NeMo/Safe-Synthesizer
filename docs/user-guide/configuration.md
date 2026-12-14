@@ -536,15 +536,16 @@ first match wins:
   `api_key` or `token` column key-like values. A column named just `name` is
   `full_name` only when its values look like people's names and are mostly
   distinct.
-- **Free text:** the column doesn't have few distinct values (at most `√n`
-  distinct values and `∛n` that appear once, for `n` non-blank values), and its values
-  either average more than 2 spaces, or average at least 1 space and 15
-  characters with most distinct values appearing once, such as short notes. A
-  label column with a few long values, such as survey answers, stays `other`.
 - **IDs:** a name that says ID, such as `patient_id`, `mrn` or
   `patientunitstayid`, and values that pick out few rows: at least half the
   values are distinct, or, when `data.group_training_examples_by` is set, each
   value belongs to one group. Dates of birth are date columns named like `dob`.
+- **Free text:** any other text column whose values average at least 1 space
+  and that doesn't have few distinct values (at most `√n` distinct values and
+  `∛n` that appear once, for `n` non-blank values), such as notes, reviews, or
+  names in a column whose name the rules don't know. A label column with a few
+  long values, such as survey answers, stays `other`, and so do codes, times
+  and URLs, such as `AB-1042` or `11:25:00`, which have no spaces.
 
 After classification, a text column whose entity type is `unique_identifier`,
 `api_key`, `credit_debit_card` or `phone_number`, whoever set it, gets a
