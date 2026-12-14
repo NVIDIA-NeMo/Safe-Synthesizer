@@ -168,6 +168,13 @@ class TestColumnNames:
     def test_a_phone_column_of_other_values_is_other(self):
         assert _entity_types({"phone_model": ["iPhone 15", "Pixel 8"] * (ROWS // 2)})["phone_model"] is EntityType.OTHER
 
+    def test_a_cell_column_of_phone_numbers_is_a_phone_number(self):
+        assert _entity_types({"cell": [f"555-010-{i:04d}" for i in range(ROWS)]})["cell"] is EntityType.PHONE_NUMBER
+
+    @pytest.mark.parametrize("values", [["T cell", "B cell"] * (ROWS // 2), list(range(ROWS))])
+    def test_a_cell_column_of_other_values_is_other(self, values: list[object]):
+        assert _entity_types({"cell_type": values})["cell_type"] is EntityType.OTHER
+
     @pytest.mark.parametrize("values", [[f"123-45-{i:04d}" for i in range(ROWS)], [123450000 + i for i in range(ROWS)]])
     def test_an_ssn_column_holds_nine_digits_with_or_without_dashes(self, values: list[object]):
         assert _entity_types({"ssn": values})["ssn"] is EntityType.NATIONAL_ID
