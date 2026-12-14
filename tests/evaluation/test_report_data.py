@@ -172,10 +172,10 @@ def test_every_column_lists_its_profile_and_the_metrics_that_scored_it() -> None
     assert columns["amount"].skip_reason is None
     assert columns["color"].categorical is True
     assert "Column Distribution Stability" in columns["color"].scored_by
-    # An email column is short text that is neither categorical nor free text, so no quality metric scores it.
+    # An email column is text that isn't categorical, so the text metrics score it.
     assert columns["contact"].entity_type == "email"
-    assert columns["contact"].scored_by == []
-    assert columns["contact"].skip_reason == "Text that is neither categorical nor free text"
+    assert "Text Structure Similarity" in columns["contact"].scored_by
+    assert columns["contact"].skip_reason is None
     assert data.left_out_columns == []
 
 

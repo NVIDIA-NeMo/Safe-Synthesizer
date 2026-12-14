@@ -211,12 +211,12 @@ class TestEvaluateQuality:
         )
         scored = {column.name: column.evaluate_quality for column in profile.columns}
         assert scored == {
-            "name": False,  # TEXT, neither categorical nor free text (a replaced name)
+            "name": True,  # TEXT, scored by the text metrics, replaced or not
             "sex": True,  # categorical
             "phone": False,  # identifier-like
             "notes": True,  # free text
             "empty": False,
-            "code": False,  # TEXT, neither categorical nor free text
+            "code": False,  # identifier-like: the name rule reads "code" as an ID
             "color": True,  # categorical TEXT
             "age": True,  # INTEGER
             "price": True,  # DECIMAL
@@ -249,8 +249,14 @@ class TestEvaluateQuality:
                 False,
                 "Identifier-like entity type: unique_identifier",
             ),
-            (ValueType.TEXT, EntityType.OTHER, False, "Text that is neither categorical nor free text"),
-            (ValueType.DATETIME, EntityType.OTHER, False, "Dates aren't scored unless the column is categorical"),
+            (
+                ValueType.DATETIME,
+                EntityType.OTHER,
+                False,
+                "Dates and times aren't scored unless the column is categorical",
+            ),
+            (ValueType.TEXT, EntityType.OTHER, False, None),
+            (ValueType.TEXT, EntityType.FULL_NAME, False, None),
             (ValueType.TEXT, EntityType.OTHER, True, None),
             (ValueType.TEXT, EntityType.FREE_TEXT, False, None),
             (ValueType.DATETIME, EntityType.OTHER, True, None),
