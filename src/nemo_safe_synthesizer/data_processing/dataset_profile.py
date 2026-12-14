@@ -29,8 +29,10 @@ date are ignored. The first rule that matches wins:
   column's pattern. ``datetimes_to_text`` writes the values back exactly as they appeared, for the
   steps that read text: training, the token checks that measure training's text, and output.
   A month, day or hour written without a leading zero, as in ``1/2/1980``, gets an unpadded
-  directive such as ``%-m``, which ``strftime_extra`` writes. All-digit values such as
-  ``20240115`` never match.
+  directive such as ``%-m``, which ``strftime_extra`` writes. A time with no date, such as
+  ``11:25:00``, gets a time-only pattern such as ``%H:%M:%S``; its datetimes carry the placeholder
+  date 1900-01-01, which the pattern never writes and ``restore_input_dtypes`` drops by giving
+  Python ``time`` values. All-digit values such as ``20240115`` never match.
 - ``TEXT``: anything else.
 
 Booleans are two labels, so they are TEXT: a CSV's ``yes``/``no`` or ``true``/``false`` stay as
@@ -76,7 +78,7 @@ from ..config.columns import ValueType
 from ..config.replace_pii import EntityType
 from ..errors import DataError, ParameterError
 from ..observability import get_logger
-from .actions.dates import padded_format, strftime_extra, strptime_pattern
+from .actions.dates import padded_format, pattern_has_date, strftime_extra, strptime_pattern
 from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
 from .record_utils import read_parquet_metadata
 
@@ -123,6 +125,9 @@ _INT64_MIN, _INT64_MAX = np.iinfo(np.int64).min, np.iinfo(np.int64).max
 # and finds year-day-month guesses to drop.
 _DAY_DIRECTIVES = ("%d", "%-d")
 _MONTH_DIRECTIVES = ("%m", "%-m", "%b", "%B")
+# pandas guesses no format for a time with no date, such as 11:25:00; these are tried for values shaped like one.
+_TIME_OF_DAY_RE = re.compile(r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)? ?(?:[AP]M)?")
+_TIME_OF_DAY_FORMATS = ("%H:%M", "%H:%M:%S", "%H:%M:%S.%f", "%I:%M %p", "%I:%M:%S %p", "%I:%M%p", "%I:%M:%S%p")
 # The month, day and hour directives of a guessed format, which print a leading zero. Guesses have no ``%%``.
 _PADDED_NUMBER_RE = re.compile(r"(%[mdHI])")
 _YEAR_DIRECTIVES = ("%Y", "%y")
@@ -245,12 +250,24 @@ class ColumnProfile(BaseModel):
             parsed = parsed.dt.tz_convert(_timezone(self.utc_offset))
         return parsed
 
+    def is_time_only(self) -> bool:
+        """Return whether this is a DATETIME column whose pattern writes only a time of day, such as ``%H:%M:%S``.
+
+        Its datetimes carry a placeholder date, 1900-01-01, which only the pattern says to leave out.
+        """
+        return self.value_type == ValueType.DATETIME and self.pattern is not None and not pattern_has_date(self.pattern)
+
     def format_datetimes(self, values: pd.Series) -> pd.Series:
         """Write a DATETIME column's datetimes as text with its pattern; missing values stay missing.
 
-        Text values, such as those of a column with no pattern, are returned as they are.
+        Python ``time`` values, as ``restore_input_dtypes`` gives a time-only column, are written with
+        the pattern too. Text values, such as those of a column with no pattern, are returned as they are.
         """
-        if self.pattern is None or not pd.api.types.is_datetime64_any_dtype(values):
+        if self.pattern is None:
+            return values
+        if _holds_times(values):
+            values = _times_to_datetimes(values)
+        if not pd.api.types.is_datetime64_any_dtype(values):
             return values
         is_missing = values.isna()
         text = pd.Series(np.nan, index=values.index, dtype=object)
@@ -646,14 +663,45 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFr
     values in ``df``, so a value the input lacked is kept rather than turned into a blank. A text
     input column read as numbers is written back as text with its pattern. Other
     columns get their input dtype back when it holds every value, so an ``int64`` column with a
-    blank stays ``Int64``. CSV inputs have no input dtypes, so their columns are returned unchanged.
+    blank stays ``Int64``. CSV inputs have no input dtypes, so their columns are returned unchanged,
+    except that a time-only DATETIME column, such as one of ``11:25:00``, becomes Python ``time``
+    values, so the placeholder date its datetimes carry is never shown.
     """
     result = df.copy(deep=False)
     for name in df.columns:
         column = profile.get(str(name))
-        if column is not None and column.input_dtype is not None:
+        if column is None:
+            continue
+        if column.input_dtype is not None:
             result[name] = _restore_input_dtype(df[name], column, column.input_dtype)
+        elif column.is_time_only() and pd.api.types.is_datetime64_any_dtype(df[name]):
+            times = df[name].dt.time
+            result[name] = times.where(df[name].notna(), None)
     return result
+
+
+# The date pandas and ``strptime`` give a time of day read without one.
+_PLACEHOLDER_DATE = datetime.date(1900, 1, 1)
+
+
+def _holds_times(values: pd.Series) -> bool:
+    """Return whether ``values`` is a column of Python ``time`` values, with missing values allowed."""
+    if values.dtype != object:
+        return False
+    present = values.dropna()
+    return not present.empty and all(isinstance(value, datetime.time) for value in present)
+
+
+def _times_to_datetimes(values: pd.Series) -> pd.Series:
+    """Return Python ``time`` values as datetimes on the placeholder date; missing values become ``NaT``."""
+    return pd.Series(
+        [
+            datetime.datetime.combine(_PLACEHOLDER_DATE, value) if isinstance(value, datetime.time) else pd.NaT
+            for value in values
+        ],
+        index=values.index,
+        dtype="datetime64[ns]",
+    )
 
 
 def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
@@ -1043,13 +1091,19 @@ def _sample(distinct: pd.Series) -> list[str]:
 
 
 def _candidate_formats(sample: list[str]) -> list[str]:
-    """Return the date formats that every sampled value allows, in a stable order."""
+    """Return the date formats that every sampled value allows, in a stable order.
+
+    A value pandas guesses no format for, but that looks like a time of day, such as ``11:25:00`` or
+    ``9:05 PM``, allows the time-only formats in ``_TIME_OF_DAY_FORMATS``.
+    """
     common: set[str] | None = None
     with warnings.catch_warnings():
         # pandas warns when dayfirst disagrees with the format it guessed.
         warnings.simplefilter("ignore", UserWarning)
         for value in sample:
             guesses = {guess_datetime_format(value), guess_datetime_format(value, dayfirst=True)} - {None}
+            if not guesses and _TIME_OF_DAY_RE.fullmatch(value):
+                guesses = set(_TIME_OF_DAY_FORMATS)
             formats = {variant for fmt in guesses if fmt is not None for variant in _format_variants(fmt)}
             common = formats if common is None else common & formats
             if not common:

@@ -25,7 +25,8 @@ class ValueType(StrEnum):
     DATETIME = "datetime"
     """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
     ``datetime64`` when read from text; ``datetimes_to_text`` writes them back with the pattern. The
-    pattern may use ``%-m``, ``%-d``, ``%-H`` and ``%-I`` for numbers with no leading zero."""
+    pattern may use ``%-m``, ``%-d``, ``%-H`` and ``%-I`` for numbers with no leading zero, and may
+    hold only a time of day, such as ``%H:%M:%S``; see ``ColumnProfile.is_time_only``."""
 
     NESTED = "nested"
     """Lists and dicts, as JSONL and Parquet inputs hold them. Stored as compact JSON text; training records

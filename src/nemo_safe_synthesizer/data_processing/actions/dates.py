@@ -68,6 +68,18 @@ def padded_format(fmt: str) -> str:
     return _UNPADDED_RE.sub(lambda match: "%%" if match.group(1) is None else f"%{match.group(1)}", fmt)
 
 
+_DATE_DIRECTIVE_RE = re.compile(r"%%|%-?([aAbBcdDeFGhjmuUVwWxyY])")
+
+
+def pattern_has_date(fmt: str) -> bool:
+    """Return whether a strftime format writes any part of a date, such as ``%Y`` or ``%-d``.
+
+    A format with none, such as ``%H:%M:%S``, writes only a time of day. pandas and ``strptime`` read
+    such a value on 1900-01-01, a placeholder date that must never be shown.
+    """
+    return any(match.group(1) for match in _DATE_DIRECTIVE_RE.finditer(fmt))
+
+
 def strptime_pattern(fmt: str) -> str:
     """Return a ``strftime_extra`` format that ``strptime`` and ``pd.to_datetime`` accept.
 
