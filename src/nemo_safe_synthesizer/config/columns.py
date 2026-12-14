@@ -193,9 +193,9 @@ class ColumnSettings(NSSBaseModel):
     evaluate_quality: AutoBoolParam = Field(
         default=AUTO_STR,
         description=(
-            "Whether the quality metrics score the column. auto scores categorical, number and free_text "
-            "columns, and skips IDs, names, other short text and dates. true on a datetime column that isn't "
-            "categorical is an error: no quality metric scores those columns yet. Changes in #867."
+            "Whether the quality metrics score the column. auto scores categorical, number and text "
+            "columns, and skips IDs and other identifier-like columns, and dates. true on a datetime column "
+            "that isn't categorical is an error: no quality metric scores those columns yet."
         ),
     )
     depends_on: AutoStrL | list[str] = Field(
