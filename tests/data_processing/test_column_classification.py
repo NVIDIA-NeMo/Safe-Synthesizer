@@ -73,22 +73,33 @@ class TestShapes:
 
 @pytest.mark.unit
 class TestFreeText:
-    def test_values_averaging_more_than_two_spaces_are_free_text(self):
+    def test_notes_are_free_text(self):
         notes = [f"patient {i} said the visit went well" for i in range(ROWS)]
         assert _entity_types({"notes": notes})["notes"] is EntityType.FREE_TEXT
 
-    def test_short_notes_that_rarely_repeat_are_free_text(self):
-        notes = [f"Saw Dr. Lee {i}" if i % 2 else f"Clinic visit {i}" for i in range(ROWS)]
-        assert _entity_types({"provider": notes})["provider"] is EntityType.FREE_TEXT
+    def test_values_averaging_one_space_are_free_text(self):
+        rooms = [f"Room {i}" for i in range(ROWS)]
+        assert _entity_types({"location": rooms})["location"] is EntityType.FREE_TEXT
 
     def test_a_few_long_labels_are_not_free_text(self):
         answers = ["Moderate exercise 3 times a week", "No regular exercise at all", "Daily walks of an hour or more"]
         survey = [answers[i % len(answers)] for i in range(ROWS)]  # 3 labels averaging over 2 spaces
         assert _entity_types({"exercise": survey})["exercise"] is EntityType.OTHER
 
-    def test_labels_that_repeat_are_not_free_text(self):
+    def test_many_labels_with_spaces_are_free_text(self):
         labels = [f"Support Ticket {i % 50}" for i in range(ROWS * 5)]  # 50 labels, 4 rows each
-        assert _entity_types({"document_type": labels})["document_type"] is EntityType.OTHER
+        assert _entity_types({"document_type": labels})["document_type"] is EntityType.FREE_TEXT
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [f"AB-{1000 + i}" for i in range(ROWS)],  # codes
+            [f"{i % 24:02d}:{i % 60:02d}:00" for i in range(ROWS)],  # times of day
+            [f"https://example.com/p/{i}" for i in range(ROWS)],  # URLs
+        ],
+    )
+    def test_values_without_spaces_are_not_free_text(self, values: list[str]):
+        assert _entity_types({"sku": values})["sku"] is EntityType.OTHER
 
     def test_short_text_is_not(self):
         assert _entity_types({"label": ["New York", "Paris"] * (ROWS // 2)})["label"] is EntityType.OTHER
@@ -141,15 +152,15 @@ class TestColumnNames:
         assert _entity_types({"Name": names})["Name"] is EntityType.FULL_NAME
 
     @pytest.mark.parametrize(
-        "values",
+        ("values", "expected"),
         [
-            [f"Product {i}" for i in range(ROWS)],  # digits
-            [f"Acme {chr(65 + i % 26)}{chr(97 + i // 26)} Inc" for i in range(ROWS)],  # organizations
-            ["Ann Lee", "Bo Chan"] * (ROWS // 2),  # repeats
+            ([f"Product {i}" for i in range(ROWS)], EntityType.FREE_TEXT),  # digits
+            ([f"Acme {chr(65 + i % 26)}{chr(97 + i // 26)} Inc" for i in range(ROWS)], EntityType.FREE_TEXT),  # firms
+            (["Ann Lee", "Bo Chan"] * (ROWS // 2), EntityType.OTHER),  # repeats
         ],
     )
-    def test_a_name_column_of_other_values_is_other(self, values: list[str]):
-        assert _entity_types({"name": values})["name"] is EntityType.OTHER
+    def test_a_name_column_of_other_values_is_not_full_name(self, values: list[str], expected: EntityType):
+        assert _entity_types({"name": values})["name"] is expected
 
     def test_a_unique_zip_code_is_not_an_id(self):
         assert _entity_types({"zip_code": [f"{10000 + i}" for i in range(ROWS)]})["zip_code"] is EntityType.ZIPCODE
