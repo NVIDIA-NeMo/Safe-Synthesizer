@@ -5,7 +5,8 @@
 
 The LLM reads each column's value type, pattern and counts from the dataset profile, the entity
 type rule-based classification gave it, and a few sample values, and answers with the entity type
-it finds. The same LLM proposes patterns for TEXT columns, chooses dependencies between replaced
+it finds and, for an ID or free-text column, whether the column identifies or describes people,
+which decides whether it is replaced. The same LLM proposes patterns for TEXT columns, chooses dependencies between replaced
 columns, and maps dataset values to sampler values.
 """
 
@@ -38,7 +39,7 @@ from ...config.replace_pii import (
     is_columns_to_replace_type,
 )
 from ...data_processing.column_classification import ColumnClassification
-from ...data_processing.dataset_profile import ColumnProfile
+from ...data_processing.dataset_profile import REPLACED_WHEN_PERSONAL, ColumnProfile
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
 from ..llm_client import (
@@ -97,10 +98,16 @@ class _StructuredResponse(BaseModel):
 
 
 class _ProposedClassification(_StructuredResponse):
-    """One LLM entity-type classification; its pattern comes from a separate request."""
+    """One LLM entity-type classification; its pattern comes from a separate request.
+
+    ``replace`` answers, for a ``REPLACED_WHEN_PERSONAL`` entity type, whether the column identifies
+    or describes people; it is ignored for other entity types. Strict structured output makes the
+    model write it for every column.
+    """
 
     column_name: str
     entity_type: EntityType
+    replace: bool | None = None
 
 
 class _ClassificationResponse(_StructuredResponse):
@@ -424,8 +431,9 @@ def _classification_messages(
     system = (
         "You are helping NVIDIA NeMo Safe Synthesizer (NSS) describe a table before it is used to train a "
         "synthetic-data model. NSS replaces sensitive values with realistic fake values of the same kind, and uses "
-        "what each column means to generate and evaluate it. Your job is only to say what kind of data each column "
-        "holds. NSS decides on its own which columns to replace.\n"
+        "what each column means to generate and evaluate it. Your job is to say what kind of data each column "
+        "holds and, for IDs and free text, whether it is about people. NSS decides from the entity type whether to "
+        "replace every other column.\n"
         "\n"
         "Input\n"
         "- columns: one entry per submitted column. value_type is how NSS read the values: text, integer or "
@@ -452,14 +460,26 @@ def _classification_messages(
         "events or visits.\n"
         "3. Choose only an entity type whose value_types include the column's value_type, or text when read_from_text "
         "is true, such as phone numbers or ZIP codes read as integers.\n"
+        "4. Set replace for a unique_identifier or free_text column; NSS replaces the column when it is true.\n"
+        "- unique_identifier: true when the ID points to a person, their account or a device they use, such as "
+        "patient, customer, member, user, employee or account IDs, medical record numbers, a patient's stay, visit or "
+        "encounter IDs, and MAC addresses. False "
+        "only when it clearly names a record, document, place, product or event instead, such as order, receipt, "
+        "invoice, ticket, event, ward or hospital numbers and SKUs.\n"
+        "- free_text: true when people wrote it or it may mention a person, such as notes, messages, comments, "
+        "reviews and their titles, reasons, results and event details. False only when it can't mention a person, "
+        "such as product names or descriptions, category labels or system messages.\n"
+        "When unsure, set true. For every other entity type, set replace to null.\n"
         "Classify every submitted column. Classify the group column only if it is one of the submitted columns.\n"
         "\n"
         "Output\n"
         "Return a JSON object with one key, classifications: a list with one object per submitted column, in the "
-        "same order. Do not skip, repeat, or add columns. Each object has exactly the keys column_name and "
-        "entity_type (a catalog value). Example:\n"
-        '{"classifications":[{"column_name":"phone","entity_type":"phone_number"},'
-        '{"column_name":"visit_count","entity_type":"other"}]}'
+        "same order. Do not skip, repeat, or add columns. Each object has exactly the keys column_name, "
+        "entity_type (a catalog value) and replace (true, false or null). Example:\n"
+        '{"classifications":[{"column_name":"phone","entity_type":"phone_number","replace":null},'
+        '{"column_name":"patient_id","entity_type":"unique_identifier","replace":true},'
+        '{"column_name":"receipt_no","entity_type":"unique_identifier","replace":false},'
+        '{"column_name":"visit_count","entity_type":"other","replace":null}]}'
     )
     user = _compact_json(
         {
@@ -867,13 +887,15 @@ class LLMPlanEnhancer(PlanEnhancer):
         never targets, a target with ``depends_on`` set by the user keeps it, and a column may depend on
         a replaceable column only if that column is replaced too.
         """
-        classified = self._classify_columns(discovery_input)
+        classified, replace = self._classify_columns(discovery_input)
         classified.extend(self._fixed_classifications_with_patterns(discovery_input))
         # Columns not sent to the LLM, such as DECIMAL ones, keep the rules' answer.
         decided = {item.column_name for item in classified}
         classified.extend(item for name, item in discovery_input.rule_classifications.items() if name not in decided)
         expected_columns = {column.name for column in discovery_input.profile.columns}
-        excluded = discovery_input.protected_columns | discovery_input.kept_columns
+        # An ID or free-text column the LLM found isn't about people is kept, unless the user set replace.
+        kept_by_llm = {name for name, value in replace.items() if not value} - discovery_input.replaced_columns
+        excluded = discovery_input.protected_columns | discovery_input.kept_columns | kept_by_llm
         plan = plan_from_classifications(classified, expected_columns=expected_columns, protected_columns=excluded)
         # Repair first so dependency selection sees each target's final pattern.
         plan = self._repair_invalid_patterns(discovery_input, plan)
@@ -889,7 +911,7 @@ class LLMPlanEnhancer(PlanEnhancer):
         ]
         if candidates and discovery_input.select_dependencies:
             plan = self._select_dependencies(plan, candidates, classified, discovery_input.dataframe)
-        return ClassifiedPlan(classifications=tuple(classified), plan=plan)
+        return ClassifiedPlan(classifications=tuple(classified), plan=plan, replace=replace)
 
     def _fixed_classifications_with_patterns(self, discovery_input: PlanDiscoveryInput) -> list[ColumnClassification]:
         """Return the user's fixed classifications, with a proposed pattern where the user left it ``auto``."""
@@ -987,12 +1009,20 @@ class LLMPlanEnhancer(PlanEnhancer):
             parse=parse,
         )
 
-    def _classify_columns(self, discovery_input: PlanDiscoveryInput) -> list[ColumnClassification]:
+    def _classify_columns(
+        self, discovery_input: PlanDiscoveryInput
+    ) -> tuple[list[ColumnClassification], dict[str, bool]]:
+        """Return the classified columns and, for the ID and free-text ones, whether each is about people."""
         batches = _column_batches(discovery_input, discovery_input.columns_to_classify)
         if not batches:
-            return []
+            return [], {}
         classify = partial(self._classify_batch, discovery_input)
-        return [classification for batch in self._map_batches(classify, batches) for classification in batch]
+        classified: list[ColumnClassification] = []
+        replace: dict[str, bool] = {}
+        for batch_classified, batch_replace in self._map_batches(classify, batches):
+            classified.extend(batch_classified)
+            replace.update(batch_replace)
+        return classified, replace
 
     def _map_batches(self, request: Callable[[BatchT], ResultT], batches: Sequence[BatchT]) -> list[ResultT]:
         """Run one request per batch, concurrently up to ``max_workers``, preserving batch order."""
@@ -1010,25 +1040,29 @@ class LLMPlanEnhancer(PlanEnhancer):
         self,
         discovery_input: PlanDiscoveryInput,
         batch: list[dict[str, object]],
-    ) -> list[ColumnClassification]:
-        """Classify a batch's entity types, then ask for patterns of the TEXT columns whose type takes one."""
+    ) -> tuple[list[ColumnClassification], dict[str, bool]]:
+        """Classify a batch's entity types, then ask for patterns of the TEXT columns whose type takes one.
+
+        Also returns the model's ``replace`` answer for each ``REPLACED_WHEN_PERSONAL`` column that has one.
+        """
         expected = [str(column["column_name"]) for column in batch]
         protected = discovery_input.protected_columns.intersection(expected)
 
-        def parse_types(response: _ClassificationResponse) -> dict[str, EntityType]:
+        def parse_types(response: _ClassificationResponse) -> dict[str, _ProposedClassification]:
             actual = _submitted_names(expected, [item.column_name for item in response.classifications])
             if issue := _classification_coverage_issue(expected, actual):
                 raise _RejectedResponseError(issue)
-            return {name: item.entity_type for name, item in zip(actual, response.classifications)}
+            return dict(zip(actual, response.classifications))
 
-        entity_types = self._request_structured(
+        proposed = self._request_structured(
             purpose="PII column classification",
             messages=_classification_messages(discovery_input, batch),
             response_model=_ClassificationResponse,
             parse=parse_types,
         )
+        entity_types = {name: item.entity_type for name, item in proposed.items()}
         patterns = self._propose_patterns(batch, entity_types, protected)
-        return [
+        classified = [
             ColumnClassification(
                 column_name=name,
                 entity_type=entity_types[name],
@@ -1036,6 +1070,12 @@ class LLMPlanEnhancer(PlanEnhancer):
             )
             for name in expected
         ]
+        replace = {
+            name: item.replace
+            for name, item in proposed.items()
+            if item.replace is not None and item.entity_type in REPLACED_WHEN_PERSONAL
+        }
+        return classified, replace
 
     def _propose_patterns(
         self,

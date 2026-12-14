@@ -161,12 +161,22 @@ def _classifications(
     *,
     patterns: Mapping[str, str] | None = None,
     pattern_responses: Sequence[str | Exception] = (),
+    replace: Mapping[str, bool] | None = None,
 ) -> ClassificationScript:
-    """Script a classification reply and the patterns its batch's patterns request returns."""
+    """Script a classification reply and the patterns its batch's patterns request returns.
+
+    ``replace`` gives the model's answer for the columns it names; the others answer without the key.
+    """
+    replace = replace or {}
     response = json.dumps(
         {
             "classifications": [
-                {"column_name": column, "entity_type": entity_type} for column, entity_type in entities.items()
+                {
+                    "column_name": column,
+                    "entity_type": entity_type,
+                    **({"replace": replace[column]} if column in replace else {}),
+                }
+                for column, entity_type in entities.items()
             ]
         }
     )
@@ -631,6 +641,71 @@ class TestLLMPlanEnhancer:
         }
         assert [spec.column_name for spec in classified.plan.columns_to_replace] == ["name"]
 
+    @pytest.mark.parametrize(
+        ("replaced_columns", "targets"),
+        [
+            pytest.param(frozenset(), {"patient_id", "notes", "user_email"}, id="auto"),
+            pytest.param(
+                frozenset({"receipt_number"}),
+                {"patient_id", "receipt_number", "notes", "user_email"},
+                id="user-set-replace",
+            ),
+        ],
+    )
+    def test_id_and_free_text_columns_not_about_people_are_not_targets(
+        self, replaced_columns: frozenset[str], targets: set[str]
+    ) -> None:
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "patient_id": ["P1", "P2"],
+                    "receipt_number": ["R1", "R2"],
+                    "notes": ["Ada called about her visit", "Grace asked for a refill today"],
+                    "description": ["A soft cotton shirt with long sleeves", "A blue wool hat for cold days"],
+                    "user_email": ["ada@example.com", "grace@example.com"],
+                }
+            ),
+            from_text=True,
+        )
+        names = list(dataframe.columns)
+        rules = {name: ColumnClassification(column_name=name, entity_type=EntityType.OTHER) for name in names}
+        enhancer, _ = _enhancer(
+            [
+                _classifications(
+                    {
+                        "patient_id": "unique_identifier",
+                        "receipt_number": "unique_identifier",
+                        "notes": "free_text",
+                        "description": "free_text",
+                        "user_email": "email",
+                    },
+                    replace={
+                        "patient_id": True,
+                        "receipt_number": False,
+                        "notes": True,
+                        "description": False,
+                        "user_email": False,
+                    },
+                )
+            ]
+        )
+
+        classified = enhancer.classify_and_plan(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+                classify=frozenset(names),
+                replaced_columns=replaced_columns,
+            )
+        )
+
+        # An answer for another entity type, such as the email's, is ignored.
+        assert classified.replace == {"patient_id": True, "receipt_number": False, "notes": True, "description": False}
+        assert {spec.column_name for spec in classified.plan.columns_to_replace} == targets
+
     def test_types_and_patterns_are_separate_requests(self) -> None:
         dataframe = pd.DataFrame(
             {
@@ -657,11 +732,12 @@ class TestLLMPlanEnhancer:
             "ssn": None,
         }
         type_messages, type_model = transport.calls[0]
-        assert "NSS decides on its own which columns to replace" in type_messages[0]["content"]
+        assert "for IDs and free text, whether it is about people" in type_messages[0]["content"]
         # The classification request asks for no patterns; that is the patterns request's job.
         assert set(type_model.model_json_schema()["$defs"]["_ProposedClassification"]["properties"]) == {
             "column_name",
             "entity_type",
+            "replace",
         }
         type_payload = json.loads(type_messages[1]["content"])
         assert all(

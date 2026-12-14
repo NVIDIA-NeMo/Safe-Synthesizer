@@ -47,8 +47,10 @@ class ScriptedClassifier(PlanEnhancer):
         plan: PiiReplacementPlan | None = None,
         *,
         servers: list[FakeLocalServer] | None = None,
+        replace: Mapping[str, bool] | None = None,
     ) -> None:
         self.entity_types = dict(entity_types or {})
+        self.replace = dict(replace or {})
         self.plan = plan or PiiReplacementPlan()
         self.servers = servers
         self.inputs: list[PlanDiscoveryInput] = []
@@ -63,7 +65,9 @@ class ScriptedClassifier(PlanEnhancer):
             for name, entity_type in self.entity_types.items()
         ]
         return ClassifiedPlan(
-            classifications=(*classifications, *discovery_input.fixed_classifications), plan=self.plan
+            classifications=(*classifications, *discovery_input.fixed_classifications),
+            plan=self.plan,
+            replace=self.replace,
         )
 
     def discover_data_to_sampler_value_mapping(
@@ -714,3 +718,68 @@ class TestIntegerCodes:
         resolved = resolve_columns(dataframe, _profile(dataframe), config)
 
         assert resolved.settings["sex"].sampler_values == "auto"
+
+
+class TestReplaceWhenPersonal:
+    """For an ID or free-text column whose replace is auto, LLM classification decides whether it is about people."""
+
+    @staticmethod
+    def _dataframe() -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "patient_id": ["P1", "P2", "P3"],
+                "receipt_number": ["R1", "R2", "R3"],
+                "notes": ["Ada called about her visit", "Grace asked for a refill", "Alan missed his appointment"],
+                "description": ["A soft cotton shirt", "A blue wool hat for winter", "A pair of red running shoes"],
+            }
+        )
+
+    def test_the_llm_answer_is_replace_unless_the_user_set_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        dataframe = self._dataframe()
+        classifier = ScriptedClassifier(
+            {
+                "patient_id": EntityType.UNIQUE_IDENTIFIER,
+                "receipt_number": EntityType.UNIQUE_IDENTIFIER,
+                "notes": EntityType.FREE_TEXT,
+                "description": EntityType.FREE_TEXT,
+            },
+            replace={"patient_id": True, "receipt_number": False, "notes": True, "description": False},
+        )
+        config = _config({"description": {"replace": True}})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config, enhancer=classifier)
+
+        assert {name: column.replace for name, column in resolved.settings.items()} == {
+            "patient_id": True,
+            "receipt_number": False,
+            "notes": True,
+            "description": True,
+        }
+        assert sorted(_targets(resolved.plan)) == ["description", "notes", "patient_id"]
+        kept_logs = [record for record in caplog.records if "don't identify or describe people" in record.getMessage()]
+        assert [getattr(record, "columns", None) for record in kept_logs] == [["receipt_number"]]
+        llm_replace = {
+            getattr(record, "column", None): getattr(record, "llm_replace", None)
+            for record in caplog.records
+            if hasattr(record, "llm_replace")
+        }
+        assert llm_replace == {"patient_id": True, "receipt_number": False, "notes": True, "description": False}
+
+    def test_an_answer_for_a_column_that_ends_up_other_is_ignored(self) -> None:
+        # A row counter keeps the rules' answer, so the LLM's ID answer and its replace are dropped.
+        dataframe = pd.DataFrame({"Unnamed: 0": [2, 0, 1], "name": ["Ada", "Grace", "Alan"]})
+        classifier = ScriptedClassifier({"Unnamed: 0": EntityType.UNIQUE_IDENTIFIER}, replace={"Unnamed: 0": True})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["Unnamed: 0"].entity_type == EntityType.OTHER
+        assert resolved.settings["Unnamed: 0"].replace is False
+
+    def test_without_the_llm_id_and_free_text_columns_are_replaced(self) -> None:
+        dataframe = self._dataframe()
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False))
+
+        assert resolved.settings["receipt_number"].entity_type == EntityType.UNIQUE_IDENTIFIER
+        assert resolved.settings["receipt_number"].replace is True
