@@ -38,9 +38,9 @@ team has confirmed the URLs and provisioned the preview token. Production
 publishing and frozen Fern release versions are not configured.
 
 The API Reference entry is omitted pending generated API pages; inline Python
-symbol names currently have no API links. Tutorial notebooks have static MDX
-companions, but their handling and rendering need further work. Historical
-versions remain on GitHub Pages.
+symbol names currently have no API links. Fern check, serve, and preview
+generate gitignored tutorial MDX from the runnable notebooks without executing
+cells or including saved outputs. Historical versions remain on GitHub Pages.
 
 ## Required during migration: update both formats
 

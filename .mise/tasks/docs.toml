@@ -26,11 +26,13 @@ run = [
 ["docs:fern:preview"]
 description = "Generate a hosted Fern preview. Run docs:fern:check first; requires Fern authentication."
 dir = "docs/fern"
+depends = ["docs:fern:notebooks"]
 run = "fern generate --docs --preview"
 
 ["docs:fern:serve"]
 description = "Preview the staged Fern site locally."
 dir = "docs/fern"
+depends = ["docs:fern:notebooks"]
 run = "fern docs dev"
 
 ["docs:fern:notebooks"]
