@@ -28,6 +28,7 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_BOUNDS_KEY,
     DATETIME_PATTERNS_KEY,
     _parse_and_validate_json,
+    parse_date_bound,
 )
 from nemo_safe_synthesizer.errors import ParameterError
 
@@ -166,6 +167,44 @@ class TestResolve:
         dates = [f"01/{day:02d}/2024" for day in range(1, 21)]
         with pytest.raises(ParameterError, match="min_value is later than max_value"):
             _resolve({"visit": dates}, {"visit": {"min_value": "2024-02-01", "max_value": "01/31/2024"}})
+
+    def test_a_time_only_bound_is_a_time_in_the_pattern_or_iso(self):
+        times = [f"{hour}:05 PM" for hour in range(1, 12)] * 2
+        _, settings, _ = _resolve({"shift": times}, {"shift": {"min_value": "07:45:00", "max_value": "11:05 PM"}})
+        assert settings["shift"].pattern == "%-I:%M %p"
+        assert str(parse_date_bound("07:45:00", "%-I:%M %p")) == "1900-01-01 07:45:00"
+
+    def test_a_time_only_bound_that_is_not_a_time_never_shows_the_placeholder_date(self):
+        times = [f"{hour:02d}:30:00" for hour in range(24)]
+        with pytest.raises(ParameterError, match=r"'2024-01-31' is not a time .* such as 07:45:00$") as raised:
+            _resolve({"t": times}, {"t": {"min_value": "2024-01-31"}})
+        assert "1900" not in str(raised.value)
+
+    def test_time_only_allowed_values_are_times(self):
+        times = [f"{hour:02d}:30:00" for hour in range(7, 20)]
+        df, settings, profile = _resolve({"t": times})
+        filled = fill_allowed_values(df, settings, profile)["t"]
+        assert (filled.min_value, filled.max_value) == ("07:30:00", "19:30:00")
+
+    @pytest.mark.parametrize("entity_type", [EntityType.DATE, EntityType.DATE_OF_BIRTH])
+    def test_a_time_only_column_classified_as_a_date_becomes_text(self, entity_type: EntityType):
+        times = [f"{hour:02d}:30:00" for hour in range(20)]
+        df, settings, _ = _resolve({"t": times}, classification=Classification(entity_types={"t": entity_type}))
+        assert (settings["t"].value_type, settings["t"].entity_type) == (ValueType.TEXT, entity_type)
+        assert list(df["t"]) == times
+
+    def test_a_time_only_column_set_to_datetime_cant_be_a_date_of_birth(self):
+        times = [f"{hour:02d}:30:00" for hour in range(20)]
+        with pytest.raises(ParameterError, match=r"needs a date, but the column holds only times of day") as raised:
+            _resolve({"t": times}, {"t": {"value_type": "datetime", "entity_type": "date_of_birth"}})
+        assert "1900" not in str(raised.value)
+
+    def test_unit_word_numbers_get_number_bounds(self):
+        weights = [f"{150 + i}.1 lbs" for i in range(20)]
+        df, settings, profile = _resolve({"w": weights}, {"w": {"max_value": 500}})
+        assert (settings["w"].value_type, settings["w"].pattern) == (ValueType.DECIMAL, "0.0' lbs'")
+        filled = fill_allowed_values(df, settings, profile)["w"]
+        assert (filled.min_value, filled.max_value) == (150.1, 500)
 
     def test_a_column_read_from_text_becomes_text_when_its_entity_type_needs_it(self):
         phones = [str(5551230000 + i) for i in range(20)]
@@ -394,4 +433,16 @@ class TestGenerationReadsAllowedValues:
         assert (error is None) is accepted
         if not accepted:
             assert error is not None and "outside its allowed range" in error[0]
+
+    @pytest.mark.parametrize(("value", "accepted"), [("08:15 AM", True), ("06:59 AM", False)])
+    def test_generated_times_are_checked_against_time_bounds(self, value: str, accepted: bool):
+        schema = {
+            "type": "object",
+            DATETIME_PATTERNS_KEY: {"shift": "%I:%M %p"},
+            DATETIME_BOUNDS_KEY: {"shift": ["07:00:00", "05:00 PM"]},
+        }
+        _, error = _parse_and_validate_json(json.dumps({"shift": value}), schema)
+        assert (error is None) is accepted
+        if not accepted:
+            assert error is not None and "is a time outside its allowed range (earliest 07:00:00)" in error[0]
             assert value not in error[0]
