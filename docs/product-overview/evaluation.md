@@ -46,7 +46,7 @@ SQS comprises five metrics:
 - Text Structure Similarity: compares sentence, word, and character counts across the two datasets
 - Text Semantic Similarity: determines whether the semantic meaning of the text is preserved after synthesis
 
-The first three metrics score numeric and categorical columns and make up a tabular score; the last two score free-text columns and make up a text score. Overall SQS weights the two parts by the number of columns each part scored, so columns that no metric scores, such as names and IDs, add weight to neither. For example, with 2 categorical columns, 8 name and ID columns, and 2 free-text columns, each part gets half the weight. We show metrics with no applicable columns as N/A.
+The first three metrics score numeric and categorical columns and make up a tabular score; the last two score text columns that aren't categorical, such as notes, names, and cities, and make up a text score. Overall SQS weights the two parts by the number of columns each part scored, so columns that no metric scores, such as IDs, add weight to neither. For example, with 2 categorical columns, 8 ID columns, and 2 free-text columns, each part gets half the weight. We show metrics with no applicable columns as N/A.
 
 ### Which Columns Are Scored
 
@@ -54,16 +54,15 @@ Each column's value type (integer, decimal, date and time, text, nested, or empt
 
 - **Categorical**: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are, and so is a pandas `category` column. Replaced columns, unique identifiers, free text, empty columns, and nested columns never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - **Numeric**: other whole-number and decimal columns. The metrics compare histograms.
-- **Free text**: text columns whose entity type is `free_text`, such as notes and reviews. The text metrics score them.
+- **Text**: text columns that aren't categorical, such as notes, reviews, names, cities, and ZIP codes. The text metrics score them. For short values, such as names or ZIP codes, the scores check that the values look like the training values and spread across them the same way: a ZIP code column is checked for format and for how the codes spread across regions, not for whether each code exists.
 
 A column's `evaluate_quality` flag says whether the quality metrics score it. Unless you set it in `data.columns`, it is false for:
 
 - empty columns, and columns of lists or objects;
 - identifier-like columns, whatever their value type: the entity types `unique_identifier`, `phone_number`, `national_id`, `credit_debit_card`, `api_key`, `ipv4`, `ipv6`, and `date_of_birth`;
-- other text columns, such as names, emails, addresses, codes, and short labels with too many distinct values to be categorical;
 - date and time columns that aren't categorical.
 
-It is true for every other column. Replacement plays no part: replaced names, emails, and addresses are skipped by the text rule, and replaced IDs and dates of birth by the identifier-like rule, so replaced columns aren't scored against values the model never saw. If you set `evaluate_quality: true` on a replaced column, it is scored like any other column, and usually scores low, because its fake values don't match the original ones.
+It is true for every other column. Replacement plays no part: a replaced name, email, or address column is scored by the text metrics against the original training values, and replaced IDs and dates of birth are skipped by the identifier-like rule. In a test, fake names scored about as high as real names the model never saw. Set `evaluate_quality: false` on a column to leave it out.
 
 Each metric scores these columns. Every quality metric (the first six) scores only columns whose `evaluate_quality` is true.
 
@@ -99,11 +98,11 @@ This score measures how closely each synthetic column's value distribution match
 
 ### Text Structure Similarity
 
-This score measures how well synthetic free-text structure matches the training data by comparing average sentence, word, and character counts. Higher similarity indicates a better match.
+This score measures how well the structure of synthetic text matches the training data by comparing average sentence, word, and character counts. Higher similarity indicates a better match.
 
 ### Text Semantic Similarity
 
-We assess how well the semantic meaning of any synthetic free text matches that of the training data using cosine similarity of sentence embeddings. To penalize replaying of the training text, we hold out a 5% test set from the input data prior to training the model. We do not report Text Semantic Similarity when there is no test set or when sample sizes are too small.
+We assess how well the semantic meaning of synthetic text matches that of the training data using cosine similarity of sentence embeddings. To penalize replaying of the training text, we hold out a 5% test set from the input data prior to training the model. We do not report Text Semantic Similarity when there is no test set, and the report says so, or when sample sizes are too small. Text Structure Similarity still runs without a test set.
 
 ## Data Privacy Score (DPS)
 

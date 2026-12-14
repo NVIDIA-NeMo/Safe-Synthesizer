@@ -61,6 +61,10 @@ def _suppress_ks_exact_fallback() -> Iterator[None]:
         yield
 
 
+NO_HOLDOUT_NOTE = "Needs a holdout to compare the synthetic text with, and this run has none."
+"""Why Text Semantic Similarity has no score when the run has no holdout."""
+
+
 class TextSemanticSimilarityDatum(BaseModel):
     """Per-column text semantic similarity scores and PCA projections."""
 
@@ -98,13 +102,15 @@ class TextSemanticSimilarity(Component):
     def from_evaluation_datasets(
         evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
     ) -> TextSemanticSimilarity:
-        """Compute text semantic similarity across all text columns."""
+        """Compute text semantic similarity across all text columns.
+
+        The score compares the synthetic values with holdout values, so without a holdout it is
+        unavailable, and its notes say why.
+        """
+        if not evaluation_datasets.get_text_columns():
+            return TextSemanticSimilarity(score=EvaluationScore())
         if evaluation_datasets.test is None or evaluation_datasets.test.empty:
-            return TextSemanticSimilarity(
-                score=EvaluationScore(
-                    notes="Unable to calculate Text Semantic Similarity. No holdout test dataframe provided."
-                )
-            )
+            return TextSemanticSimilarity(score=EvaluationScore(notes=NO_HOLDOUT_NOTE))
 
         nrows = min(
             len(evaluation_datasets.training), len(evaluation_datasets.synthetic)
