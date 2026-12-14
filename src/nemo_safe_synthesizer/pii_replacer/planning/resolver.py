@@ -33,11 +33,12 @@ from ...config.types import AUTO_STR
 from ...data_processing.column_settings import (
     Classification,
     check_column_names,
+    columns_to_read_as_text,
     replacement_plan,
     resolve_column_settings,
     with_sampler_values,
 )
-from ...data_processing.dataset_profile import DatasetProfile
+from ...data_processing.dataset_profile import DatasetProfile, read_as_text
 from ...errors import ParameterError
 from ...observability import get_logger
 from .dependency_mappings import (
@@ -203,6 +204,9 @@ class ResolvedColumns:
     used_llm: bool
     """Whether LLM classification ran."""
 
+    df: pd.DataFrame
+    """The input, with each column classification made TEXT read as text; see ``columns_to_read_as_text``."""
+
 
 class _LLMSession:
     """Start the planning LLM the first time a step needs it, and only once per resolution."""
@@ -242,7 +246,9 @@ def resolve_columns(
     1. Rule-based classification, and LLM classification for the columns whose ``entity_type`` is
        ``auto`` unless ``use_llm`` is false. A row counter, such as ``Unnamed: 0``, keeps the rule
        answer, so it is never replaced as an ID.
-    2. ``data_processing.column_settings.resolve_column_settings`` decides every other field.
+    2. A column read from text whose entity type needs TEXT, such as a phone number read as
+       INTEGER, is read as text again (``columns_to_read_as_text``), and
+       ``data_processing.column_settings.resolve_column_settings`` decides every other field.
     3. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
@@ -253,7 +259,7 @@ def resolve_columns(
     The LLM starts at most once, the first time a step needs it, and stops before this returns.
 
     Args:
-        df: The full input, with dates written as text.
+        df: The full input, in the profile's value types.
         profile: The profile value type detection made of ``df``.
         config: The run's configuration; ``data.columns`` holds the user's settings.
         use_llm: Whether LLM classification may run; defaults to ``column_classification.use_llm``.
@@ -292,13 +298,22 @@ def resolve_columns(
                 "LLM classification is off; entity types come from rules and data.columns",
                 extra={"columns": len(auto_columns)},
             )
+        if as_text := columns_to_read_as_text(profile, user, classification):
+            logger.user.info(
+                f"Reading columns {as_text!r} as text, because their entity types are codes rather than numbers "
+                "or dates, such as phone numbers or ZIP codes",
+                extra={"columns": as_text},
+            )
+            df, profile = read_as_text(df, profile, as_text, locale=data_config.locale)
         settings, decided = resolve_column_settings(
             profile, user, classification=classification, protected_columns=protected, replacing=replacing
         )
         plan = replacement_plan(settings)
         replace_pii = config.replace_pii
         if replace_pii is None:
-            return ResolvedColumns(settings=settings, profile=decided, plan=plan, replace_pii=None, used_llm=used_llm)
+            return ResolvedColumns(
+                settings=settings, profile=decided, plan=plan, replace_pii=None, used_llm=used_llm, df=df
+            )
 
         validate_plan(
             df,
@@ -349,7 +364,7 @@ def resolve_columns(
         # The drawn seed is saved with the resolved configuration, so the run can be reproduced.
         replace_pii = replace_pii.model_copy(update={"seed": secrets.randbits(63)})
     return ResolvedColumns(
-        settings=settings, profile=decided, plan=resolved_plan, replace_pii=replace_pii, used_llm=used_llm
+        settings=settings, profile=decided, plan=resolved_plan, replace_pii=replace_pii, used_llm=used_llm, df=df
     )
 
 
