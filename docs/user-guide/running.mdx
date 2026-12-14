@@ -548,9 +548,12 @@ syntax spreadsheet number formats also use:
 | `1.5E3`, `2.0E-1` | decimal | `0.0E0` | 1500.0, 0.2 |
 | `1.23E+05`, `4.50E-03` | decimal | `0.00E+00` | 123000.0, 0.0045 |
 | `1.5e3`, `2.25e-1` | decimal | `0.00e0` | 1500.0, 0.225 |
+| `163.1 lbs`, `5 lbs` | decimal | `0.0' lbs'` | 163.1, 5.0 (written back `5.0 lbs`) |
 
 The text before or after the number may only be a currency sign such as `$` or `€`, a currency
-code such as `USD`, or `%`, so codes such as `Q1` or `Room 5` stay text. Every value must be
+code such as `USD`, or `%`. The text after it may also be one word after a space, such as a unit:
+`lbs`, `kg` or `years`, whatever the data writes. Codes such as `Q1`, `Room 5` or `12B` stay
+text, and so does a column that mixes units, such as `5 lbs` next to `2 kg`. Every value must be
 written back exactly by the pattern, apart from added trailing zeros. A lowercase `e`, as in
 `0.00e0`, is not part of the Unicode pattern syntax; it writes the exponent with a lowercase `e`,
 as Excel's `0.00e+00` format does. Every number must also fit in a 64-bit float: at most 15

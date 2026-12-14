@@ -20,8 +20,8 @@ class ValueType(StrEnum):
     """Whole numbers, plain or formatted such as ``$1,234``. Stored as pandas ``Int64``."""
 
     DECIMAL = "decimal"
-    """Decimal numbers, plain or formatted such as ``$1,234.50`` or ``12%``. Stored as pandas ``Float64``; the
-    pattern says how they are written."""
+    """Decimal numbers, plain or formatted such as ``$1,234.50``, ``12%`` or ``163.1 lbs``. Stored as pandas
+    ``Float64``; the pattern says how they are written."""
 
     DATETIME = "datetime"
     """Dates or date-times that one strftime format reads and prints back exactly. Stored as pandas
