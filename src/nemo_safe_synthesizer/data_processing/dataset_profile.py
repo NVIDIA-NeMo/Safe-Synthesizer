@@ -108,6 +108,7 @@ __all__ = [
     "datetimes_to_text",
     "format_datetimes",
     "format_for_output",
+    "is_month_first",
     "missing_text_values",
     "read_columns",
     "read_saved_profile",
@@ -1271,7 +1272,7 @@ def _is_day_month_swap(first: str, second: str) -> bool:
 
 def _pick_by_locale(first: str, second: str, locale: Locale | None) -> str | None:
     """Pick the day-first or month-first format the locale writes, or None with no usable locale."""
-    month_first = _is_month_first(locale)
+    month_first = is_month_first(locale)
     if month_first is None:
         return None
     for fmt in (first, second):
@@ -1281,7 +1282,7 @@ def _pick_by_locale(first: str, second: str, locale: Locale | None) -> str | Non
     return None
 
 
-def _is_month_first(locale: Locale | None) -> bool | None:
+def is_month_first(locale: Locale | None) -> bool | None:
     """Return whether the locale's CLDR date formats, such as ``M/d/yy`` for ``en_US``, put the month first.
 
     The short format decides. When it starts with the year, as ``y-MM-dd`` for ``en_CA`` does, it
