@@ -286,7 +286,7 @@ class TestTypedInputs:
         assert restored["label"].tolist()[-1] == "z"
         assert restored["digits"].tolist() == ["1", "2", "3", "4"]
 
-    def test_numeric_and_datetime_columns_keep_their_types(self) -> None:
+    def test_numeric_columns_get_nullable_dtypes_and_datetimes_keep_theirs(self) -> None:
         df = pd.DataFrame(
             {
                 "n": [1, 2, 3],
@@ -296,7 +296,8 @@ class TestTypedInputs:
             }
         )
         converted, types = read_columns(df, from_text=False)
-        pd.testing.assert_frame_equal(converted, df.assign(flag=["True", "False", "True"]))
+        expected = df.assign(n=df["n"].astype("Int64"), x=df["x"].astype("Float64"), flag=["True", "False", "True"])
+        pd.testing.assert_frame_equal(converted, expected)
         assert [types[name].value_type for name in df.columns] == [
             ValueType.INTEGER,
             ValueType.DECIMAL,
@@ -784,6 +785,22 @@ class TestFourthReviewCases:
         restored = restore_input_dtypes(apply_value_types(generated, profile), profile)
         assert str(restored["t"].dtype) == "datetime64[ns, America/New_York]"
         assert restored["t"].iloc[2].hour == 10
+
+    def test_training_and_generated_copies_share_dtypes_and_value_keys(self) -> None:
+        df = pd.DataFrame({"dose": [2.5, 5.0, np.nan, 5.0], "count": [1, 2, 2, 1], "blank": [np.nan] * 4})
+        training, profile = read_columns(df, from_text=False)
+        # Generated records arrive from JSON, so blanks are None and numbers are Python values.
+        generated = pd.DataFrame({"dose": [5.0, None, 2.5], "count": [2, 1, 1], "blank": [None] * 3}, dtype=object)
+        synthetic = apply_value_types(generated, profile)
+        assert training.dtypes.astype(str).tolist() == synthetic.dtypes.astype(str).tolist()
+        assert set(training["dose"].astype(str)) == set(synthetic["dose"].astype(str)) == {"2.5", "5.0", "<NA>"}
+        assert set(training["blank"].astype(str)) == set(synthetic["blank"].astype(str))
+
+    def test_unsigned_integers_beyond_int64_become_uint64(self) -> None:
+        df = pd.DataFrame({"h": np.array([2**63 + 5, 1], dtype="uint64")})
+        converted, profile = read_columns(df, from_text=False)
+        assert str(converted["h"].dtype) == "UInt64"
+        assert str(restore_input_dtypes(converted, profile)["h"].dtype) == "uint64"
 
     def test_unsigned_integers_with_blanks_reach_training_exactly(self) -> None:
         df = pd.DataFrame({"h": pd.array([2**63 + 5, None], dtype="UInt64")})
