@@ -187,6 +187,8 @@ class RollingStatsSimilarity(TimeSeriesComponent[RollingStatsSimilarityMetric]):
             min_data_points=ROLLING_STATS_MIN_DATA_POINTS,
             warn_data_points=ROLLING_STATS_WARN_DATA_POINTS,
         )
+        if "profiles" in details:
+            details = {**details, "window_size": cfg.window_size, "min_points": cfg.min_points}
         return RollingStatsSimilarity(score=score, details=details)
 
     @staticmethod

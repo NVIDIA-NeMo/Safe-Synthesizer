@@ -393,6 +393,8 @@ class RollingStatsDetails(ReportDataModel):
     )
     timestamp_column: str | None = Field(description="Column the values are ordered by, or null.")
     group_column: str | None = Field(description="Column that separates sequences, or null.")
+    window_size: int | None = Field(description="Configured rolling window, or null.")
+    min_points: int | None = Field(description="Configured fewest values a training sequence needs, or null.")
     data_points: int | None = Field(
         description="Training rows times evaluated numeric columns, or null when no column was selected."
     )

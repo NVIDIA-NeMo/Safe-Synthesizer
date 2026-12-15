@@ -439,6 +439,8 @@ def rolling_stats_metric(component: RollingStatsSimilarity) -> RollingStatsSimil
             evaluation_mode=details.get("evaluation_mode"),
             timestamp_column=details.get("timestamp_column"),
             group_column=details.get("group_column"),
+            window_size=details.get("window_size"),
+            min_points=details.get("min_points"),
             data_points=details.get("data_points"),
             low_data_warning=bool(details.get("low_data_warning", False)),
             counts=RollingStatsCounts.model_validate(counts) if counts is not None else None,

@@ -470,6 +470,16 @@ def test_rolling_stats_similarity_counts_short_pairs_in_the_card():
     assert "2 pairs are too short for 10 segments" in _rendered_card(component)
 
 
+def test_rolling_stats_similarity_saves_its_settings():
+    frame = _grouped_frame(groups=2, points=100)
+    config = _config(RollingStatsSimilarityParameters(window_size=10, min_points=8), group_column="group")
+
+    component = RollingStatsSimilarity.from_evaluation_datasets(_datasets(frame, frame.copy()), config)
+    details = rolling_stats_metric(component).details
+
+    assert (details.window_size, details.min_points) == (10, 8)
+
+
 def test_segment_weights_count_each_value_by_the_windows_it_falls_in():
     values = np.arange(8, dtype=float)
 
