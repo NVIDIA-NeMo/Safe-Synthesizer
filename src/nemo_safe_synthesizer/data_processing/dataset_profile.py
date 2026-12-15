@@ -151,9 +151,6 @@ DEFAULT_MISSING_TEXT = frozenset(
 FREE_TEXT_MIN_MEAN_SPACES = 2
 """Rule-based classification: a TEXT column whose values average more spaces than this is free text."""
 
-MAX_INTEGER_CATEGORIES = 10
-"""Most distinct values, blanks not counted, an INTEGER column may have and still be categorical."""
-
 ALWAYS_CATEGORICAL_ENTITY_TYPES = frozenset(
     {EntityType.GENDER, EntityType.ETHNIC_BACKGROUND, EntityType.STATE, EntityType.COUNTRY}
 )
@@ -559,13 +556,13 @@ def finalize_profile(
     A column is replaced when the plan lists it in ``columns_to_replace``, free text included.
 
     ``categorical`` is true when the input column was a pandas category, unless the column is
-    replaced. Otherwise the first rule that matches wins, with ``n`` the number of rows:
+    replaced. Otherwise the first rule that matches wins, with ``n`` the number of non-blank values:
 
     1. Replaced, ``unique_identifier``, ``free_text`` and EMPTY columns are never categorical.
     2. ``gender``, ``ethnic_background``, ``state`` and ``country`` columns always are.
-    3. A column with at most ``√n`` distinct values (a blank counts as one) and at most ``∛n``
-       values that appear once is categorical, as is an INTEGER column with at most 10 distinct
-       values (blanks not counted), negative or not.
+    3. A column with at most ``√n`` distinct values and at most ``∛n`` values that appear once is
+       categorical. Blanks count neither as a value nor toward ``n``, so a mostly blank column of
+       one-off amounts isn't categorical.
 
     The decisions read only the profile, which holds no data values.
 
@@ -688,11 +685,8 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
     stats = _counts(column)
-    rows = stats.non_null_count + stats.null_count
-    distinct = stats.unique_count + (1 if stats.null_count else 0)
-    if distinct <= rows ** (1 / 2) and stats.singleton_count <= rows ** (1 / 3):
-        return True
-    return column.value_type == ValueType.INTEGER and stats.unique_count <= MAX_INTEGER_CATEGORIES
+    filled = stats.non_null_count
+    return stats.unique_count <= filled ** (1 / 2) and stats.singleton_count <= filled ** (1 / 3)
 
 
 def quality_skip_reason(column: ColumnProfile) -> str | None:
