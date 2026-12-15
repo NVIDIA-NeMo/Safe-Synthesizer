@@ -136,6 +136,7 @@ display(pd.DataFrame({
 # - `with_column_classification(use_llm=False)` classifies columns with rules only, so no LLM starts. The rules don't recognize this dataset's two PII columns, so `columns` in `with_data` sets them.
 # - `columns` marks `cardholder` as a full name written `{First} {Last}`. PII replacement, which is on by default, replaces it with fake names in the same format before training, so the synthetic data doesn't reuse the real names. A replaced column isn't categorical, so generation may write names not seen in training, and the quality metrics don't score it, since its values aren't meant to match the originals.
 # - `columns` also marks `acct_id` as a unique identifier but keeps its values (`replace: False`), so the evaluation report can compare each synthetic account with the training account of the same ID. Preflight warns that this PII column is kept, and the quality metrics don't score identifiers. Replace real account numbers in production.
+# - `columns` sets `state` to `categorical: False`. A `state` column is categorical by default, so generation would reject records with a state not seen in training, and the quality metrics would compare how often each state appears. With `categorical: False`, generation may write any state, and the text metrics score the column instead.
 # - PII Replay, in the evaluation report, checks that no real name from the training data appears in the synthetic data. It also checks `acct_id` and reports its account IDs as replayed, since they're kept on purpose.
 # - `with_train` sets demo-specific training hyperparameters for the `HuggingFaceTB/SmolLM3-3B` base model.
 #
@@ -160,6 +161,7 @@ builder = (
         columns={
             "cardholder": {"entity_type": "full_name", "pattern": "{First} {Last}"},
             "acct_id": {"entity_type": "unique_identifier", "replace": False},
+            "state": {"categorical": False},
         },
     )
     .with_train(
