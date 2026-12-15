@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import MappingProxyType
 from typing import (
@@ -299,6 +299,10 @@ class DataParameters(Parameters):
     def settings_for(self, name: str) -> ColumnSettings:
         """Return the named column's settings, with every field ``auto`` for a column that isn't listed."""
         return self.columns.get(name) or ColumnSettings()
+
+    def columns_to_classify(self, names: Iterable[str]) -> frozenset[str]:
+        """Return the columns among ``names`` whose ``entity_type`` is ``auto``: those LLM classification classifies."""
+        return frozenset(name for name in names if self.settings_for(name).entity_type == AUTO_STR)
 
     @field_validator("random_state", mode="after", check_fields=False)
     def set_random_state_if_none(cls, v: int | int | None) -> int | None:

@@ -385,6 +385,11 @@ class TestVRAMHeadroomCheck:
         )
 
 
+def _inference_ctx(config: SafeSynthesizerParameters, columns: tuple[str, ...] = ("name", "age")) -> PreflightContext:
+    """A context whose data has ``columns``, which LLM classification classifies unless ``data.columns`` sets them."""
+    return make_ctx(config=config, data=pd.DataFrame({name: ["x"] for name in columns}))
+
+
 @pytest.mark.unit
 class TestInferenceModelCheck:
     def test_rules_only_classification_skips_inference_environment(self, default_config):
@@ -395,7 +400,7 @@ class TestInferenceModelCheck:
             {"NSS_INFERENCE_MODEL": "", "NSS_INFERENCE_ENDPOINT": "not-a-url"},
             clear=True,
         ):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
         assert issues == []
 
     @pytest.mark.parametrize(
@@ -418,7 +423,7 @@ class TestInferenceModelCheck:
         default_config.column_classification = ColumnClassificationParameters(model_id="local-model")
 
         with patch.dict("os.environ", environ, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == expected_codes
         assert all(issue.severity == "error" for issue in issues)
@@ -437,7 +442,7 @@ class TestInferenceModelCheck:
         default_config.column_classification = ColumnClassificationParameters(model_id="model")
 
         with patch.dict("os.environ", environ, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == ["inference_request_settings_invalid"]
 
@@ -445,21 +450,34 @@ class TestInferenceModelCheck:
         default_config.column_classification = ColumnClassificationParameters()
 
         with patch.dict("os.environ", {"NSS_INFERENCE_ENDPOINT": "http://localhost:8000/v1"}, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == ["inference_model_missing"]
 
-    def test_fully_listed_column_settings_skip_inference_checks(self, default_config):
-        # As --plan-only writes them: every listed column has its entity type and replace setting.
+    def test_an_entity_type_on_every_column_skips_inference_checks(self, default_config):
+        # As --plan-only writes them; replace doesn't matter, because LLM classification only decides entity types.
+        default_config.data.columns = {
+            "name": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
+            "age": ColumnSettings(entity_type=EntityType.OTHER),
+        }
+
+        with patch.dict("os.environ", {"NSS_INFERENCE_TIMEOUT": "soon"}, clear=True):
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
+
+        assert issues == []
+
+    def test_a_column_left_auto_runs_inference_checks(self, default_config):
+        # data.columns sets entity types on some columns only; LLM classification classifies email.
         default_config.data.columns = {
             "name": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
             "age": ColumnSettings(entity_type=EntityType.OTHER, replace=False),
         }
+        ctx = _inference_ctx(default_config, columns=("name", "age", "email"))
 
         with patch.dict("os.environ", {"NSS_INFERENCE_TIMEOUT": "soon"}, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(ctx)
 
-        assert issues == []
+        assert [issue.code for issue in issues] == ["inference_request_settings_invalid"]
 
     @pytest.mark.parametrize(
         ("environ", "runtime_problem", "expected_codes"),
@@ -483,14 +501,14 @@ class TestInferenceModelCheck:
                 return_value=runtime_problem,
             ),
         ):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == expected_codes
 
     def test_inference_passed_in_code_is_checked_in_place_of_the_environment(self, default_config):
         default_config.column_classification = ColumnClassificationParameters()
         ctx = replace(
-            make_ctx(config=default_config),
+            _inference_ctx(default_config),
             inference=InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model"),
         )
         environ = {
@@ -511,7 +529,7 @@ class TestInferenceModelCheck:
     def test_invalid_inference_passed_in_code_is_reported(self, default_config):
         default_config.column_classification = ColumnClassificationParameters()
         ctx = replace(
-            make_ctx(config=default_config), inference=InferenceEnvironment(endpoint="not-a-url", model_id="m")
+            _inference_ctx(default_config), inference=InferenceEnvironment(endpoint="not-a-url", model_id="m")
         )
 
         with patch.dict("os.environ", {}, clear=True):
