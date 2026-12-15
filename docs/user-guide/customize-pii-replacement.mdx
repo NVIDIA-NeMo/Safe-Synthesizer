@@ -188,7 +188,10 @@ or dates. A column whose `value_type` you set, or a typed column of a DataFrame
 or Parquet file, such as an `int64` phone column, is a configuration error
 instead: set its `value_type: text` in `data.columns`, or load it as text, for
 example with `df["phone"].astype(str)`. Making the column `other` would skip
-replacement and leave the real values in the data.
+replacement and leave the real values in the data. When rule-based
+classification gives a typed column such an entity type, such as `zipcode` for
+an `int64` `zip` column of `2139`, the run stops with this error before LLM
+classification starts.
 
 ## Patterns
 
