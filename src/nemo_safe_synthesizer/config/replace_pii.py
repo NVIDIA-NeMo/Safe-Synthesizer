@@ -268,7 +268,7 @@ ENTITIES: tuple[Entity, ...] = (
         EntityType.NATIONAL_ID,
         action=EntityAction.REPLACE,
         can_condition=False,
-        description="A government-issued personal identification number, such as a US Social Security number.",
+        description="A government-issued number for one person, such as a Social Security, tax or passport number.",
     ),
     Entity(
         EntityType.CREDIT_DEBIT_CARD,

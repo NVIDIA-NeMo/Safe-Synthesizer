@@ -154,7 +154,8 @@ def resolve_plan(
         )
     )
     entity_types = {str(name): answers.entity_types.get(str(name), EntityType.OTHER) for name in dataframe.columns}
-    # An ID or free-text column the LLM found isn't about people is kept, as column settings decide.
+    # An ID or free-text column whose values the LLM found hold no personal information is kept, as column
+    # settings decide.
     kept = {name for name, value in answers.replace.items() if not value}
     plan = PiiReplacementPlan(
         columns_to_replace=[
@@ -750,7 +751,9 @@ class TestLLMPlanEnhancer:
             "ssn": None,
         }
         type_messages, type_model = transport.calls[0]
-        assert "for IDs and free text, whether it is about people" in type_messages[0]["content"]
+        assert (
+            "for IDs and free text, whether its values may contain personal information" in type_messages[0]["content"]
+        )
         # The classification request asks for no patterns; that is the patterns request's job.
         assert set(type_model.model_json_schema()["$defs"]["_ProposedClassification"]["properties"]) == {
             "column_name",

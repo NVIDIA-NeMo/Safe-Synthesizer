@@ -5,9 +5,9 @@
 
 The LLM reads each column's value type, pattern and counts from the dataset profile, the entity
 type rule-based classification gave it, and a few sample values, and answers with the entity type
-it finds and, for an ID or free-text column, whether the column identifies or describes people,
-which decides whether it is replaced. The same LLM proposes patterns for TEXT columns, chooses
-dependencies between replaced columns, and maps dataset values to sampler values.
+it finds and, for an ID or free-text column, whether its values may contain personal
+information, which decides whether it is replaced. The same LLM proposes patterns for TEXT
+columns, chooses dependencies between replaced columns, and maps dataset values to sampler values.
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ class _StructuredResponse(BaseModel):
 class _ProposedClassification(_StructuredResponse):
     """One LLM entity-type classification; its pattern comes from a separate request.
 
-    ``replace`` answers, for a ``REPLACED_WHEN_PERSONAL`` entity type, whether the column identifies
-    or describes people; it is ignored for other entity types. Strict structured output makes the
+    ``replace`` answers, for a ``REPLACED_WHEN_PERSONAL`` entity type, whether the column's values
+    may contain personal information; it is ignored for other entity types. Strict structured output makes the
     model write it for every column.
     """
 
@@ -420,7 +420,8 @@ def _classification_messages(
         "You are helping NVIDIA NeMo Safe Synthesizer (NSS) describe a table before it is used to train a "
         "synthetic-data model. NSS replaces sensitive values with realistic fake values of the same kind, and uses "
         "what each column means to generate and evaluate it. Your job is to say what kind of data each column "
-        "holds and, for IDs and free text, whether it is about people. NSS decides from the entity type whether to "
+        "holds and, for IDs and free text, whether its values may contain personal information. NSS decides from the "
+        "entity type whether to "
         "replace every other column.\n"
         "\n"
         "Input\n"
@@ -429,7 +430,8 @@ def _classification_messages(
         "number pattern such as $#,##0.00. The counts are non_null_count, null_count, unique_count (distinct "
         "values), singleton_count (distinct values that appear once) and, for text, mean_spaces (average spaces per "
         "value). read_from_text, when true, means NSS parsed the values from text and can read them as text again. "
-        "rule_entity_type is the entity type NSS's rules gave the column from its name, values and counts. "
+        "rule_entity_type is a first guess from NSS's fixed checks on the column's name, values and counts; other "
+        "means no check was sure. "
         "samples are a few of its values. A wide table is split across several requests, so these may be only some "
         "of its columns.\n"
         "- entity_catalog: the entity types you may choose from, each with a short definition and the value_types a "
@@ -438,27 +440,19 @@ def _classification_messages(
         "context for the whole table and may not be one of the submitted columns.\n"
         "\n"
         "For each column\n"
-        "1. Check rule_entity_type against the column's name, samples and counts. The rules fire only on clear "
-        "evidence, so an entity type other than other is usually right, and other means no rule was sure. The rules "
-        "miss columns whose names they don't know, such as a doctor column of names, and can call long names or "
-        "street addresses free_text.\n"
-        "2. Keep rule_entity_type when it fits. Otherwise set entity_type to the catalog entry that matches what the "
-        "values mean, or other if none fits. Change it only on clear evidence from the name and values; when unsure, "
-        "keep it. For example, a date column is date_of_birth only when it holds people's birth dates, not dates of "
-        "events or visits.\n"
+        "1. Decide each column from its values, counts and name. The values are evidence on their own, so a column "
+        "can hold personal data even when its name says nothing.\n"
+        "2. Keep rule_entity_type when the values fit it. Otherwise set entity_type to the catalog entry that matches "
+        "what the values mean, or other if none fits. Change it only on clear evidence; when unsure, keep it. A date "
+        "column is date_of_birth only when it holds people's birth dates, not dates of events.\n"
         "3. Choose only an entity type whose value_types include the column's value_type, or text when read_from_text "
         "is true, such as phone numbers or ZIP codes read as integers.\n"
-        "4. Set replace for a unique_identifier or free_text column; NSS replaces the column when it is true.\n"
-        "- unique_identifier: true when the ID points to a person, their account or a device they use, such as "
-        "patient, customer, member, user, employee or account IDs, medical record numbers, a patient's stay, visit or "
-        "encounter IDs, and MAC addresses. False "
-        "only when it clearly names a record, document, place, product or event instead, such as order, receipt, "
-        "invoice, ticket, event, ward or hospital numbers and SKUs.\n"
-        "- free_text: true when people wrote it or it may mention a person, such as notes, messages, comments, "
-        "reviews and their titles, reasons, results and event details. False only when it can't mention a person, "
-        "such as product names or descriptions, category labels or system messages.\n"
-        "When unsure, set true. For every other entity type, set replace to null.\n"
-        "Classify every submitted column. Classify the group column only if it is one of the submitted columns.\n"
+        "4. Set replace for a unique_identifier or free_text column: true when its values may contain personal "
+        "information, false only when they can't. An ID may when it belongs to one person, such as a customer ID; it "
+        "can't when it names a record or a thing, such as an order number. Free text may when people wrote it or it "
+        "is about people, even if the samples show no names; it can't when it only labels or names things, such as "
+        "category labels. When unsure, set true. For every other entity type, set replace to null.\n"
+        "Classify every submitted column.\n"
         "\n"
         "Output\n"
         "Return a JSON object with one key, classifications: a list with one object per submitted column, in the "
