@@ -166,6 +166,27 @@ class TestValueTypeRules:
     ) -> None:
         assert _read_one(values, locale=locale)[1:] == (value_type, pattern)
 
+    @pytest.mark.parametrize(
+        ("values", "locale", "value_type", "pattern"),
+        [
+            (["23.10.55", "01.02.80", "30.12.61"], None, ValueType.DATETIME, "%d.%m.%y"),
+            (["10/23/55", "1/2/80"], None, ValueType.DATETIME, "%-m/%-d/%y"),
+            (["55-10-23", "80-02-01"], None, ValueType.DATETIME, "%y-%m-%d"),
+            # Day and month can swap, so the locale picks; the year-first reading is dropped.
+            (["01.02.03", "04.05.06"], None, ValueType.TEXT, None),
+            (["01.02.03", "04.05.06"], "de_DE", ValueType.DATETIME, "%d.%m.%y"),
+            (["23.10.55", "23.10.1955"], None, ValueType.TEXT, None),
+        ],
+    )
+    def test_two_digit_years_get_a_two_digit_year_directive(
+        self, values: list[str], locale: str | None, value_type: ValueType, pattern: str | None
+    ) -> None:
+        assert _read_one(values, locale=locale)[1:] == (value_type, pattern)
+
+    def test_two_digit_years_follow_pythons_century_rule(self) -> None:
+        values, _, _ = _read_one(["14.03.68", "14.03.69"])
+        assert values.dt.year.tolist() == [2068, 1969]
+
     def test_mixed_formats_stay_text(self) -> None:
         assert _read_one(["2024-01-15", "01/15/2024"])[1] == ValueType.TEXT
 
@@ -398,6 +419,12 @@ class TestRoundTrips:
         text = pd.DataFrame({"day": ["1/2/1980", "12/25/1980", ""], "at": ["1/2/1980 9:05", "3/14/1975 13:45", ""]})
         df, types = read_columns(text, from_text=True)
         assert types["day"].pattern == "%-m/%-d/%Y"
+        assert format_for_output(df, types).to_csv(index=False) == text.to_csv(index=False)
+
+    def test_two_digit_years_write_back_as_input_text(self) -> None:
+        text = pd.DataFrame({"dob": ["23.10.55", "01.02.80", "", "14.03.68"]})
+        df, types = read_columns(text, from_text=True)
+        assert types["dob"].pattern == "%d.%m.%y"
         assert format_for_output(df, types).to_csv(index=False) == text.to_csv(index=False)
 
     def test_times_are_given_to_users_as_times_and_written_as_the_input_wrote_them(self) -> None:

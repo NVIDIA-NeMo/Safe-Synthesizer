@@ -29,7 +29,9 @@ date are ignored. The first rule that matches wins:
   column's pattern. ``datetimes_to_text`` writes the values back exactly as they appeared, for the
   steps that read text: training, the token checks that measure training's text, and output.
   A month, day or hour written without a leading zero, as in ``1/2/1980``, gets an unpadded
-  directive such as ``%-m``, which ``strftime_extra`` writes. A time with no date, such as
+  directive such as ``%-m``, which ``strftime_extra`` writes. A two-digit year, as in ``23.10.55``,
+  gets ``%y``, which reads 00 to 68 as 2000 to 2068 and 69 to 99 as 1969 to 1999, as Python does;
+  the value is written back as ``55`` either way. A time with no date, such as
   ``11:25:00``, gets a time-only pattern such as ``%H:%M:%S``; its datetimes carry the placeholder
   date 1900-01-01, which the pattern never writes and ``restore_input_dtypes`` drops by giving
   Python ``time`` values. All-digit values such as ``20240115`` never match.
@@ -78,7 +80,13 @@ from ..config.columns import ValueType
 from ..config.replace_pii import EntityType
 from ..errors import DataError, ParameterError
 from ..observability import get_logger
-from .actions.dates import padded_format, pattern_has_date, strftime_extra, strptime_pattern
+from .actions.dates import (
+    maybe_d_str_to_fmt_multiple,
+    padded_format,
+    pattern_has_date,
+    strftime_extra,
+    strptime_pattern,
+)
 from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
 from .record_utils import read_parquet_metadata
 
@@ -1061,8 +1069,10 @@ def _datetime_format(distinct: pd.Series, *, locale: Locale | None) -> str | Non
     ``dayfirst``, each with every mix of padded and unpadded month, day and hour directives; only
     formats every sampled value allows are kept. Each must then round trip the whole column. Of
     passing formats that differ only in padding, the most padded is kept: ``12/25/1980`` gives
-    ``%m/%d/%Y``, and ``1/2/1980`` next to it gives ``%-m/%-d/%Y``. If a day-first and a
-    month-first format both pass, ``locale`` picks one, and with no locale the column stays TEXT.
+    ``%m/%d/%Y``, and ``1/2/1980`` next to it gives ``%-m/%-d/%Y``. A format that starts with a
+    two-digit year is dropped if another format passes, so ``01.02.03`` isn't read as 2001-02-03.
+    If a day-first and a month-first format both pass, ``locale`` picks one, and with no locale
+    the column stays TEXT.
     """
     sample = _sample(distinct)
     candidates = _candidate_formats(sample)
@@ -1073,7 +1083,7 @@ def _datetime_format(distinct: pd.Series, *, locale: Locale | None) -> str | Non
     # A guess comes in up to 32 padding and offset forms; the sample rules out most before the full scan.
     sampled = pd.Series(sample, dtype=object)
     candidates = [fmt for fmt in candidates if _round_trips(sampled, fmt)]
-    passing = _most_padded([fmt for fmt in candidates if _round_trips(distinct, fmt)])
+    passing = _prefer_year_last(_most_padded([fmt for fmt in candidates if _round_trips(distinct, fmt)]))
     match passing:
         case [only]:
             return only
@@ -1094,7 +1104,8 @@ def _candidate_formats(sample: list[str]) -> list[str]:
     """Return the date formats that every sampled value allows, in a stable order.
 
     A value pandas guesses no format for, but that looks like a time of day, such as ``11:25:00`` or
-    ``9:05 PM``, allows the time-only formats in ``_TIME_OF_DAY_FORMATS``.
+    ``9:05 PM``, allows the time-only formats in ``_TIME_OF_DAY_FORMATS``. Any other value pandas
+    guesses no format for allows the two-digit-year formats in ``_two_digit_year_formats``.
     """
     common: set[str] | None = None
     with warnings.catch_warnings():
@@ -1104,11 +1115,33 @@ def _candidate_formats(sample: list[str]) -> list[str]:
             guesses = {guess_datetime_format(value), guess_datetime_format(value, dayfirst=True)} - {None}
             if not guesses and _TIME_OF_DAY_RE.fullmatch(value):
                 guesses = set(_TIME_OF_DAY_FORMATS)
+            elif not guesses:
+                guesses = _two_digit_year_formats(value)
             formats = {variant for fmt in guesses if fmt is not None for variant in _format_variants(fmt)}
             common = formats if common is None else common & formats
             if not common:
                 return []
     return sorted(fmt for fmt in common or () if not _is_year_day_month(fmt))
+
+
+def _two_digit_year_formats(value: str) -> set[str]:
+    """Return the formats with a two-digit year that read ``value``, such as ``%d.%m.%y`` for ``23.10.55``.
+
+    pandas guesses no format for a two-digit year, whatever the separator. ``actions.dates`` tries
+    the day-month-year, month-day-year and year-month-day orders, so ``01.02.03`` allows
+    ``%d.%m.%y``, ``%m.%d.%y`` and ``%y.%m.%d``. Its other formats are left to pandas' guesses.
+    """
+    return {fmt for fmt in maybe_d_str_to_fmt_multiple(value) if "%y" in fmt}
+
+
+def _prefer_year_last(formats: list[str]) -> list[str]:
+    """Drop formats that start with a two-digit year if any other format is left.
+
+    Dates with a two-digit year usually put it last: ``01.02.03`` is read with ``%d.%m.%y`` or
+    ``%m.%d.%y``, and the locale picks between those, rather than with ``%y.%m.%d``.
+    """
+    year_later = [fmt for fmt in formats if not fmt.startswith("%y")]
+    return year_later or formats
 
 
 def _format_variants(fmt: str) -> list[str]:
