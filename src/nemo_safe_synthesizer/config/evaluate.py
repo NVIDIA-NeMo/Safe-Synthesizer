@@ -109,7 +109,8 @@ class RollingStatsSimilarityParameters(TimeSeriesMetricParameters):
         default=4,
         ge=4,
         description=(
-            "Minimum finite observations required in each training sequence; a synthetic sequence with fewer scores 0."
+            "Minimum finite values in each training sequence, counted over the whole sequence. A synthetic sequence "
+            "with fewer scores 0."
         ),
     )
     max_groups: int = Field(

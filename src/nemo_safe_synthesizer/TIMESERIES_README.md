@@ -488,6 +488,7 @@ Located in `src/nemo_safe_synthesizer/evaluation/components/rolling_stats_simila
 
 This metric measures whether the local average (rolling mean) and local spread (rolling standard deviation) of synthetic sequences change from beginning to end like the training sequences.
 It averages both rolling statistics over ten aligned segments of each shared group and numeric column, discounts differences explained by chance, and averages the pair similarities into a 0--10 score.
+Datasets with fewer than 1,000 data points (training rows times evaluated numeric columns) get no score, and fewer than 5,000 get a note that the score can change between runs.
 See `docs/user-guide/time-series-metrics/rolling-stats-similarity.md` for the full calculation.
 
 ### Window Membership Inference Protection

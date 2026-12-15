@@ -41,6 +41,27 @@ below it.
 - Synthetic C is the training values in reverse order. Its level falls and its
   spread shrinks, the opposite of the training data, so it scores 0.0.
 
+## Windows and segments
+
+The metric works at two scales.
+
+- A window is a short run of consecutive values, 20 by default, that slides
+  along the sequence one step at a time. Each window gives one local average
+  and one local spread. Changes slower than the window count as a change in the
+  local average, and faster wiggles count as local spread.
+- A segment is one tenth of the sequence. The metric averages the windows in
+  each segment and compares the training and synthetic segments in order, the
+  first tenth with the first tenth and so on.
+
+![An animation in four steps. First, a training sequence and a synthetic sequence for the same group and column. Second, a 20-value window slides along each sequence and traces the local average with a band for the local spread. Third, the rolling profile is cut into ten segments and each segment is averaged. Fourth, the training and synthetic segment values are compared, with a shaded band for the difference that chance alone produces, and the pair scores 10.0.](assets/rolling-stats-how-it-works.gif)
+
+Windows come first because a plain standard deviation over a tenth of the
+sequence also counts how far the level moves inside that tenth, so a steep
+trend would look like high volatility. The local spread measures how far values
+sit from the local average around them, so a trend doesn't inflate it.
+Segments are cut on the rolling profile, so the last windows of one segment
+reach into the next, and neighboring segments share a few values.
+
 ## Reading the score
 
 The score runs from 0 to 10, and higher means the synthetic data's local
@@ -55,8 +76,10 @@ series average about 7.6, because with nothing to match, the chance
 differences of a single pair sometimes exceed what the noise model predicts.
 
 The metric matches the first tenth of the training sequence with the first
-tenth of the synthetic sequence, and so on. A change that happens at the wrong
-time lowers the score, just as a missing change does. Both series are measured
+tenth of the synthetic sequence, and so on. Segments follow each sequence's own
+start and end, so a synthetic sequence whose timestamps start later is still
+compared from its start. A change that happens at the wrong point in the
+sequence lowers the score, just as a missing change does. Both series are measured
 in training standard deviations from the training mean, so the score also
 counts differences in overall level and scale, which Autocorrelation Similarity
 ignores.
@@ -104,9 +127,16 @@ The score covers only how the local average and spread change along the
 sequence. The values themselves, their distributions, and the relationships
 between columns can still match well when the score is low, as with the
 shuffled and reversed series in the figure above, which have exactly the
-training values. Read it alongside the Synthetic Quality Score and
-Autocorrelation Similarity. Compare scores across runs only when the columns,
-groups, and `window_size` are the same.
+training values. Consider Rolling Stats Similarity alongside the Synthetic
+Quality Score and Autocorrelation Similarity, and how the metrics relate to
+your use case when evaluating synthetic time series. Compare scores across runs
+only when the columns, groups, and `window_size` are the same.
+
+A single group-column pair varies from run to run. At 200 time steps,
+rerunning generation on the same training data typically moves one pair's
+score by about 1.7 points. The card's score averages every pair, so it moves
+much less with many groups and columns, about 0.5 points with 10 pairs. Scores
+from a dataset with one or two sequences are best read as a rough grade.
 
 ### Reading the report charts
 
@@ -125,8 +155,9 @@ that structure with each sensor after it, showing a weaker temperature trend, a
 later and smaller pressure step, and a humidity spread that stops growing.
 Sensor 7 also has a constant `pressure` series.
 
-The note above the charts lists any pair whose synthetic values are constant or
-mostly missing. Such a pair scores 0 but has no synthetic local average or
+The notes above the charts say when the score rests on fewer than 5,000 data
+points, and how many pairs are too short for 10 segments. They also list any
+pair whose synthetic values are constant or mostly missing. Such a pair scores 0 but has no synthetic local average or
 spread, so only Pair scores shows it. Here, the note reports the constant
 `pressure` series of sensor 7, and the other two charts use the remaining
 pairs.
@@ -190,8 +221,28 @@ The score needs:
 - At least one numeric column in both the training and synthetic data.
 - At least one group in both datasets, matched by label. Without
   `data.group_training_examples_by`, the whole dataset is one sequence.
+- At least 1,000 data points, counted as training rows times the numeric
+  columns evaluated. Below that, the card says how many data points the dataset
+  has.
 - At least one group-column pair whose training series varies, has at least
   `min_points` finite values, and has a segment with enough values.
+
+Between 1,000 and 5,000 data points, the card notes that the score can differ by
+about a point between runs.
+
+`min_points` counts the finite values in each training sequence. Shorter
+sequences use a smaller window and fewer segments:
+
+| Sequence length | Window | Segments |
+|---|---|---|
+| 4 | 3 | 2 |
+| 10 | 5 | 6 |
+| 20 | 10 | 10 |
+| 40 or more | 20 | 10 |
+
+Below 40 time steps, the window measures shorter-term change and each segment
+rests on few values. Scores from short sequences are less reliable, even when
+the dataset has enough data points in total.
 
 A training series that is constant or too sparse to measure has no local level
 or spread to compare, so the metric skips that pair. The metric also skips a
@@ -210,8 +261,12 @@ compares one training series (blue) with one synthetic series (orange):
   standard deviations. The shaded band around the training line is the
   difference that chance alone would produce.
 - The right column shows the average score across 200 random pairs from the
-  same scenario, with 200 points per sequence. The plotted pair is one of
-  them, and a single pair can land a point or more away from the average.
+  same scenario, with 200 points per sequence, and the range that most single
+  pairs fall in, from the 10th to the 90th percentile. The plotted pair is one
+  of them.
+- Scenarios in amber have the same process on both sides, but their changes
+  happen at random times. The metric isn't designed for them, as described in
+  [Limitations](#limitations).
 
 ![Eleven training and synthetic series pairs with their segment local averages, local spreads, and average scores. The scenarios are same process, different short-term correlation, no structure on either side, a weaker trend, a late step, a lost spread pattern, a larger spread, shuffled values, a smaller spread, a missing trend, and a sequence that runs backward.](assets/rolling-stats-scenarios-core.png)
 
@@ -258,7 +313,8 @@ Values are ordered by `time_series.timestamp_column` and split into sequences by
   with fewer are skipped, and synthetic series with fewer score 0.
 - Lower `max_groups` to evaluate fewer groups. When more groups are shared, the
   metric evaluates a reproducible random sample of them and reports the total,
-  evaluated, and omitted shared-group counts.
+  evaluated, and omitted shared-group counts. Every selected numeric column is
+  scored.
 
 ## Limitations
 
@@ -268,8 +324,13 @@ Values are ordered by `time_series.timestamp_column` and split into sequences by
 - It cannot tell whether a change is random or tied to a time. Changes at
   random times score low even for synthetic data from the same process, and
   matching volatility clusters score about as low as lost ones.
-- A spread pattern that the synthetic data loses while keeping the level
-  scores about 7.4, a mild loss, because the local average still matches.
+- Some changes in shape score as mild losses because the segment averages stay
+  close. A spread pattern that the synthetic data loses while keeping the level
+  scores about 7.4, a trend that becomes a single step about 7.3, and lost level
+  cycles about 5.9.
+- Single pairs vary by a point or more from run to run, so a score from one or
+  two sequences is a rough grade. The metric is turned off below 1,000 data
+  points.
 - Patterns shorter than the window, such as step-to-step persistence and
   cycles, are averaged away.
   [Autocorrelation Similarity](autocorrelation-similarity.md) measures them.
@@ -297,8 +358,15 @@ it computes two rolling statistics over complete windows:
 
 Each rolling statistic is then averaged over ten equal segments by relative
 position, from the start of the sequence to the end, giving training values
-\(T_j\) and synthetic values \(S_j\) for each statistic and segment \(j\). The
-metric compares them in three steps:
+\(T_j\) and synthetic values \(S_j\) for each statistic and segment \(j\).
+
+Two sequences from the same process never have identical segment values. The
+metric estimates how far apart they would land by chance and counts only the
+part of the gap beyond that. Values next to each other in time usually move
+together, so a segment holds less independent information than its length
+suggests, and its average varies more by chance. The first step below
+estimates that variation, and the other two turn the remaining gap into a
+score. The metric compares the segments in three steps:
 
 1. Estimate how much a segment value varies by chance. Each segment value is a
    weighted average of the finite values in the segment's windows, so its
