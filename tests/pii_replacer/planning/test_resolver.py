@@ -775,7 +775,7 @@ class TestIntegerCodes:
 
 
 class TestReplaceWhenPersonal:
-    """For an ID or free-text column whose replace is auto, LLM classification decides whether it is about people."""
+    """For an ID or free-text column whose replace is auto, LLM classification decides whether it may hold PII."""
 
     @staticmethod
     def _dataframe() -> pd.DataFrame:
@@ -811,7 +811,7 @@ class TestReplaceWhenPersonal:
             "description": True,
         }
         assert sorted(_targets(resolved.plan)) == ["description", "notes", "patient_id"]
-        kept_logs = [record for record in caplog.records if "don't identify or describe people" in record.getMessage()]
+        kept_logs = [record for record in caplog.records if "hold no personal information" in record.getMessage()]
         assert [getattr(record, "columns", None) for record in kept_logs] == [["receipt_number"]]
         llm_replace = {
             getattr(record, "column", None): getattr(record, "llm_replace", None)

@@ -123,7 +123,7 @@ class PlanEnhancer(ABC):
         """Return LLM classification's answers for the columns in ``discovery_input.classify``.
 
         That is each column's entity type, ``other`` when none fits, and, for an ID or free-text
-        column, whether it identifies or describes people (``Classification.replace``).
+        column, whether its values may contain personal information (``Classification.replace``).
         """
 
     @abstractmethod
@@ -190,7 +190,7 @@ def resolve_columns(
        (``settled_by_rules``: decimal, JSON, empty and time-of-day columns), and row counters, such
        as ``Unnamed: 0``, which keep the rule answer, so a row counter is never replaced as an ID.
        For a ``unique_identifier`` or ``free_text`` column whose ``replace`` is ``auto``, LLM
-       classification also answers whether the column identifies or describes people, and column
+       classification also answers whether its values may contain personal information, and column
        settings take that answer as its ``replace``; without LLM classification such columns are
        replaced. A debug log line names which source decided each column's entity type: the user,
        the rules or the LLM.
@@ -296,8 +296,8 @@ def resolve_columns(
             )
         ):
             logger.user.info(
-                "LLM classification found ID or free-text columns that don't identify or describe people, so they "
-                "aren't replaced; set replace: true in data.columns to replace one",
+                "LLM classification found ID or free-text columns whose values hold no personal information, so "
+                "they aren't replaced; set replace: true in data.columns to replace one",
                 extra={"columns": kept},
             )
         if as_text := columns_to_read_as_text(profile, user, classification):
@@ -467,8 +467,8 @@ def _log_classification_sources(
     ``llm`` means LLM classification changed the rules' answer; where it agreed, or didn't run, the
     source is ``rules``. An entity type the column's value type can't hold makes a column read from
     text be read as text again (``columns_to_read_as_text``), or else raises. Where LLM
-    classification answered whether an ID or free-text column identifies or describes people, the
-    line also gives that answer as ``llm_replace``.
+    classification answered whether an ID or free-text column may contain personal information,
+    the line also gives that answer as ``llm_replace``.
     """
     for column in profile.columns:
         name = column.name

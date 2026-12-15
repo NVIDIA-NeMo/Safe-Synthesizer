@@ -140,7 +140,7 @@ display(Markdown(f"```yaml\n{SETTINGS_PATH.read_text().rstrip()}\n```"))
 The settings are a draft from an LLM, so check them against what you know about the data. The file lists every column, with every field written out:
 
 - `entity_type` says what the column holds, for example `full_name`, `unique_identifier`, `free_text`, `gender` or `other`.
-- `replace` says whether PII replacement replaces the column. It follows the entity type: names and contact details are replaced, and context such as gender, city or state is kept. For IDs and free text, LLM classification decides: only those that identify or describe people are replaced, so an order number or a product description is kept.
+- `replace` says whether PII replacement replaces the column. It follows the entity type: names and contact details are replaced, and context such as gender, city or state is kept. For IDs and free text, LLM classification decides: only those whose values may contain personal information are replaced, so an order number or a column of category labels is kept.
 - `pattern` sets how values are written: for a replaced text column, the format of its new values; for dates and numbers, their format.
 - `depends_on` lists the columns a replacement follows, and `sampler_values` translates values of a guiding column, such as `sex`, to values the sampler understands.
 - `categorical`, `evaluate_quality` and the allowed values (`enum_values`, `min_value`, `max_value` and the string lengths) say how generation and evaluation treat the column. The allowed values stay `auto` until a run measures them on its training split, after replacement, so values found only in the holdout never limit generation.

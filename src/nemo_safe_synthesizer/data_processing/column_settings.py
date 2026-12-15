@@ -83,7 +83,7 @@ class Classification:
 
     ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
     where it ran. ``replace`` holds LLM classification's answer for its ``REPLACED_WHEN_PERSONAL``
-    columns: whether the column identifies or describes people.
+    columns: whether the column's values may contain personal information.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
@@ -188,8 +188,8 @@ def resolve_column_settings(
       ``pii_replacer.planning.resolver``).
     - ``replace``: whether PII replacement replaces the entity type by default, except that a
       ``unique_identifier`` or ``free_text`` column takes LLM classification's answer, where it
-      gave one, on whether the column identifies or describes people. Never for the time-series
-      timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
+      gave one, on whether the column's values may contain personal information. Never for the
+      time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
       A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.
     - ``depends_on``: none; LLM classification later selects a replaced column's dependencies
       on the replacement plan. With ``replacing`` false a replaced column's ``depends_on`` stays
