@@ -40,6 +40,18 @@ DATETIME_MIN = datetime(1677, 9, 22)
 DATETIME_MAX = datetime(2262, 4, 10)
 
 _TIME_ONLY_DATE = date(1900, 1, 1)
+
+# A two-digit year (``%y``) reads 00 to 68 as 2000 to 2068 and 69 to 99 as 1969 to 1999, as Python
+# does, so a column written with one holds only dates in these years.
+TWO_DIGIT_YEARS = (datetime(1969, 1, 1), datetime(2069, 1, 1))
+TWO_DIGIT_YEAR_RULE = "two-digit years read 00 to 68 as 2000 to 2068 and 69 to 99 as 1969 to 1999"
+
+
+def has_two_digit_year(pattern: str | None) -> bool:
+    """Return whether ``pattern`` writes the year with two digits (``%y``), as in ``%d.%m.%y``."""
+    return pattern is not None and "%y" in pattern and "%Y" not in pattern
+
+
 """The placeholder date ``strptime`` gives a value written with a time-only pattern."""
 
 DATETIME_BOUNDS_KEY = "x-nss-datetime-bounds"
@@ -366,7 +378,11 @@ def _check_datetime_bounds(column: object, parsed: datetime, pattern: str, bound
         if (is_min and value < limit) or (not is_min and value > limit):
             side = "earliest" if is_min else "latest"
             kind = "date" if pattern_has_date(pattern) else "time"
-            return (f"Value in column {column!r} is a {kind} outside its allowed range ({side} {bound})", "Date range")
+            rule = f"; {TWO_DIGIT_YEAR_RULE}" if has_two_digit_year(pattern) else ""
+            return (
+                f"Value in column {column!r} is a {kind} outside its allowed range ({side} {bound}{rule})",
+                "Date range",
+            )
     return None
 
 

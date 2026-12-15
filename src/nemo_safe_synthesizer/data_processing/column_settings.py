@@ -61,7 +61,7 @@ from .dataset_profile import (
     finalize_profile,
     replaced_by_default,
 )
-from .record_utils import parse_date_bound
+from .record_utils import TWO_DIGIT_YEAR_RULE, TWO_DIGIT_YEARS, has_two_digit_year, parse_date_bound
 
 __all__ = [
     "Classification",
@@ -352,6 +352,10 @@ def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
     A bound must be written in the column's pattern or as ISO 8601, as generation reads it; a bound
     neither reads would otherwise be skipped there without a word. For a column of times of day,
     whose pattern has no date, such as ``%H:%M:%S``, a bound is a time, such as ``07:45:00``.
+
+    A column whose pattern has a two-digit year, such as ``%d.%m.%y``, holds only dates from 1969
+    through 2068, so a bound outside those years is an error: a birth date written ``23.10.55`` is
+    read as 2055-10-23, and a ``max_value`` of 2005-12-31 would reject it in generation.
     """
     if settings.value_type != ValueType.DATETIME:
         return
@@ -369,6 +373,11 @@ def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
             example = "" if has_date else ", such as 07:45:00"
             raise ParameterError(
                 f"data.columns.{name}.{field_name} {bound!r} is not a {kind} written {written}as ISO 8601{example}"
+            )
+        if has_two_digit_year(pattern) and not TWO_DIGIT_YEARS[0] <= date < TWO_DIGIT_YEARS[1]:
+            raise ParameterError(
+                f"data.columns.{name}.{field_name} {bound!r} is outside 1969 to 2068, the only years the column's "
+                f"pattern {pattern!r} can write: {TWO_DIGIT_YEAR_RULE}. Give the bound in those years, or drop it"
             )
         parsed[field_name] = date
     if len(parsed) == 2 and parsed["min_value"] > parsed["max_value"]:
