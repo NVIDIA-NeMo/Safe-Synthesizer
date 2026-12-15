@@ -9,19 +9,16 @@ candidates without importing generator implementations.
 
 from __future__ import annotations
 
-import ipaddress
-import string
 from typing import TYPE_CHECKING
 
-from stdnum import luhn
-
 from ...config.replace_pii import EntityType
+from ...data_processing.value_shapes import is_ipv4, is_ipv6, is_luhn_valid
 from ..planning.patterns import parse_name_pattern
 
 if TYPE_CHECKING:
     from .generation import ReplacementGenerationRequest
 
-__all__ = ["generated_value_is_valid", "is_ipv4", "is_ipv6", "is_luhn_valid", "keeps_original_name_part"]
+__all__ = ["generated_value_is_valid", "keeps_original_name_part"]
 
 
 def generated_value_is_valid(request: ReplacementGenerationRequest, value: str) -> bool:
@@ -41,34 +38,6 @@ def generated_value_is_valid(request: ReplacementGenerationRequest, value: str) 
     if request.entity_type is EntityType.IPV6:
         return is_ipv6(value)
     return True
-
-
-def is_ipv4(value: str) -> bool:
-    """Return whether ``value`` is an IPv4 address."""
-    try:
-        ipaddress.IPv4Address(value)
-    except ValueError:
-        return False
-    return True
-
-
-def is_ipv6(value: str) -> bool:
-    """Return whether ``value``, with any enclosing URL brackets removed, is an IPv6 address."""
-    try:
-        ipaddress.IPv6Address(value.strip("[]"))
-    except ValueError:
-        return False
-    return True
-
-
-def is_luhn_valid(value: str) -> bool:
-    """Return whether the ASCII digits in ``value``, ignoring separators such as spaces and dashes, pass the Luhn check.
-
-    Example:
-        ``is_luhn_valid("4111 1111 1111 1111")`` is ``True``.
-    """
-    digits = "".join(character for character in value if character in string.digits)
-    return len(digits) >= 2 and luhn.is_valid(digits)
 
 
 def keeps_original_name_part(original: str, candidate: str, pattern: str | None, *, locale: str = "en_US") -> bool:
