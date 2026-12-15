@@ -413,7 +413,7 @@ column_classification:
 | `pattern` | Detected for dates and numbers; proposed by the LLM for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
 | `categorical` | From the entity type and the counts of distinct values | `true` makes generation keep to `enum_values` and evaluation compare each value's share |
 | `replace` | From the entity type: names, contact details, IDs and free text are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
-| `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates | Whether the quality metrics score the column |
+| `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates | Whether the quality metrics score the column; `true` on a `datetime` or `nested` column that isn't categorical is an error, because no metric scores those yet |
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
 | `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest | On a column others depend on: the PII sampler's values each dataset value stands for |
 | `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
@@ -428,13 +428,14 @@ off, and skips the columns whose `entity_type` you set; see
 ### Combinations Safe Synthesizer rejects
 
 Some settings can't hold together. A combination you set is a configuration
-error. One that inference produces from a field you left `auto`, such as the
-LLM calling a number column `first_name`, keeps the value type, sets the
-entity type to `other`, and logs a warning.
+error. One that mixes a field you set with one inferred from a field you left
+`auto` is an error too, and the message names the inferred value. An entity
+type that doesn't fit the value type is handled as the table says.
 
 | Combination | Why |
 |-------------|-----|
 | `categorical: true` with `replace: true` | A replaced column holds only fake values, so there are no labels to keep |
+| `evaluate_quality: true` on a `datetime` column that isn't categorical | No quality metric scores these columns yet; metrics for dates are planned |
 | `enum_values` with `replace: true` | The listed values would be real data in the generation schema |
 | `enum_values` with `categorical: false` | `enum_values` makes a column categorical |
 | An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth and dates may be `datetime` if the values have a date, not only a time of day. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |

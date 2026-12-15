@@ -243,11 +243,11 @@ class TestEvaluateQuality:
 
     def test_the_column_settings_override_the_default(self):
         profile = _finalize(
-            {"visit": [f"2024-01-{i % 28 + 1:02d} 10:{i % 60:02d}" for i in range(100)], "age": list(range(100))},
-            settings={"visit": {"evaluate_quality": True}, "age": {"evaluate_quality": False}},
+            {"code": [f"c{i}" for i in range(100)], "age": list(range(100))},
+            settings={"code": {"evaluate_quality": True}, "age": {"evaluate_quality": False}},
         )
-        assert quality_skip_reason(profile["visit"]) is not None
-        assert profile["visit"].evaluate_quality
+        assert quality_skip_reason(profile["code"]) is not None
+        assert profile["code"].evaluate_quality
         assert not profile["age"].evaluate_quality
 
     @pytest.mark.parametrize(

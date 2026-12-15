@@ -59,7 +59,6 @@ from .dataset_profile import (
     DatasetProfile,
     _rule_entity_type,
     finalize_profile,
-    replaced_by_default,
 )
 from .record_utils import TWO_DIGIT_YEAR_RULE, TWO_DIGIT_YEARS, has_two_digit_year, parse_date_bound
 
@@ -252,7 +251,7 @@ def _decide_descriptive_fields(
                 "or data.order_training_examples_by column); replacing it would scramble the order"
             )
     else:
-        replace = replaced_by_default(entity_type) and name not in protected and value_type != ValueType.EMPTY
+        replace = is_columns_to_replace_type(entity_type) and name not in protected and value_type != ValueType.EMPTY
     if replace and _is_integer_mask_column(value_type, entity_type) and isinstance(user.pattern, str):
         if user.pattern != AUTO_STR and not _is_digit_mask(user.pattern):
             raise ParameterError(
@@ -429,8 +428,7 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
     targets = [
         name
         for name, column in settings.items()
-        if (column.replace is True or (every_pii_column and replaced_by_default(entity_types[name])))
-        and is_columns_to_replace_type(entity_types[name])
+        if (column.replace is True or every_pii_column) and is_columns_to_replace_type(entity_types[name])
     ]
     specs: list[PiiColumnPlan] = []
     mapping: dict[str, dict[str, list[str]]] = {}
@@ -478,14 +476,14 @@ def fill_allowed_values(
 ) -> dict[str, ColumnSettings]:
     """Return ``settings`` with each allowed-value field the user left ``auto`` measured on ``df``.
 
-    A field the user set is kept. Columns in ``skip``, and columns ``df`` lacks, keep ``auto``: a
+    A field the user set is kept. Columns in ``skip``, and columns ``df`` or ``profile`` lacks, keep ``auto``: a
     ``--plan-only`` run skips the replaced columns, because only the fake values replacement writes
     may set their allowed values, and those are measured when the data is replaced.
 
     Args:
         df: The data to measure, such as the replaced training split, in its profile's value types.
         settings: Resolved settings, by column name.
-        profile: The profile describing ``df``; a replaced column's value type there may differ from its settings.
+        profile: The resolved profile describing ``df``; it gives each column's value type, pattern and ``categorical``.
         skip: Columns whose allowed values stay ``auto``.
     """
     filled: dict[str, ColumnSettings] = {}
@@ -494,7 +492,10 @@ def fill_allowed_values(
             filled[name] = column
             continue
         stored = profile.get(name)
-        computed = computed_allowed_values(df[name], column, stored.value_type if stored is not None else None)
+        if stored is None:
+            filled[name] = column
+            continue
+        computed = computed_allowed_values(df[name], stored)
         update = {key: value for key, value in computed.items() if getattr(column, key) == AUTO_STR}
         filled[name] = column.model_copy(update=update)
     return filled
