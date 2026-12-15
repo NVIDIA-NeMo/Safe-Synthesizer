@@ -279,9 +279,7 @@ def resolve_columns(
     check_column_names(user, [column.name for column in profile.columns])
     protected = get_protected_columns(data_config)
     llm_allowed = config.column_classification.use_llm if use_llm is None else use_llm
-    auto_columns = frozenset(
-        column.name for column in profile.columns if data_config.settings_for(column.name).entity_type == AUTO_STR
-    )
+    auto_columns = data_config.columns_to_classify(column.name for column in profile.columns)
     replacing = config.replace_pii is not None
     with ExitStack() as stack:
         session = _LLMSession(stack, config.column_classification, inference)

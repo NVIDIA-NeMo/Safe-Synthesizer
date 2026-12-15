@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Literal
 from typing_extensions import override
 
 from ...config.training import Quantization
-from ...config.types import AUTO_STR
 from ...errors import ParameterError
 from ...llm.utils import ModelRef
 from ...observability import get_logger
@@ -35,7 +34,6 @@ logger = get_logger(__name__)
 if TYPE_CHECKING:
     from transformers import PretrainedConfig
 
-    from ...config.parameters import SafeSynthesizerParameters
     from ...config.training import TrainingHyperparams
 
 __all__ = [
@@ -461,9 +459,8 @@ class InferenceModelCheck(ConfigCheck):
     endpoint and key. Settings passed in code are checked in place of the
     ``NSS_INFERENCE_*`` variables.
     Skipped when LLM classification won't run: ``column_classification.use_llm`` is false, or
-    ``data.columns`` sets ``entity_type`` and ``replace`` on every column it lists, as the file
-    ``--plan-only`` writes does. This check runs before the data is read, so it assumes such a
-    list names every column.
+    ``data.columns`` sets ``entity_type`` on every column of the input, as the file ``--plan-only``
+    writes does. One column left ``auto`` is enough for the LLM to run, so the check runs.
     """
 
     name = "env.inference"
@@ -473,7 +470,7 @@ class InferenceModelCheck(ConfigCheck):
     @override
     def check(self, ctx: ConfigView, collector: IssueCollector) -> None:
         config = ctx.config
-        if not config.column_classification.use_llm or _every_entity_type_set(config):
+        if not config.column_classification.use_llm or not config.data.columns_to_classify(ctx.column_names):
             return
         # LLM classification resolves its settings the same way.
         try:
@@ -492,18 +489,6 @@ class InferenceModelCheck(ConfigCheck):
             return
         if isinstance(inference, LocalServerRequest) and (problem := local_runtime_problem(inference.profile)):
             collector.error("inference_local_runtime_unavailable", local_runtime_problem_message(problem))
-
-
-def _every_entity_type_set(config: SafeSynthesizerParameters) -> bool:
-    """Return whether every column of a resolved ``data.columns`` has its entity type, so no LLM runs.
-
-    A configuration written by a run lists every column with every field set, so its ``replace`` is
-    concrete too; a hand-written ``data.columns`` rarely lists every column, so it is still checked.
-    """
-    columns = config.data.columns
-    return bool(columns) and all(
-        column.entity_type != AUTO_STR and column.replace != AUTO_STR for column in columns.values()
-    )
 
 
 def _has_hf_token() -> bool:
