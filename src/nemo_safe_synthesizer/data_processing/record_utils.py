@@ -561,21 +561,22 @@ def extract_and_validate_timeseries_records(
     return ParsedResponse(records=records, tokenization_time_sec=tokenization_time)
 
 
-def normalize_dataframe(dataframe: pd.DataFrame) -> pd.DataFrame:
-    """Return generated records as object columns, with ``NaN`` for every missing value.
+def records_to_dataframe(records: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
+    """Return generated records as a DataFrame of object columns, with ``NaN`` for every missing value.
 
     Each value keeps the type it was parsed with, so an ID beyond 2**53 keeps every digit and
-    ``"02054"`` stays text. ``apply_value_types`` then gives each column its value type from the dataset
-    profile. Characters that aren't valid UTF-8, such as the lone surrogates a model sometimes
-    writes, are dropped from text, so the records can be written to a file.
+    ``"02054"`` stays text; a typed DataFrame would make an integer column with a blank float. ``apply_value_types``
+    then gives each column its value type from the dataset profile. Characters that aren't valid
+    UTF-8, such as the lone surrogates a model sometimes writes, are dropped from text, so the
+    records can be written to a file.
 
     Args:
-        dataframe: DataFrame to normalize.
+        records: Parsed records, one mapping of column name to value each.
 
     Returns:
-        DataFrame with missing values normalized.
+        The records, one row each.
     """
-    result = dataframe.astype(object)
+    result = pd.DataFrame(list(records), dtype=object)
     result = result.where(result.notna(), np.nan)
     for name in result.columns:
         column = result[name]

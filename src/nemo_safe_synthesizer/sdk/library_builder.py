@@ -1132,13 +1132,16 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         # Select backend based on time_series configuration
         if self._nss_config.time_series and self._nss_config.time_series.is_timeseries:
-            self.generator = TimeseriesBackend(
-                config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
-            )
+            backend: type[VllmBackend] = TimeseriesBackend
         else:
-            self.generator = VllmBackend(
-                config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
-            )
+            backend = VllmBackend
+        # On resume, the profile was read back with the cached splits.
+        self.generator = backend(
+            config=self._nss_config,
+            model_metadata=self._llm_metadata,
+            workdir=self._workdir,
+            dataset_profile=self._dataset_profile,
+        )
 
         try:
             self.generator.initialize()

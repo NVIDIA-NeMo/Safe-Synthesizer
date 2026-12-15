@@ -35,7 +35,7 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_PATTERNS_KEY,
     _parse_and_validate_json,
     extract_and_validate_records,
-    normalize_dataframe,
+    records_to_dataframe,
     records_to_jsonl,
 )
 from nemo_safe_synthesizer.errors import DataError, ParameterError
@@ -379,7 +379,9 @@ class TestRoundTrips:
         _, types = read_columns(
             pd.DataFrame({"id": ["1", ""], "price": ["1.50", "2"], "zip": ["02054", "1"]}), from_text=True
         )
-        generated = normalize_dataframe(pd.DataFrame({"id": [3.0, np.nan], "price": [2, 2.5], "zip": ["00123", None]}))
+        generated = records_to_dataframe(
+            [{"id": 3.0, "price": 2, "zip": "00123"}, {"id": None, "price": 2.5, "zip": None}]
+        )
         typed = apply_value_types(generated, types)
         assert str(typed["id"].dtype) == "Int64"
         assert typed["id"].tolist() == [3, pd.NA]
@@ -616,8 +618,7 @@ class TestGeneratedEdgeCases:
         assert error is not None and "64-bit" in error[0]
 
     def test_one_bad_text_value_leaves_other_columns_typed(self) -> None:
-        records = pd.DataFrame({"id": [13.0, 4.0], "name": ["ok", "\ud800"]}, dtype=object)
-        normalized = normalize_dataframe(records)
+        normalized = records_to_dataframe([{"id": 13.0, "name": "ok"}, {"id": 4.0, "name": "\ud800"}])
         assert normalized["id"].tolist() == [13.0, 4.0]
 
     def test_text_that_isnt_a_whole_number_is_kept_in_an_integer_column(self) -> None:
@@ -662,7 +663,7 @@ class TestGeneratedEdgeCases:
 
     def test_large_integer_next_to_a_whole_float_stays_exact(self) -> None:
         _, profile = read_columns(pd.DataFrame({"id": ["9007199254740993", "12", ""]}), from_text=True)
-        normalized = normalize_dataframe(pd.DataFrame({"id": [9007199254740993, 12.0, None]}, dtype=object))
+        normalized = records_to_dataframe([{"id": 9007199254740993}, {"id": 12.0}, {"id": None}])
         typed = apply_value_types(normalized, profile)
         assert str(typed["id"].dtype) == "Int64"
         assert typed["id"].tolist()[:2] == [9007199254740993, 12]
