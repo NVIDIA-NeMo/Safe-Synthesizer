@@ -80,21 +80,24 @@ class TestCategorical:
         values = ["a"] * 95 + ["b", "c", "d", "e", "f"]
         assert not _finalize({"code": values})["code"].categorical
 
-    def test_a_blank_counts_as_one_distinct_value(self):
-        # 10 values fit under sqrt(100) = 10; a blank makes 11.
+    def test_blanks_dont_count(self):
+        # 10 values fit under sqrt(100) = 10; blanks add neither a value nor rows.
         values = [f"v{i % 10}" for i in range(100)]
-        assert _finalize({"code": values})["code"].categorical
-        assert not _finalize({"code": values[:-1] + [None]})["code"].categorical
+        assert _finalize({"code": values + [None] * 50})["code"].categorical
 
-    def test_integer_with_ten_values_is_categorical(self):
-        # 25 rows allow only 5 distinct values, but an INTEGER column of up to 10 values is categorical.
-        values = [i % 8 for i in range(25)]
-        assert _finalize({"rating": values})["rating"].categorical
-        # Negative values don't matter: a scale coded -4..4 is treated like one coded 1..9.
-        assert _finalize({"scale": [i % 9 - 4 for i in range(25)]})["scale"].categorical
-        assert not _finalize({"count": [i % 11 for i in range(25)]})["count"].categorical
-        # A blank isn't counted as an extra value here, only in the sqrt(n) rule.
-        assert _finalize({"rating": values[:-1] + [None]})["rating"].categorical
+    def test_mostly_blank_one_off_values_are_not_categorical(self):
+        # 9 filled values out of 1,000, all different: sqrt(9) = 3 allows only 3 distinct values.
+        amounts = [f"{100 + i * 7.31:.2f}" for i in range(9)] + [None] * 991
+        assert not _finalize({"amount": amounts})["amount"].categorical
+        assert not _finalize({"amount": [100 + i * 37 for i in range(9)] + [None] * 991})["amount"].categorical
+
+    def test_mostly_blank_repeated_value_is_categorical(self):
+        assert _finalize({"flag": ["Y"] * 5 + [None] * 995})["flag"].categorical
+
+    def test_integer_columns_follow_the_same_rule(self):
+        # 25 rows allow 5 distinct values, whatever the value type.
+        assert _finalize({"rating": [i % 5 + 1 for i in range(25)]})["rating"].categorical
+        assert not _finalize({"rating": [i % 8 for i in range(25)]})["rating"].categorical
 
     def test_empty_column_is_never_categorical(self):
         assert not _finalize({"empty": [None] * 100})["empty"].categorical

@@ -52,7 +52,7 @@ The first three metrics apply to numeric and categorical columns; the last two a
 
 Each column's type is decided once, when the data is loaded. Generation and evaluation both use it, and the training and synthetic copies of a column always get the same type.
 
-- **Categorical**: the column has few distinct values for its size. With n records, that means at most √n distinct values (a blank counts as one), with at most ∛n of them appearing only once. A whole-number column with at most 10 distinct values, such as ratings from 1 to 5 or a 0/1 flag, is also categorical. Columns the PII replacement plan marks as gender, ethnic background, state, or country always are, and so is a pandas `category` column. Columns that PII replacement replaces, columns it marks as unique identifiers, and free text never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
+- **Categorical**: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns the PII replacement plan marks as gender, ethnic background, state, or country always are, and so is a pandas `category` column. Columns that PII replacement replaces, columns it marks as unique identifiers, and free text never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - **Numeric**: other whole-number and decimal columns. The metrics compare histograms.
 - **Free text**: text columns that the PII replacement plan marks as free text, or whose values average more than two spaces. The text metrics score them.
 
