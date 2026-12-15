@@ -3,6 +3,7 @@
 
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -205,6 +206,21 @@ class TestResolveColumns:
         assert resolved.settings["name"].replace is True
         assert all("name" not in completion.propose_patterns for completion in classifier.completions)
         assert resolved.settings["name"].pattern is None
+
+    def test_a_value_type_the_user_set_limits_the_llm_entity_types(self) -> None:
+        # Read from a CSV, the INTEGER column could be read as text again for a text-only entity type, unless the
+        # user set its value type.
+        dataframe, profile = read_columns(pd.DataFrame({"contact": ["5550100000", "5550100001"]}), from_text=True)
+        classifier = ScriptedClassifier({})
+
+        resolve_columns(dataframe, profile, _config({"contact": {"value_type": "integer"}}), enhancer=classifier)
+
+        discovery_input = classifier.inputs[0]
+        assert discovery_input.fixed_value_types == {"contact"}
+        assert EntityType.PHONE_NUMBER not in discovery_input.allowed_entity_types(profile["contact"])
+        assert EntityType.PHONE_NUMBER in replace(discovery_input, fixed_value_types=frozenset()).allowed_entity_types(
+            profile["contact"]
+        )
 
     def test_every_entity_type_set_starts_no_llm(
         self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
