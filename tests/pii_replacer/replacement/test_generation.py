@@ -771,9 +771,15 @@ class TestReplacementGenerator:
 
     @pytest.mark.parametrize(
         ("locale", "written_as", "meant"),
-        [("en_US", "%m/%d/%Y", datetime(1990, 1, 12)), ("fr_FR", "%d/%m/%Y", datetime(1990, 12, 1))],
+        [
+            ("en_US", "%m/%d/%Y", datetime(1990, 1, 12)),
+            # CLDR writes en_CA dates month first, as the dataset profile reads them.
+            ("en_CA", "%m/%d/%Y", datetime(1990, 1, 12)),
+            ("fr_FR", "%d/%m/%Y", datetime(1990, 12, 1)),
+            ("ja_JP", "%d/%m/%Y", datetime(1990, 12, 1)),
+        ],
     )
-    def test_numeric_birth_date_is_read_month_first_only_for_en_us(
+    def test_numeric_birth_date_follows_the_locales_day_month_order(
         self, locale: str, written_as: str, meant: datetime
     ) -> None:
         replacement = birth_dates.shift_birth_date("01/12/1990", None, Random(0), locale=locale)

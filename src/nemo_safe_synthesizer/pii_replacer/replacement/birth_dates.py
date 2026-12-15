@@ -7,20 +7,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from functools import lru_cache
 from random import Random
 
 import dateparser
 
 from ...data_processing.actions.dates import strftime_extra, strptime_extra
+from ...data_processing.dataset_profile import is_month_first
+from ...data_processing.number_patterns import babel_locale
 
 __all__ = ["birth_date_is_supported", "random_birth_date", "shift_birth_date"]
 
 _YEAR_FIRST_PATTERNS = ("%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d")
 _MONTH_FIRST_PATTERNS = ("%m/%d/%Y", "%m-%d-%Y")
 _DAY_FIRST_PATTERNS = ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y")
-# Only en_US writes numeric dates month first, so other locales try day-first formats before
-# month-first ones: "05/04/1990" is 5 April in fr_FR and 4 May in en_US.
-_MONTH_FIRST_LOCALE = "en_US"
 # Only fixed calendar dates are accepted. dateparser's other parsers read values such as "yesterday",
 # "in 2 days", or an age like "30 years" relative to the current time, which would make the output
 # depend on the run day and turn ages into dates. Timestamps are excluded for the same reason.
@@ -51,7 +51,8 @@ class _ParsedBirthDate:
 
 def birth_date_is_supported(value: str) -> bool:
     """Return whether ``value`` contains one complete, deterministic date."""
-    return _parse_birth_date(value, None, _MONTH_FIRST_LOCALE) is not None
+    # Both day-first and month-first formats are tried, so their order doesn't change the answer.
+    return _parse_birth_date(value, None, month_first=False) is not None
 
 
 def shift_birth_date(original: str, pattern: str | None, rng: Random, *, locale: str) -> str | None:
@@ -63,8 +64,9 @@ def shift_birth_date(original: str, pattern: str | None, rng: Random, *, locale:
 
     The plan's pattern only has to cover 99% of a column, so each value is tried
     against the pattern first, then ISO 8601, common numeric formats, and strict
-    complete natural-language dates. Numeric formats are tried month first for
-    ``en_US`` and day first for every other ``locale``. Relative expressions such as ``"yesterday"``
+    complete natural-language dates. Numeric formats are tried month first where the
+    ``locale``'s CLDR date formats put the month first, as for ``en_US``, ``en_CA`` and ``en_PH``,
+    the same rule the dataset profile reads dates with, and day first otherwise. Relative expressions such as ``"yesterday"``
     or an age such as ``"30 years"`` are not fixed dates and are not parsed. The replacement uses the pattern when one
     is configured, else the numeric format that parsed, else ISO 8601. ``None``
     means the value could not be parsed; the caller then generates a random
@@ -79,7 +81,7 @@ def shift_birth_date(original: str, pattern: str | None, rng: Random, *, locale:
         ``"11/03/1989"``, ``"1990-02-14"`` also shifts and is written as
         ``%m/%d/%Y``, and ``"08/2010"`` returns ``None``.
     """
-    parsed = _parse_birth_date(original, pattern, locale)
+    parsed = _parse_birth_date(original, pattern, month_first=_reads_month_first(locale))
     if parsed is None:
         return None
     # The bounds have no timezone, so compare the wall-clock value; the shift keeps any timezone.
@@ -118,7 +120,16 @@ def random_birth_date(pattern: str | None, rng: Random) -> str:
     return strftime_extra(datetime.combine(value, time(), tzinfo=UTC), pattern)
 
 
-def _parse_birth_date(original: str, pattern: str | None, locale: str) -> _ParsedBirthDate | None:
+@lru_cache(maxsize=32)
+def _reads_month_first(locale: str) -> bool:
+    """Return whether ``locale`` writes numeric dates month first: "05/04/1990" is 4 May in en_CA, 5 April in fr_FR.
+
+    A locale whose formats don't say, such as ``ja_JP``, which puts the year first, reads day first.
+    """
+    return is_month_first(babel_locale(locale)) is True
+
+
+def _parse_birth_date(original: str, pattern: str | None, *, month_first: bool) -> _ParsedBirthDate | None:
     """Return the parsed date and the format to write its replacement in, or ``None`` if no format fits."""
     if pattern is not None:
         try:
@@ -131,7 +142,7 @@ def _parse_birth_date(original: str, pattern: str | None, locale: str) -> _Parse
     except ValueError:
         pass
 
-    for candidate in _numeric_patterns(locale):
+    for candidate in _numeric_patterns(month_first):
         try:
             return _ParsedBirthDate(datetime.strptime(original, candidate), pattern or candidate)
         except ValueError:
@@ -148,8 +159,8 @@ def _parse_birth_date(original: str, pattern: str | None, locale: str) -> _Parse
     return None
 
 
-def _numeric_patterns(locale: str) -> tuple[str, ...]:
-    """Return the numeric date formats to try, in order, for ``locale``."""
-    if locale == _MONTH_FIRST_LOCALE:
+def _numeric_patterns(month_first: bool) -> tuple[str, ...]:
+    """Return the numeric date formats to try, in order, month-first ones first if ``month_first``."""
+    if month_first:
         return (*_YEAR_FIRST_PATTERNS, *_MONTH_FIRST_PATTERNS, *_DAY_FIRST_PATTERNS)
     return (*_YEAR_FIRST_PATTERNS, *_DAY_FIRST_PATTERNS, *_MONTH_FIRST_PATTERNS)
