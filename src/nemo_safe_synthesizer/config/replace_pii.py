@@ -428,7 +428,11 @@ EXCLUSIVE_DEPENDS_ON_GROUPS: tuple[tuple[frozenset[EntityType], ...], ...] = (
 
 
 def is_columns_to_replace_type(entity_type: EntityType) -> bool:
-    """Whether ``entity_type`` may appear on ``columns_to_replace``."""
+    """Whether ``entity_type`` may appear on ``columns_to_replace``, and is replaced when a column's ``replace`` is ``auto``.
+
+    True for the types PII replacement replaces, such as names and IDs, and for ``free_text``, whose
+    PII it rewrites; false for context types, such as ``gender`` and ``state``, and for ``other``.
+    """
     return ENTITY_BY_TYPE[entity_type].action is not EntityAction.IDENTIFY_ONLY
 
 

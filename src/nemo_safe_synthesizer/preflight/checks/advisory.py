@@ -7,9 +7,8 @@ from __future__ import annotations
 
 from typing_extensions import override
 
-from ...config.replace_pii import EntityType
+from ...config.replace_pii import EntityType, is_columns_to_replace_type
 from ...config.types import AUTO_STR
-from ...data_processing.dataset_profile import replaced_by_default
 from ..base import AdvisoryCheck, IssueCollector
 from ..types import DataFrameView
 from ._helpers import resolved_record_count
@@ -83,7 +82,7 @@ class KeptPiiCheck(AdvisoryCheck):
             if column.entity_type == AUTO_STR or column.replace is not False:
                 continue
             entity_type = EntityType(column.entity_type)
-            if replaced_by_default(entity_type):
+            if is_columns_to_replace_type(entity_type):
                 collector.warning(
                     "pii_column_kept",
                     f"{name} ({entity_type.value}) is kept, not replaced: its real values are used for training. "

@@ -124,14 +124,14 @@ def _allowed_values(series: pd.Series, column: ColumnSettings | None, profiled: 
     held = {name: getattr(column, name) for name in ALLOWED_VALUE_FIELDS}
     if all(value != AUTO_STR for value in held.values()):
         return held
-    described = column.model_copy(
+    described = profiled.model_copy(
         update={
-            name: getattr(profiled, name)
+            name: getattr(column, name)
             for name in ("value_type", "categorical", "pattern")
-            if getattr(column, name) == AUTO_STR
+            if getattr(column, name) != AUTO_STR
         }
     )
-    computed = computed_allowed_values(series, described, profiled.value_type)
+    computed = computed_allowed_values(series, described)
     return {name: computed[name] if value == AUTO_STR else value for name, value in held.items()}
 
 
@@ -165,32 +165,26 @@ def _typed_schema(series: pd.Series, allowed: Mapping[str, object], value_type: 
     return {"type": col_types}
 
 
-def computed_allowed_values(
-    values: pd.Series, column: ColumnSettings, value_type: ValueType | None = None
-) -> dict[str, object]:
+def computed_allowed_values(values: pd.Series, column: ColumnProfile) -> dict[str, object]:
     """Return the allowed values the training ``values`` give a column, in ``column_settings.yaml``'s form.
 
     A categorical column lists its distinct values, sorted, with ``None`` for a blank. Otherwise an
     INTEGER or DECIMAL column gets its smallest and largest value, a DATETIME column its earliest and
-    latest date written with its pattern, and a TEXT column the length bounds generation allows:
+    latest value written with its pattern, and a TEXT column the length bounds generation allows:
     ``STRING_LENGTH_MULTIPLE`` times shorter and longer than any training value. Fields that don't
     apply are ``None``.
-
-    ``value_type`` is how ``values`` are stored now, when replacement changed it, as for an INTEGER ID
-    replaced with text; it defaults to ``column.value_type``.
     """
     result: dict[str, object] = dict.fromkeys(ALLOWED_VALUE_FIELDS)
     present = values.dropna()
-    stored = value_type or column.value_type
     if column.categorical is True:
-        if stored == ValueType.DATETIME and pd.api.types.is_datetime64_any_dtype(values):
+        if column.value_type == ValueType.DATETIME:
             # Generation writes and checks dates as text in the column's pattern, so the enum lists them that way.
             values = _dates_as_text(values, column)
         result["enum_values"] = _enum_values(values)
         return result
     if present.empty:
         return result
-    match stored:
+    match column.value_type:
         case ValueType.INTEGER:
             result["min_value"], result["max_value"] = int(present.min()), int(present.max())
         case ValueType.DECIMAL:
@@ -204,33 +198,32 @@ def computed_allowed_values(
     return result
 
 
-def _date_bounds(present: pd.Series, column: ColumnSettings) -> tuple[object, object]:
-    """Return a DATETIME column's earliest and latest values, written with its pattern."""
-    from .actions.dates import strftime_extra, strptime_pattern
+def _date_bounds(present: pd.Series, column: ColumnProfile) -> tuple[object, object]:
+    """Return a DATETIME column's earliest and latest values, written as ``_dates_as_text`` writes them.
 
-    pattern = column.pattern if isinstance(column.pattern, str) else None
-    if not pd.api.types.is_datetime64_any_dtype(present):
-        parsed = pd.to_datetime(present, format=strptime_pattern(pattern) if pattern else None, errors="coerce")
-        present = parsed.dropna()
+    Values held as text, as a column's values are once written for generation, are read with the pattern.
+    """
+    from .actions.dates import strptime_pattern
+
+    if pd.api.types.infer_dtype(present, skipna=True) == "string":
+        pattern = column.pattern
+        present = pd.to_datetime(present, format=strptime_pattern(pattern) if pattern else None, errors="coerce")
+        present = present.dropna()
         if present.empty:
             return None, None
-    earliest, latest = present.min(), present.max()
-    if pattern is None:
-        return earliest.isoformat(), latest.isoformat()
-    return strftime_extra(earliest.to_pydatetime(), pattern), strftime_extra(latest.to_pydatetime(), pattern)
+    earliest, latest = _dates_as_text(pd.Series([present.min(), present.max()]), column)
+    return earliest, latest
 
 
-def _dates_as_text(values: pd.Series, column: ColumnSettings) -> pd.Series:
-    """Return a DATETIME column's values written with its pattern, or as ISO dates without one; blanks stay blank."""
-    from .actions.dates import strftime_extra
+def _dates_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
+    """Return a DATETIME column's values as text: with its pattern (``ColumnProfile.format_datetimes``), or ISO 8601.
 
-    pattern = column.pattern if isinstance(column.pattern, str) else None
-    present = values.notna()
-    text = pd.Series(None, index=values.index, dtype=object)
-    text[present] = [
-        strftime_extra(value.to_pydatetime(), pattern) if pattern else value.isoformat() for value in values[present]
-    ]
-    return text
+    Times of day, and values with a UTC offset, are written as ``format_datetimes`` writes them. A
+    column with no pattern is written as ISO 8601. Blanks stay blank.
+    """
+    if column.pattern is not None:
+        return column.format_datetimes(values)
+    return values.map(lambda value: value.isoformat() if pd.notna(value) else None)
 
 
 def _enum_values(values: pd.Series) -> list[object]:
