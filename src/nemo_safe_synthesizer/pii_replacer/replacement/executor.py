@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from ...config.replace_pii import DataToSamplerValueMapping, EntityType, PiiColumnPlan, PiiReplacementPlan
+from ...data_processing.dataset_profile import format_datetimes
 from ...errors import DataError, GenerationError, InternalError, ParameterError, SafeSynthesizerError
 from ...observability import get_logger
 from ..phone_numbers import phone_identity, phone_in_layout, phone_region
@@ -23,7 +24,7 @@ from ..transform_result import (
     StructuredReplacementRecord,
 )
 from .addresses import AddressParts, detect_address_parts
-from .canonicalization import canonicalize_scalar, cell_texts, is_missing_scalar
+from .canonicalization import canonicalize_scalar, is_missing_scalar
 from .collisions import IDENTIFIER_ENTITY_TYPES, CandidateChooser, ReplacementOutcome, ReplacementOwners, all_distinct
 from .detection import FreeTextDetector
 from .free_text import FreeTextColumnStatistics, FreeTextReplacementExecutor
@@ -280,7 +281,7 @@ class ReplacementExecutor:
         column_position = dataframe.columns.get_loc(spec.column_name)
         if not isinstance(column_position, int):
             raise ParameterError(f"replacement column {spec.column_name!r} is duplicated in the dataframe")
-        original_texts = cell_texts(dataframe.iloc[:, column_position], spec.pattern)
+        original_texts = format_datetimes(dataframe.iloc[:, column_position], spec.pattern).astype(str).tolist()
         address_parts = self._address_parts.get(spec.column_name, {})
         for row_position in range(len(dataframe)):
             original = dataframe.iat[row_position, column_position]
@@ -364,7 +365,7 @@ class ReplacementExecutor:
             raise ParameterError(f"replacement column {spec.column_name!r} is duplicated in the dataframe")
         # Generators receive the same text form that plan validation checked patterns against, with
         # datetimes written in the column's pattern; the typed canonical identity is kept for cache keys and seeds.
-        original_texts = cell_texts(working.iloc[:, column_position], spec.pattern)
+        original_texts = format_datetimes(working.iloc[:, column_position], spec.pattern).astype(str).tolist()
         if working.iloc[:, column_position].notna().any():
             working[spec.column_name] = working[spec.column_name].astype(object)
         address_parts = self._address_parts.get(spec.column_name, {})
@@ -816,7 +817,7 @@ def _column_statistics(
             continue
         non_missing = [
             text
-            for value, text in zip(source.tolist(), cell_texts(source, spec.pattern), strict=True)
+            for value, text in zip(source.tolist(), format_datetimes(source, spec.pattern).astype(str), strict=True)
             if not _has_nothing_to_replace(spec, value)
         ]
         changed = sum(
@@ -872,7 +873,7 @@ def _original_texts(dataframe: pd.DataFrame, spec: PiiColumnPlan) -> list[str]:
     column = dataframe[spec.column_name]
     return [
         text
-        for value, text in zip(column.tolist(), cell_texts(column, spec.pattern), strict=True)
+        for value, text in zip(column.tolist(), format_datetimes(column, spec.pattern).astype(str), strict=True)
         if not _has_nothing_to_replace(spec, value)
     ]
 
