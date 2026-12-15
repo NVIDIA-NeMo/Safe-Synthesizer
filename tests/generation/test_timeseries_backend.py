@@ -42,6 +42,7 @@ from nemo_safe_synthesizer.llm.metadata import (
     ModelMetadata,
     TimeseriesMetadata,
 )
+from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
 
 PROMPT_TEMPLATE = "[INST] {instruction} {schema} [/INST]{prefill}"
 
@@ -276,6 +277,30 @@ class TestHasReachedStopTime:
 
 class TestComputeExpectedRecordsPerGroup:
     """Tests for the _compute_expected_records_per_group method."""
+
+    def test_day_first_start_and_stop_from_preprocessing_drive_generation(
+        self, timeseries_model_metadata, mock_workdir
+    ):
+        """Preprocessing writes start and stop in the timestamp pattern, which generation parses them with."""
+        days = ["03/04/2024", "04/04/2024", "05/04/2024"]
+        df = pd.DataFrame({"group_id": ["group_A"] * 3 + ["group_B"] * 3, "timestamp": days * 2, "value": range(6)})
+        config = SafeSynthesizerParameters.from_params(
+            group_training_examples_by="group_id",
+            is_timeseries=True,
+            order_training_examples_by="timestamp",
+            columns={"timestamp": {"value_type": "datetime", "pattern": "%d/%m/%Y", "min_value": "02/04/2024"}},
+            rope_scaling_factor=1,
+        )
+        _, config, _ = process_timeseries_data(df, config)
+        assert (config.data.start_timestamp, config.data.stop_timestamp) == ("02/04/2024", "05/04/2024")
+
+        backend = create_timeseries_backend(config, timeseries_model_metadata, mock_workdir)
+
+        assert backend._compute_expected_records_per_group() == 4
+        assert backend._has_reached_stop_time([{"timestamp": "05/04/2024"}])
+        assert not backend._has_reached_stop_time([{"timestamp": "04/04/2024"}])
+        # The prefix is JSON, which writes "/" as "\\/"; the start it seeds is in the pattern.
+        assert '"timestamp":"02\\/04\\/2024"' in backend._group_prefixes["group_A"]
 
     def test_computes_expected_records(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Test expected records calculation: (stop - start) / interval + 1."""

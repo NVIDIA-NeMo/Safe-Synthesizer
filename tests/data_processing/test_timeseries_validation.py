@@ -230,15 +230,22 @@ def test_routing_does_not_fallback_for_null_timestamps():
 
 def test_validate_start_stop_consistency_valid():
     """Validation passes when all groups have the same start/stop."""
+    start_moment, stop_moment = pd.Timestamp("2024-04-03"), pd.Timestamp("2024-04-05")
     stats = [
-        TimeSeriesGroupTimestampStats("A", "2024-01-01", "2024-01-03", 3600),
-        TimeSeriesGroupTimestampStats("B", "2024-01-01", "2024-01-03", 3600),
+        TimeSeriesGroupTimestampStats("A", start_moment, stop_moment, 86400),
+        TimeSeriesGroupTimestampStats("B", start_moment, stop_moment, 86400),
     ]
 
-    start, stop = validate_start_stop_consistency(stats)
+    start, stop = validate_start_stop_consistency(stats, "%d/%m/%Y")
 
-    assert start == "2024-01-01"
-    assert stop == "2024-01-03"
+    # Written in the timestamp format, as generation parses them.
+    assert (start, stop) == ("03/04/2024", "05/04/2024")
+
+
+def test_validate_start_stop_consistency_writes_elapsed_seconds_as_numbers():
+    stats = [TimeSeriesGroupTimestampStats("A", 0.0, 7200.0, 3600), TimeSeriesGroupTimestampStats("B", 0, 7200, 3600)]
+
+    assert validate_start_stop_consistency(stats, "elapsed_seconds") == ("0", "7200")
 
 
 def test_validate_start_stop_consistency_different_starts_raises():
@@ -249,7 +256,7 @@ def test_validate_start_stop_consistency_different_starts_raises():
     ]
 
     with pytest.raises(DataError, match="Start timestamps differ across groups"):
-        validate_start_stop_consistency(stats)
+        validate_start_stop_consistency(stats, "%Y-%m-%d")
 
 
 def test_validate_start_stop_consistency_different_stops_raises():
@@ -260,7 +267,7 @@ def test_validate_start_stop_consistency_different_stops_raises():
     ]
 
     with pytest.raises(DataError, match="Stop timestamps differ across groups"):
-        validate_start_stop_consistency(stats)
+        validate_start_stop_consistency(stats, "%Y-%m-%d")
 
 
 @pytest.mark.parametrize(
@@ -327,7 +334,7 @@ def test_validate_timeseries_data_reads_timestamps_with_the_column_pattern():
     result = validate_timeseries_data(df, config)
 
     assert result.timestamp_format == "%d/%m/%Y"
-    assert result.start_timestamp == str(pd.Timestamp("2024-04-03"))
+    assert result.start_timestamp == "03/04/2024"
     assert result.timestamp_interval_seconds == 86400
     assert config.data.timestamp_format is None
 

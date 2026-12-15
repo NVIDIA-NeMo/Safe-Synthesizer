@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import Enum, auto
 from typing import Any
 
@@ -19,7 +20,7 @@ from ..config.types import AUTO_STR
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..errors import DataError, InternalError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
-from .actions.dates import strptime_pattern
+from .actions.dates import strftime_extra, strptime_pattern
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .validation import (
     check_groupby_column,
@@ -130,10 +131,10 @@ class TimeSeriesValidationResult:
     """Validated or inferred interval between timestamps, if available."""
 
     start_timestamp: str
-    """Common start timestamp shared by all groups."""
+    """Common start timestamp shared by all groups, written in ``timestamp_format`` (a number for elapsed seconds)."""
 
     stop_timestamp: str
-    """Common stop timestamp shared by all groups."""
+    """Common stop timestamp shared by all groups, written in ``timestamp_format`` (a number for elapsed seconds)."""
 
     group_stats: tuple[TimeSeriesGroupTimestampStats, ...]
     """Per-group timestamp statistics used to derive the result."""
@@ -459,8 +460,13 @@ def _validate_interval_consistency(
 
 def validate_start_stop_consistency(
     group_stats: tuple[TimeSeriesGroupTimestampStats, ...] | list[TimeSeriesGroupTimestampStats],
+    timestamp_format: str,
 ) -> tuple[str, str]:
-    """Validate all groups have the same start/stop timestamps."""
+    """Validate all groups have the same start and stop timestamps, and return them written as generation reads them.
+
+    Generation parses start and stop with ``timestamp_format``, so a datetime is written in it, such
+    as ``03/04/2024`` for ``%d/%m/%Y``, and elapsed seconds as a number, such as ``3600``.
+    """
     if not group_stats:
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESERIES_EMPTY,
@@ -486,7 +492,20 @@ def validate_start_stop_consistency(
             f"All groups must have the same stop timestamp.",
         )
 
-    return str(group_stats[0].start_timestamp), str(group_stats[0].stop_timestamp)
+    first = group_stats[0]
+    return _written_timestamp(first.start_timestamp, timestamp_format), _written_timestamp(
+        first.stop_timestamp, timestamp_format
+    )
+
+
+def _written_timestamp(value: Any, timestamp_format: str) -> str:
+    """Return a timestamp as text in ``timestamp_format``, or elapsed seconds as a number, such as ``3600``."""
+    if timestamp_format == "elapsed_seconds":
+        seconds = float(value)
+        return str(int(seconds)) if seconds.is_integer() else str(seconds)
+    if isinstance(value, datetime):
+        return strftime_extra(pd.Timestamp(value).to_pydatetime(), timestamp_format)
+    return str(value)
 
 
 def _inspect_time_series_data(
@@ -571,7 +590,9 @@ def validate_deterministic_inspection(
 ) -> TimeSeriesValidationResult:
     """Validate deterministic shape constraints and return the resolved data."""
     _validate_equal_group_lengths(inspection.group_stats)
-    start_timestamp, stop_timestamp = validate_start_stop_consistency(inspection.group_stats)
+    start_timestamp, stop_timestamp = validate_start_stop_consistency(
+        inspection.group_stats, inspection.timestamp_format
+    )
     interval_seconds = _validate_interval_consistency(expected_interval_seconds, inspection.group_stats)
     return TimeSeriesValidationResult(
         data=inspection.data,
