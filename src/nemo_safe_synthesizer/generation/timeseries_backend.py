@@ -56,21 +56,9 @@ class _ResolvedTimeseriesSettings:
     def from_config(cls, config: SafeSynthesizerParameters, metadata: ModelMetadata) -> Self:
         """Validate and extract the time-series values required by generation."""
         data_config = config.data
-        saved = metadata.timeseries_metadata
         timestamp_column = data_config.timestamp_column
         group_column = config.data.group_training_examples_by
-        # Resolved during training; a resumed run reads them from the model's saved time-series metadata.
-        start_timestamp = (
-            data_config.start_timestamp
-            if data_config.start_timestamp is not None
-            else (saved.start_timestamp if saved is not None else None)
-        )
-        stop_timestamp = (
-            data_config.stop_timestamp
-            if data_config.stop_timestamp is not None
-            else (saved.stop_timestamp if saved is not None else None)
-        )
-        timestamp_format = data_config.timestamp_format or (saved.timestamp_format if saved is not None else None)
+        timestamp_format, start_timestamp, stop_timestamp = metadata.resolved_timestamps(config)
         if timestamp_column is None or group_column is None or start_timestamp is None:
             missing = [
                 name
@@ -1094,13 +1082,25 @@ class TimeseriesBackend(VllmBackend):
             group_state.last_timestamp_seconds = timestamp_seconds
 
     def _sort_internal_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Sort accepted rows while preserving flexible time-series control columns."""
+        """Sort accepted rows by group, then by time, while preserving flexible time-series control columns.
+
+        Timestamps sort by the moment they name, read with the timestamp format, not by their text:
+        with ``%d/%m/%Y``, 03/04/2024 comes before 02/05/2024. A timestamp that doesn't parse sorts last.
+        """
         if df.empty:
             return df
         sort_columns = [
             column for column in (self._group_column, self._time_column) if column is not None and column in df.columns
         ]
-        return df.sort_values(by=sort_columns).reset_index(drop=True) if sort_columns else df
+        if not sort_columns:
+            return df
+        return df.sort_values(by=sort_columns, key=self._sort_key, kind="stable").reset_index(drop=True)
+
+    def _sort_key(self, values: pd.Series) -> pd.Series:
+        """Return the values ``_sort_internal_dataframe`` sorts a column by: seconds for the timestamp column."""
+        if values.name != self._time_column or self._time_format is None:
+            return values
+        return pd.to_numeric(values.map(self._parse_timestamp_seconds), errors="coerce")
 
     def _write_internal_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Persist accepted flexible time-series rows before internal-column cleanup."""
