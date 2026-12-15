@@ -34,6 +34,7 @@ from ...data_processing.column_classification import (
 )
 from ...data_processing.column_settings import (
     Classification,
+    allowed_entity_types,
     check_column_names,
     columns_to_read_as_text,
     replacement_plan,
@@ -77,8 +78,9 @@ class PlanDiscoveryInput:
 
     ``profile`` describes every column: its value type, pattern and counts. LLM classification
     revises ``rule_classifications``, rule-based classification's answers, for the columns in
-    ``classify``, or every column when it is None. ``group_column`` is context for the whole
-    table: a configured column means replacements stay consistent within each group.
+    ``classify``, or every column when it is None; ``fixed_value_types`` names the columns whose
+    value type the user set. ``group_column`` is context for the whole table: a configured column
+    means replacements stay consistent within each group.
     """
 
     dataframe: pd.DataFrame
@@ -87,6 +89,7 @@ class PlanDiscoveryInput:
     protected_columns: frozenset[str]
     rule_classifications: Mapping[str, ColumnClassification] = field(default_factory=dict)
     classify: frozenset[str] | None = None
+    fixed_value_types: frozenset[str] = frozenset()
 
     @property
     def columns_to_classify(self) -> tuple[ColumnProfile, ...]:
@@ -94,6 +97,14 @@ class PlanDiscoveryInput:
         if self.classify is None:
             return tuple(self.profile.columns)
         return tuple(column for column in self.profile.columns if column.name in self.classify)
+
+    def allowed_entity_types(self, column: ColumnProfile) -> frozenset[EntityType]:
+        """Return the entity types ``column`` can have, as ``column_settings.allowed_entity_types`` says.
+
+        For example, an INTEGER column read from a CSV can be ``phone_number``, unless the user set its
+        value type, while an ``int64`` column of a DataFrame can't.
+        """
+        return allowed_entity_types(column, fixed_value_type=column.name in self.fixed_value_types)
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +284,9 @@ def resolve_columns(
                     protected_columns=protected,
                     rule_classifications=rules,
                     classify=classify,
+                    fixed_value_types=frozenset(
+                        name for name, settings in user.items() if settings.value_type != AUTO_STR
+                    ),
                 )
             )
             classification = Classification(

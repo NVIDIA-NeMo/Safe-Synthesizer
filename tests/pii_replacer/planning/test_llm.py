@@ -43,6 +43,7 @@ from nemo_safe_synthesizer.pii_replacer.planning import llm as llm_module
 from nemo_safe_synthesizer.pii_replacer.planning.llm import (
     MAX_BATCH_BYTES,
     MAX_BATCH_ENTRIES,
+    MAX_REQUEST_ATTEMPTS,
     RETRY_BASE_DELAY_SECONDS,
     RETRY_MAX_DELAY_SECONDS,
     _aligned_samples,
@@ -600,8 +601,8 @@ class TestLLMPlanEnhancer:
         )
 
     def test_each_column_shows_its_profile_and_the_rules_answer(self) -> None:
-        # Dates are shown as the input wrote them. Both columns were parsed from text, so a text-only entity type
-        # still fits them.
+        # Dates are shown as the input wrote them. Both columns were parsed from text, so they can be read as
+        # text again and every entity type fits them: neither lists allowed_entity_types.
         dataframe, profile = read_columns(
             pd.DataFrame({"dob": ["01/15/1980", "02/20/1975"], "customer_id": ["1001", "1002"]}), from_text=True
         )
@@ -629,7 +630,6 @@ class TestLLMPlanEnhancer:
             {
                 "column_name": "dob",
                 "value_type": "datetime",
-                "read_from_text": True,
                 "pattern": "%m/%d/%Y",
                 **counts,
                 "rule_entity_type": "date_of_birth",
@@ -638,7 +638,6 @@ class TestLLMPlanEnhancer:
             {
                 "column_name": "customer_id",
                 "value_type": "integer",
-                "read_from_text": True,
                 **counts,
                 "rule_entity_type": "unique_identifier",
                 "samples": ["1001", "1002"],
@@ -760,9 +759,7 @@ class TestLLMPlanEnhancer:
             "replace",
         }
         type_payload = json.loads(type_messages[1]["content"])
-        assert all(
-            set(entity) == {"entity_type", "description", "value_types"} for entity in type_payload["entity_catalog"]
-        )
+        assert all(set(entity) == {"entity_type", "description"} for entity in type_payload["entity_catalog"])
         assert all(entity["description"] for entity in type_payload["entity_catalog"])
 
         # Only classified columns whose entity type has a pattern syntax are asked for a pattern.
@@ -1010,6 +1007,102 @@ class TestLLMPlanEnhancer:
     )
     def test_submitted_names(self, submitted: list[str], returned: list[str], expected: list[str]) -> None:
         assert _submitted_names(submitted, returned) == expected
+
+    def test_a_typed_column_lists_the_entity_types_its_value_type_allows(self) -> None:
+        dataframe = pd.DataFrame({"amount": [1001, 1002], "note": ["a b", "c d"]})
+        enhancer, transport = _enhancer([_classifications({"amount": "other", "note": "other"})])
+
+        enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
+            )
+        )
+
+        amount, note = json.loads(transport.calls[0][0][1]["content"])["columns"]
+        assert amount["allowed_entity_types"] == ["unique_identifier", "gender", "ethnic_background", "other"]
+        assert "allowed_entity_types" not in note
+
+    def test_an_entity_type_a_typed_column_cant_hold_is_rejected(self) -> None:
+        dataframe = pd.DataFrame({"amount": [1001, 1002]})
+        enhancer, transport = _enhancer(
+            [_classifications({"amount": "phone_number"}), _classifications({"amount": "other"})]
+        )
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
+            )
+        )
+
+        assert list(classified.entity_types.values()) == [EntityType.OTHER]
+        assert len(transport.calls) == 2
+        feedback = transport.calls[1][0][-1]["content"]
+        assert "'amount' is stored as integer, which can't be phone_number" in feedback
+        assert "choose one of unique_identifier, gender, ethnic_background, other" in feedback
+
+    def test_a_typed_column_rejected_as_phone_number_can_become_an_identifier(self) -> None:
+        dataframe = pd.DataFrame({"account": [1001, 1002]})
+        enhancer, transport = _enhancer(
+            [
+                _classifications({"account": "phone_number"}),
+                _classifications({"account": "unique_identifier"}, replace={"account": True}),
+            ]
+        )
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
+            )
+        )
+
+        assert list(classified.entity_types.values()) == [EntityType.UNIQUE_IDENTIFIER]
+        assert classified.replace == {"account": True}
+        assert len(transport.calls) == 2
+
+    def test_a_column_read_from_text_may_get_a_text_only_entity_type(self) -> None:
+        dataframe, profile = read_columns(pd.DataFrame({"phone": ["5551234567", "5559876543"]}), from_text=True)
+        enhancer, transport = _enhancer([_classifications({"phone": "phone_number"})])
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(dataframe=dataframe, profile=profile, group_column=None, protected_columns=frozenset())
+        )
+
+        assert profile["phone"].value_type == ValueType.INTEGER
+        assert list(classified.entity_types.values()) == [EntityType.PHONE_NUMBER]
+        assert len(transport.calls) == 1
+
+    def test_a_column_read_from_text_with_a_value_type_the_user_set_is_typed(self) -> None:
+        dataframe, profile = read_columns(pd.DataFrame({"phone": ["5551234567", "5559876543"]}), from_text=True)
+        enhancer, transport = _enhancer(
+            [_classifications({"phone": "phone_number"}), _classifications({"phone": "unique_identifier"})]
+        )
+
+        enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                fixed_value_types=frozenset({"phone"}),
+            )
+        )
+
+        assert len(transport.calls) == 2
+
+    def test_an_entity_type_that_never_fits_is_left_to_column_settings(self, caplog: pytest.LogCaptureFixture) -> None:
+        dataframe = pd.DataFrame({"amount": [1001, 1002]})
+        enhancer, transport = _enhancer([_classifications({"amount": "phone_number"})] * MAX_REQUEST_ATTEMPTS)
+
+        with caplog.at_level(logging.WARNING):
+            classified = enhancer.classify(
+                PlanDiscoveryInput(
+                    dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
+                )
+            )
+
+        assert list(classified.entity_types.values()) == [EntityType.PHONE_NUMBER]
+        assert len(transport.calls) == MAX_REQUEST_ATTEMPTS
+        assert "column settings decide them" in caplog.text
 
     def test_missing_classification_retries_with_validation_feedback(self) -> None:
         dataframe = pd.DataFrame({"name": ["Ada"], "email": ["ada@example.com"]})
