@@ -1,5 +1,5 @@
 {% from "jinja/components/time_series_charts.j2" import chart_grid, comparison_notes %}
-{% set metric = ctx.rolling_stats_similarity %}
+{% set metric = card %}
 {{ comparison_notes(metric) }}
 {% call chart_grid(metric) %}
 {% if metric.constant_synthetic_profile_count %}
@@ -11,6 +11,16 @@
     {% else %}
     {{ constant_count }} pairs have constant or mostly missing synthetic values. They score 0 in Pair scores but have
     no synthetic local average or spread, so the other two charts leave them out.
+    {% endif %}
+</p>
+{% endif %}
+{% if metric.short_profile_count %}
+<p class="chart-subheading">
+    {% set short_count = metric.short_profile_count %}
+    {% if short_count == 1 %}
+    1 pair is too short for 10 segments, so its score rests on less data.
+    {% else %}
+    {{ short_count }} pairs are too short for 10 segments, so their scores rest on less data.
     {% endif %}
 </p>
 {% endif %}

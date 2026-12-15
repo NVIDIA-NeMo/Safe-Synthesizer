@@ -3,20 +3,20 @@
 
 """Plotly report figures for rolling statistics similarity.
 
-Each builder summarizes the per-pair segment profiles stored by the metric in
-``RollingStatsSimilarity.details``.
+Each builder summarizes the per-pair segment profiles exported in
+``RollingStatsDetails.profiles``.
 """
 
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from ...config.evaluation_report_data import RollingStatsProfile
 from ...errors import DataError
 from .time_series_common_figures import DIFFERENCE_COLORSCALE, order_columns_by_score
 
@@ -36,7 +36,7 @@ ROLLING_STATS_FIGURE_HEIGHT = 340
 ROLLING_STATS_SUMMARY_TRACES_PER_COLUMN = 8
 
 
-def generate_rolling_stats_profile_figure(profiles: Sequence[Mapping[str, Any]]) -> go.Figure:
+def generate_rolling_stats_profile_figure(profiles: Sequence[RollingStatsProfile]) -> go.Figure:
     """Plot typical training and synthetic local averages and spreads from start to end.
 
     The top panel shows the local average, in training standard deviations
@@ -54,7 +54,7 @@ def generate_rolling_stats_profile_figure(profiles: Sequence[Mapping[str, Any]])
     so ``generate_rolling_stats_segment_difference_figure`` shows paired gaps.
 
     Args:
-        profiles: Stored profiles from ``RollingStatsSimilarity.details``.
+        profiles: Exported profiles from ``RollingStatsDetails.profiles``.
 
     Returns:
         A two-panel Plotly figure with one visible column at a time.
@@ -68,7 +68,7 @@ def generate_rolling_stats_profile_figure(profiles: Sequence[Mapping[str, Any]])
         column_profiles = [
             item
             for item in profiles
-            if str(item["column"]) == column and any(value is not None for value in item["synthetic_level"])
+            if str(item.column) == column and any(value is not None for value in item.synthetic_level)
         ]
         for row, (statistic, label) in enumerate(_STATISTICS, start=1):
             _add_median_traces(figure, column_profiles, statistic, label, row, visible=column_index == 0)
@@ -85,7 +85,7 @@ def generate_rolling_stats_profile_figure(profiles: Sequence[Mapping[str, Any]])
     return figure
 
 
-def generate_rolling_stats_segment_difference_figure(profiles: Sequence[Mapping[str, Any]]) -> go.Figure:
+def generate_rolling_stats_segment_difference_figure(profiles: Sequence[RollingStatsProfile]) -> go.Figure:
     """Plot the mean absolute paired difference in local average and local spread in each segment.
 
     Each group-column pair is compared with itself first, so groups that
@@ -97,7 +97,7 @@ def generate_rolling_stats_segment_difference_figure(profiles: Sequence[Mapping[
     theming leaves their colors alone.
 
     Args:
-        profiles: Stored profiles from ``RollingStatsSimilarity.details``.
+        profiles: Exported profiles from ``RollingStatsDetails.profiles``.
 
     Returns:
         A Plotly grouped bar figure of mean absolute difference by segment.
@@ -153,7 +153,7 @@ def generate_rolling_stats_segment_difference_figure(profiles: Sequence[Mapping[
 
 def _add_median_traces(
     figure: go.Figure,
-    profiles: Sequence[Mapping[str, Any]],
+    profiles: Sequence[RollingStatsProfile],
     statistic: str,
     label: str,
     row: int,
@@ -196,7 +196,7 @@ def _add_median_traces(
         )
 
 
-def _segment_matrix(profiles: Sequence[Mapping[str, Any]], key: str) -> np.ndarray:
+def _segment_matrix(profiles: Sequence[RollingStatsProfile], key: str) -> np.ndarray:
     """Stack segment profiles onto the ten segment midpoints, NaN where a profile has no value.
 
     Shorter profiles are interpolated onto the midpoints. A shorter profile
@@ -204,7 +204,7 @@ def _segment_matrix(profiles: Sequence[Mapping[str, Any]], key: str) -> np.ndarr
     """
     matrix = np.full((len(profiles), ROLLING_STATS_SEGMENTS), np.nan)
     for row, item in enumerate(profiles):
-        values = np.array([np.nan if value is None else value for value in item[key]], dtype=float)
+        values = np.array([np.nan if value is None else value for value in getattr(item, key)], dtype=float)
         finite = np.isfinite(values)
         if len(values) == ROLLING_STATS_SEGMENTS:
             matrix[row] = values
@@ -219,7 +219,7 @@ def _segment_matrix(profiles: Sequence[Mapping[str, Any]], key: str) -> np.ndarr
 
 
 def _segment_quantiles(
-    profiles: Sequence[Mapping[str, Any]],
+    profiles: Sequence[RollingStatsProfile],
     key: str,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return segment midpoints with finite values and their 25th, 50th, and 75th percentiles."""

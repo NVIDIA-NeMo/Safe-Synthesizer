@@ -37,6 +37,8 @@ from .component import Component
 logger = get_logger(__name__)
 
 _GROUP_SELECTION_SEED = 2112
+# A sequence counts as constant when its spread, relative to its largest absolute value, is within this many
+# machine epsilons of zero, so the tolerance follows the float width.
 _CONSTANT_TOLERANCE_FACTOR = 32.0
 
 FigureSpec = tuple[str, go.Figure, bool, str]
@@ -57,7 +59,6 @@ class PairMetricParameters(Protocol):
     metric_label: ClassVar[str]
     value_columns: list[str] | None
     max_groups: int
-
 
 
 class TimeSeriesComponent(Component, Generic[MetricT]):
@@ -126,20 +127,30 @@ def evaluate_pairs(
     datasets: EvaluationDatasets,
     config: SafeSynthesizerParameters | None,
     cfg: PairMetricParameters,
-    score_pair: PairScorer,
+    pair_scorer: PairScorer,
+    *,
+    min_data_points: int | None = None,
+    warn_data_points: int | None = None,
 ) -> tuple[EvaluationScore, dict[str, Any]]:
     """Score every shared group and value column pair and average the similarities.
 
     Groups above ``cfg.max_groups`` are sampled reproducibly. Pairs that
-    ``score_pair`` skips are reported in ``details`` and do not count toward
+    ``pair_scorer`` skips are reported in ``details`` and do not count toward
     the score. Evaluation failures are returned in the score notes instead of
     aborting the full evaluation pipeline.
+
+    Data points are training rows times the evaluated numeric columns. Below
+    ``min_data_points`` the metric returns an unscored result. Below
+    ``warn_data_points`` the score is kept with a note that it can change
+    between runs.
 
     Args:
         datasets: Training and synthetic datasets to compare.
         config: Optional top-level configuration used for inherited columns.
         cfg: Resolved metric parameters.
-        score_pair: Metric-specific comparison of one pair.
+        pair_scorer: Metric-specific comparison of one pair.
+        min_data_points: Fewest data points needed for a score, or ``None`` for no minimum.
+        warn_data_points: Data points below which the score carries a warning, or ``None``.
 
     Returns:
         The score on a 0-10 scale, or an unscored result with explanatory
@@ -148,7 +159,7 @@ def evaluate_pairs(
     # Optional metrics must fail independently so one diagnostic cannot
     # prevent the rest of the evaluation report from being produced.
     try:
-        return _evaluate_pairs(datasets, config, cfg, score_pair)
+        return _evaluate_pairs(datasets, config, cfg, pair_scorer, min_data_points, warn_data_points)
     except Exception as exc:
         logger.exception(f"Failed to compute {cfg.metric_label} Similarity.")
         return EvaluationScore(notes=str(exc)), {}
@@ -158,7 +169,9 @@ def _evaluate_pairs(
     datasets: EvaluationDatasets,
     config: SafeSynthesizerParameters | None,
     cfg: PairMetricParameters,
-    score_pair: PairScorer,
+    pair_scorer: PairScorer,
+    min_data_points: int | None,
+    warn_data_points: int | None,
 ) -> tuple[EvaluationScore, dict[str, Any]]:
     """Run ``evaluate_pairs`` without failure isolation."""
     label = cfg.metric_label.lower()
@@ -175,6 +188,14 @@ def _evaluate_pairs(
         return EvaluationScore(notes=column_error), {}
     if not columns:
         return _unavailable("No shared numeric value columns.", excluded_columns)
+    data_points = len(datasets.training) * len(columns)
+    if min_data_points is not None and data_points < min_data_points:
+        note = (
+            f"{cfg.metric_label} Similarity needs at least {min_data_points:,} data points (training rows x numeric "
+            f"columns), and this dataset has {data_points:,}."
+        )
+        return _unavailable(note, excluded_columns, {"data_points": data_points, "low_data_warning": False})
+    low_data = warn_data_points is not None and data_points < warn_data_points
 
     groups, missing_training, missing_synthetic, shared_group_count = shared_groups(
         datasets.training, datasets.synthetic, group_column, cfg.max_groups, _GROUP_SELECTION_SEED
@@ -193,7 +214,7 @@ def _evaluate_pairs(
         synthetic_group = group_frame(datasets.synthetic, group_column, group_value, timestamp_column, timestamp_format)
         group_label = None if group_column is None else str(group_value)
         for column in columns:
-            result, reason = score_pair(training_group[column], synthetic_group[column])
+            result, reason = pair_scorer(training_group[column], synthetic_group[column])
             if result is None:
                 skipped.append({"group": group_label, "column": column, "reason": reason})
             else:
@@ -225,7 +246,15 @@ def _evaluate_pairs(
     similarity = float(np.mean([item["similarity"] for item in profiles]))
     score = EvaluationScore.finalize_grade(raw_score=similarity, score=10.0 * similarity)
     skipped_note = f"Skipped {len(skipped)} unusable group/column comparisons." if skipped else None
-    notes = [note for note in (skipped_note, sample_note, excluded_columns_note(excluded_columns)) if note]
+    low_data_note = None
+    if low_data:
+        low_data_note = (
+            f"This score rests on {data_points:,} data points (training rows x numeric columns). With fewer than "
+            f"{warn_data_points:,}, it can differ by about a point between runs."
+        )
+    notes = [
+        note for note in (low_data_note, skipped_note, sample_note, excluded_columns_note(excluded_columns)) if note
+    ]
     if notes:
         score.notes = " ".join(notes)
 
@@ -233,6 +262,8 @@ def _evaluate_pairs(
         "evaluation_mode": "per_group" if group_column else "global",
         "timestamp_column": timestamp_column,
         "group_column": group_column,
+        "data_points": data_points,
+        "low_data_warning": low_data,
         **diagnostics,
         "per_group": summaries(profiles, "group"),
         "per_column": summaries(profiles, "column"),
@@ -267,7 +298,13 @@ def profile_details(values: NDArray[np.float64]) -> list[float | None]:
 
 
 def is_effectively_constant(values: NDArray[np.float64]) -> bool:
-    """Return whether finite variation is negligible relative to value scale."""
+    """Return whether finite variation is negligible relative to value scale.
+
+    The values are divided by their largest absolute value, so the check works
+    at any scale. A standard deviation within float precision of zero means
+    every value is equal up to rounding, the same case a max-minus-min check
+    would catch.
+    """
     finite_values = values[np.isfinite(values)]
     if finite_values.size == 0:
         return True
@@ -479,9 +516,11 @@ def group_frame(
 def timestamp_sort_key(values: pd.Series, timestamp_format: str | None = None) -> pd.Series:
     """Return timestamps as values that sort chronologically.
 
-    Numeric and datetime columns sort as they are. Text holding only numbers
-    sorts as numbers. Other text is parsed with ``timestamp_format``, or with a
-    format inferred from the first timestamp, so ``"31/01/2026"`` sorts before
+    Numeric and datetime columns sort as they are. Text is parsed with an
+    explicit ``strftime`` format first, so digit-only dates such as
+    ``"31012026"`` with ``"%d%m%Y"`` sort by date. Without one, text holding
+    only numbers sorts as numbers, and other text is parsed with a format
+    inferred from the first timestamp, so ``"31/01/2026"`` sorts before
     ``"01/02/2026"``. If the text can't all be parsed, the raw values are
     returned and sort as text.
 
@@ -495,15 +534,17 @@ def timestamp_sort_key(values: pd.Series, timestamp_format: str | None = None) -
     if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
         return values
     present = values.notna()
+    if timestamp_format is not None and timestamp_format != "elapsed_seconds":
+        parsed = pd.to_datetime(values, format=timestamp_format, errors="coerce")
+        return parsed if parsed[present].notna().all() else values
     numeric = pd.to_numeric(values, errors="coerce")
     if numeric[present].notna().all():
         return numeric
-    if timestamp_format is None or timestamp_format == "elapsed_seconds":
-        first = values[present]
-        timestamp_format = guess_datetime_format(str(first.iloc[0])) if len(first) else None
-    if timestamp_format is None:
+    first = values[present]
+    inferred = guess_datetime_format(str(first.iloc[0])) if len(first) else None
+    if inferred is None:
         return values
-    parsed = pd.to_datetime(values, format=timestamp_format, errors="coerce")
+    parsed = pd.to_datetime(values, format=inferred, errors="coerce")
     return parsed if parsed[present].notna().all() else values
 
 

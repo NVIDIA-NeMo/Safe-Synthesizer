@@ -9,12 +9,20 @@ and synthetic sequences. It evaluates each shared group and numeric value
 column separately, skips pairs with unusable training data, treats constant
 synthetic output as a fidelity failure, and averages the remaining similarities
 into a 0--10 score.
+
+Two sequences from the same process never have identical segment averages, so
+differences that chance alone explains are subtracted before scoring. Values
+next to each other in time are usually correlated, which makes a segment
+average vary more than an average of independent values. The chance estimate
+fits a first-order autoregressive model to each sequence after removing a
+straight-line trend. Its lag-one correlation sets how quickly that correlation
+fades, and with the rolling-window weights it gives the chance variance of each
+segment average.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Any, ClassVar
 
 import numpy as np
@@ -25,6 +33,7 @@ from pydantic import Field
 from scipy.signal import lfilter
 
 from ...config.evaluate import RollingStatsSimilarityParameters
+from ...config.evaluation_report_data import RollingStatsSimilarityMetric
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from .rolling_stats_similarity_figures import (
@@ -45,8 +54,13 @@ from .time_series_common import (
 )
 from .time_series_common_figures import PAIR_SCORE_MAX_COLUMNS, generate_pair_score_figure, order_columns_by_score
 
+ROLLING_STATS_MIN_DATA_POINTS = 1000
+"""Fewest data points, training rows times numeric columns, the metric needs for a score."""
+ROLLING_STATS_WARN_DATA_POINTS = 5000
+"""Data points below which the score carries a note that it can change between runs."""
+
 _MIN_WINDOW = 3
-# Floor for segment noise, in squared training standard deviations, so noise-free
+# Floor for segment noise, as a variance in training units, so noise-free
 # deterministic sequences still compare cleanly.
 _NOISE_FLOOR = 1e-12
 _MAX_LAG_ONE_CORRELATION = 0.99
@@ -71,7 +85,7 @@ class _SegmentProfile:
     mean_spread: float
 
 
-class RollingStatsSimilarity(TimeSeriesComponent):
+class RollingStatsSimilarity(TimeSeriesComponent[RollingStatsSimilarityMetric]):
     """Measure fidelity of local level and spread over time in numeric time-series data.
 
     The component compares training and synthetic rolling averages and spreads
@@ -86,6 +100,7 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         details: Per-group/column segment profiles, skipped comparisons, and summaries.
     """
 
+    metric_key: ClassVar[str] = "rolling_stats_similarity"
     card_id: ClassVar[str] = "rolling-stats-similarity"
     description: ClassVar[str] = (
         "Measures whether the local average and spread of numeric columns change over time like the training data"
@@ -102,11 +117,11 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         description="Per-group/column segment profiles, skipped comparisons, and summaries.",
     )
 
-    @cached_property
-    def jinja_context(self) -> dict[str, Any]:
+    @classmethod
+    def report_context(cls, metric: RollingStatsSimilarityMetric) -> dict[str, Any]:
         """Return score, details, card attributes, and chart figures for report rendering."""
-        context = super().jinja_context
-        profiles = self.details.get("profiles", [])
+        context = super().report_context(metric)
+        profiles = metric.details.profiles
         figures: list[FigureSpec] = []
         summary_columns: list[str] = []
         if profiles:
@@ -125,22 +140,23 @@ class RollingStatsSimilarity(TimeSeriesComponent):
                 ),
                 (
                     "Pair scores",
-                    generate_pair_score_figure(profiles, self.score.score, height=ROLLING_STATS_FIGURE_HEIGHT),
+                    generate_pair_score_figure(profiles, metric.score.score, height=ROLLING_STATS_FIGURE_HEIGHT),
                     False,
                     "rolling_stats_pair_scores_info",
                 ),
             ]
             summary_columns = order_columns_by_score(profiles)
-        context["figures"] = self.figure_rows(figures)
+        context["figures"] = cls.figure_rows(figures)
         context["summary_columns"] = summary_columns
         context["summary_traces_per_column"] = ROLLING_STATS_SUMMARY_TRACES_PER_COLUMN
         context["pair_score_column_count"] = min(len(summary_columns), PAIR_SCORE_MAX_COLUMNS)
         context["evaluated_profile_count"] = len(profiles)
-        context["evaluated_group_count"] = len({str(item["group"]) for item in profiles})
-        context["evaluated_column_count"] = len({item["column"] for item in profiles})
+        context["evaluated_group_count"] = len({str(item.group) for item in profiles})
+        context["evaluated_column_count"] = len({item.column for item in profiles})
         context["constant_synthetic_profile_count"] = sum(
-            1 for item in profiles if all(value is None for value in item["synthetic_level"])
+            1 for item in profiles if all(value is None for value in item.synthetic_level)
         )
+        context["short_profile_count"] = sum(1 for item in profiles if item.segment_count < ROLLING_STATS_SEGMENTS)
         return context
 
     @staticmethod
@@ -167,7 +183,9 @@ class RollingStatsSimilarity(TimeSeriesComponent):
             evaluation_datasets,
             config,
             cfg,
-            lambda training, synthetic: RollingStatsSimilarity._pair_score(training, synthetic, cfg),
+            lambda training, synthetic: RollingStatsSimilarity._score_pair(training, synthetic, cfg),
+            min_data_points=ROLLING_STATS_MIN_DATA_POINTS,
+            warn_data_points=ROLLING_STATS_WARN_DATA_POINTS,
         )
         return RollingStatsSimilarity(score=score, details=details)
 
@@ -179,7 +197,7 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         return config.evaluation.time_series.rolling_stats
 
     @staticmethod
-    def _pair_score(
+    def _score_pair(
         training: pd.Series,
         synthetic: pd.Series,
         cfg: RollingStatsSimilarityParameters,
@@ -217,12 +235,14 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         synthetic_missing = synthetic_count < cfg.min_points
         n = training_count if synthetic_missing else min(training_count, synthetic_count)
         window = min(cfg.window_size, max(_MIN_WINDOW, n // 2))
-        segments = min(ROLLING_STATS_SEGMENTS, len(training_values) - window + 1)
+        segment_count = min(ROLLING_STATS_SEGMENTS, len(training_values) - window + 1)
         if not synthetic_missing:
-            segments = min(segments, len(synthetic_values) - window + 1)
+            segment_count = min(segment_count, len(synthetic_values) - window + 1)
         center = float(np.nanmean(training_values))
         scale = float(np.nanstd(training_values))
-        training_profile = RollingStatsSimilarity._segment_profile((training_values - center) / scale, window, segments)
+        training_profile = RollingStatsSimilarity._segment_profile(
+            (training_values - center) / scale, window, segment_count
+        )
         if not RollingStatsSimilarity._has_finite_segment(training_profile):
             return None, "No segment of the training sequence has enough finite values to measure."
         if synthetic_missing:
@@ -231,7 +251,7 @@ class RollingStatsSimilarity(TimeSeriesComponent):
             return RollingStatsSimilarity._synthetic_failure(window, training_profile, _CONSTANT_REASON), None
 
         synthetic_profile = RollingStatsSimilarity._segment_profile(
-            (synthetic_values - center) / scale, window, segments
+            (synthetic_values - center) / scale, window, segment_count
         )
         if not RollingStatsSimilarity._has_finite_segment(synthetic_profile):
             return RollingStatsSimilarity._synthetic_failure(window, training_profile, _MOSTLY_MISSING_REASON), None
@@ -240,6 +260,7 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         error = RollingStatsSimilarity._noise_aware_error(training_profile, synthetic_profile)
         return {
             "window": window,
+            "segment_count": segment_count,
             "error": error,
             "similarity": 1.0 - error,
             "training_level": profile_details(training_profile.level),
@@ -249,18 +270,18 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         }, None
 
     @staticmethod
-    def _segment_profile(values: NDArray[np.float64], window: int, segments: int) -> _SegmentProfile:
+    def _segment_profile(values: NDArray[np.float64], window: int, segment_count: int) -> _SegmentProfile:
         """Average rolling statistics over aligned segments and estimate their chance variation.
 
         The local level is the rolling average over complete windows. The local
         spread is the rolling root mean square of each value's deviation from
         the centered rolling average around it. Both are averaged over
-        ``segments`` equal parts of the sequence by relative position.
+        ``segment_count`` equal parts of the sequence by relative position.
 
         Args:
             values: Standardized values in temporal order, with gaps as ``NaN``.
             window: Rolling window length.
-            segments: Number of aligned segments.
+            segment_count: Number of aligned segments.
 
         Returns:
             Segment averages with their chance variances.
@@ -268,10 +289,10 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         squares = RollingStatsSimilarity._local_squares(values, window)
         level = RollingStatsSimilarity._rolling_mean(values, window)
         spread = np.sqrt(RollingStatsSimilarity._rolling_mean(squares, window))
-        level_noise, spread_noise = RollingStatsSimilarity._segment_noise(values, squares, window, segments)
+        level_noise, spread_noise = RollingStatsSimilarity._segment_noise(values, squares, window, segment_count)
         return _SegmentProfile(
-            level=RollingStatsSimilarity._segment_means(level, segments),
-            spread=RollingStatsSimilarity._segment_means(spread, segments),
+            level=RollingStatsSimilarity._segment_means(level, segment_count),
+            spread=RollingStatsSimilarity._segment_means(spread, segment_count),
             level_noise=level_noise,
             spread_noise=spread_noise,
             mean_spread=float(np.nanmean(spread)),
@@ -308,11 +329,11 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         return np.where(finite, (values - local) ** 2 * window / (window - 1), np.nan)
 
     @staticmethod
-    def _segment_means(profile: NDArray[np.float64], segments: int) -> NDArray[np.float64]:
+    def _segment_means(profile: NDArray[np.float64], segment_count: int) -> NDArray[np.float64]:
         """Average a rolling profile over equal segments by relative position."""
-        edges = np.linspace(0, len(profile), segments + 1).round().astype(int)
-        means = np.full(segments, np.nan)
-        for index in range(segments):
+        edges = np.linspace(0, len(profile), segment_count + 1).round().astype(int)
+        means = np.full(segment_count, np.nan)
+        for index in range(segment_count):
             part = profile[edges[index] : edges[index + 1]]
             if np.any(np.isfinite(part)):
                 means[index] = float(np.nanmean(part))
@@ -323,7 +344,7 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         values: NDArray[np.float64],
         squares: NDArray[np.float64],
         window: int,
-        segments: int,
+        segment_count: int,
     ) -> tuple[float, float]:
         """Return the chance variance of one segment's average level and average spread.
 
@@ -341,13 +362,13 @@ class RollingStatsSimilarity(TimeSeriesComponent):
             values: Standardized values in temporal order, with gaps as ``NaN``.
             squares: Squared deviations from the local rolling average.
             window: Rolling window length.
-            segments: Number of aligned segments.
+            segment_count: Number of aligned segments.
 
         Returns:
             Chance variances of the segment level and segment spread.
         """
         finite = np.isfinite(values)
-        weights = RollingStatsSimilarity._segment_weights(finite, window, segments)
+        weights = RollingStatsSimilarity._segment_weights(finite, window, segment_count)
         count = max(int(np.sum(finite)), 1)
         level_variance, level_correlation = RollingStatsSimilarity._ar1_fit(RollingStatsSimilarity._detrend(values))
         mean_square = float(np.nanmean(squares))
@@ -358,8 +379,16 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         return level_noise, spread_noise
 
     @staticmethod
-    def _segment_weights(finite: NDArray[np.bool_], window: int, segments: int) -> list[NDArray[np.float64]]:
+    def _segment_weights(finite: NDArray[np.bool_], window: int, segment_count: int) -> list[NDArray[np.float64]]:
         """Return the weight of each value in each segment average, for segments with a usable window.
+
+        The chance variance of a segment average depends on which raw values
+        feed it and how much each one counts. Rolling windows overlap, so a
+        value in the middle of a segment falls in more of its windows than a
+        value at the edge and counts more. With values 0 to 7, a window of 3,
+        and 3 segments, each segment averages 2 windows that cover 4 values,
+        weighted 1/6, 1/3, 1/3, and 1/6. The last windows of one segment reach
+        into the next, so neighboring segments share raw values.
 
         A segment average is the mean of its usable rolling windows, and each
         window is the mean of its finite values. A value's weight is therefore
@@ -370,7 +399,7 @@ class RollingStatsSimilarity(TimeSeriesComponent):
         """
         count = np.sum(sliding_window_view(finite, window), axis=1)
         usable = count >= RollingStatsSimilarity._min_window_count(window)
-        edges = np.linspace(0, len(count), segments + 1).round().astype(int)
+        edges = np.linspace(0, len(count), segment_count + 1).round().astype(int)
         weights: list[NDArray[np.float64]] = []
         for start, stop in zip(edges[:-1], edges[1:]):
             used = usable[start:stop]
@@ -434,6 +463,10 @@ class RollingStatsSimilarity(TimeSeriesComponent):
     def _lag_one_correlation(filled: NDArray[np.float64], finite: NDArray[np.bool_], variance: float) -> float:
         """Estimate the lag-one correlation of a centered series from pairs of finite values.
 
+        The lag-one correlation measures how closely each value follows the
+        one before it. When gaps leave few neighboring pairs, it's estimated
+        from values a few steps apart and converted back to one step.
+
         Gaps can leave few adjacent pairs, so the estimate uses the smallest
         lag up to ``_MAX_CORRELATION_LAG`` with pairs for at least
         ``_MIN_PAIR_SHARE`` of the finite values, or the lag with the most
@@ -493,16 +526,17 @@ class RollingStatsSimilarity(TimeSeriesComponent):
     @staticmethod
     def _synthetic_failure(window: int, training_profile: _SegmentProfile, reason: str) -> dict[str, Any]:
         """Return zero-similarity details for a synthetic sequence with no usable local average or spread."""
-        segments = len(training_profile.level)
+        segment_count = len(training_profile.level)
         return {
             "window": window,
+            "segment_count": segment_count,
             "error": 1.0,
             "similarity": 0.0,
             "reason": reason,
             "training_level": profile_details(training_profile.level),
-            "synthetic_level": [None] * segments,
+            "synthetic_level": [None] * segment_count,
             "training_spread": profile_details(training_profile.spread),
-            "synthetic_spread": [None] * segments,
+            "synthetic_spread": [None] * segment_count,
         }
 
     @staticmethod

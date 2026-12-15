@@ -57,6 +57,10 @@ from ..config.evaluation_report_data import (
     PIIReplayMetric,
     Points,
     Projection,
+    RollingStatsCounts,
+    RollingStatsDetails,
+    RollingStatsProfile,
+    RollingStatsSimilarityMetric,
     Scores,
     SkippedComparison,
     TextSemanticMetric,
@@ -87,6 +91,7 @@ from .components.dataset_statistics import DatasetStatistics
 from .components.deep_structure import DeepStructure
 from .components.membership_inference_protection import MembershipInferenceProtection
 from .components.pii_replay import PIIReplay
+from .components.rolling_stats_similarity import RollingStatsSimilarity
 from .components.sqs_score import SQSScore
 from .components.text_semantic_similarity import TextSemanticSimilarity
 from .components.text_structure_similarity import TextStructureSimilarity
@@ -140,6 +145,7 @@ def build_report_data(report: MultimodalReport) -> EvaluationReportData:
             window_membership_inference_protection=_maybe(
                 window_membership_inference_metric, _find(report, WindowGroupMIA)
             ),
+            rolling_stats_similarity=_maybe(rolling_stats_metric, _find(report, RollingStatsSimilarity)),
         ),
         dataset=_maybe(_dataset_counts, _find(report, DatasetStatistics)),
         columns=_columns(distribution, datasets) if distribution is not None else [],
@@ -415,6 +421,32 @@ def _autocorrelation_metric(component: AutocorrelationSimilarity) -> Autocorrela
             per_column=[ColumnSimilarity.model_validate(item) for item in details.get("per_column", [])],
             profiles=[
                 AutocorrelationProfile.model_validate({"reason": None, **item}) for item in details.get("profiles", [])
+            ],
+            skipped=[SkippedComparison.model_validate(item) for item in details.get("skipped", [])[:SKIPPED_MAX_ROWS]],
+            excluded_columns=details.get("excluded_columns", []),
+            groups_only_in_training_count=len(details.get("groups_only_in_training", [])),
+            groups_only_in_synthetic_count=len(details.get("groups_only_in_synthetic", [])),
+        ),
+    )
+
+
+def rolling_stats_metric(component: RollingStatsSimilarity) -> RollingStatsSimilarityMetric:
+    details = to_json_safe(component.details)
+    counts, selection = details.get("counts"), details.get("group_selection")
+    return RollingStatsSimilarityMetric(
+        score=_score(component.score),
+        details=RollingStatsDetails(
+            evaluation_mode=details.get("evaluation_mode"),
+            timestamp_column=details.get("timestamp_column"),
+            group_column=details.get("group_column"),
+            data_points=details.get("data_points"),
+            low_data_warning=bool(details.get("low_data_warning", False)),
+            counts=RollingStatsCounts.model_validate(counts) if counts is not None else None,
+            group_selection=GroupSelection.model_validate(selection) if selection is not None else None,
+            per_group=[GroupSimilarity.model_validate(item) for item in details.get("per_group", [])],
+            per_column=[ColumnSimilarity.model_validate(item) for item in details.get("per_column", [])],
+            profiles=[
+                RollingStatsProfile.model_validate({"reason": None, **item}) for item in details.get("profiles", [])
             ],
             skipped=[SkippedComparison.model_validate(item) for item in details.get("skipped", [])[:SKIPPED_MAX_ROWS]],
             excluded_columns=details.get("excluded_columns", []),

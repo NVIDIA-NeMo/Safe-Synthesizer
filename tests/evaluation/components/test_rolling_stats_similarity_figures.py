@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from nemo_safe_synthesizer.config.evaluation_report_data import RollingStatsProfile
 from nemo_safe_synthesizer.errors import DataError
 from nemo_safe_synthesizer.evaluation.components.rolling_stats_similarity_figures import (
     ROLLING_STATS_SUMMARY_TRACES_PER_COLUMN,
@@ -15,17 +16,21 @@ from nemo_safe_synthesizer.evaluation.components.rolling_stats_similarity_figure
 _POSITIONS = [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
 
 
-def _profile(group, column, training_level, synthetic_level, similarity, spread=None):
-    spread = spread if spread is not None else [1.0] * len(training_level)
-    return {
-        "group": group,
-        "column": column,
-        "training_level": training_level,
-        "synthetic_level": synthetic_level,
-        "training_spread": spread,
-        "synthetic_spread": [None] * len(spread) if all(v is None for v in synthetic_level) else spread,
-        "similarity": similarity,
-    }
+def _profile(group, column, training_level, synthetic_level, similarity, spread=None) -> RollingStatsProfile:
+    spread: list[float | None] = list(spread) if spread is not None else [1.0] * len(training_level)
+    return RollingStatsProfile(
+        group=group,
+        column=column,
+        window=20,
+        segment_count=len(training_level),
+        error=1.0 - similarity,
+        similarity=similarity,
+        reason=None,
+        training_level=training_level,
+        synthetic_level=synthetic_level,
+        training_spread=spread,
+        synthetic_spread=[None] * len(spread) if all(v is None for v in synthetic_level) else spread,
+    )
 
 
 _TEN = [float(index) for index in range(10)]
@@ -128,9 +133,8 @@ def test_segment_difference_figure_skips_pairs_without_synthetic_values_on_a_fix
     assert all("training" not in trace.name.lower() and "synthetic" not in trace.name.lower() for trace in figure.data)
 
 
-@pytest.mark.parametrize(
-    "builder", [generate_rolling_stats_profile_figure, generate_rolling_stats_segment_difference_figure]
-)
-def test_figures_require_profiles(builder):
+def test_figures_require_profiles():
     with pytest.raises(DataError, match="At least one"):
-        builder([])
+        generate_rolling_stats_profile_figure([])
+    with pytest.raises(DataError, match="At least one"):
+        generate_rolling_stats_segment_difference_figure([])

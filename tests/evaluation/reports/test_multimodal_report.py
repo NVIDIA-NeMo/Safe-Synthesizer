@@ -312,7 +312,7 @@ def test_time_series_report_summarizes_all_profiles_in_one_chart_row() -> None:
 
 
 def test_time_series_components_drive_the_rendered_time_series_panel() -> None:
-    frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
+    frame = pd.DataFrame({"time": range(1200), "value": np.sin(np.arange(1200) / 5)})
 
     report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
 
@@ -334,6 +334,18 @@ def test_time_series_components_drive_the_rendered_time_series_panel() -> None:
     assert output.index('id="autocorrelation-similarity"') < output.index('id="rolling-stats-similarity"')
     assert "Measures whether the local average and spread of numeric columns change over time" in rolling_card
     assert "Training median local average" in rolling_card
+
+
+def test_rolling_stats_card_says_when_the_dataset_is_too_small() -> None:
+    frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
+
+    output = render_report(MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config()))
+
+    assert output is not None
+    rolling_card = " ".join(output[output.index('id="rolling-stats-similarity"') :].split())
+    assert (
+        "needs at least 1,000 data points (training rows x numeric columns), and this dataset has 60." in rolling_card
+    )
 
 
 def test_time_series_cards_are_split_by_report_section() -> None:

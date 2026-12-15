@@ -190,21 +190,44 @@ def test_group_frame_sorts_stably_by_timestamp():
     assert ordered["value"].tolist() == [1, 2, 0]
 
 
-@pytest.mark.parametrize(
-    ("times", "timestamp_format", "expected"),
-    [
-        pytest.param(["01/02/2026", "31/01/2026", "15/01/2026"], "%d/%m/%Y", [2, 1, 0], id="configured_format"),
-        pytest.param(["31/01/2026", "01/02/2026", "15/01/2026"], None, [2, 0, 1], id="inferred_format"),
-        pytest.param(["10", "9", "100"], None, [1, 0, 2], id="numbers_as_text"),
-        pytest.param(["b", "c", "a"], None, [2, 0, 1], id="unparseable_text"),
-    ],
-)
-def test_group_frame_sorts_text_timestamps_by_time(times: list[str], timestamp_format: str | None, expected: list[int]):
-    frame = pd.DataFrame({"time": times, "value": range(len(times))})
+def test_group_frame_sorts_text_dates_with_the_configured_format():
+    frame = pd.DataFrame({"time": ["01/02/2026", "31/01/2026", "15/01/2026"], "value": [0, 1, 2]})
 
-    ordered = group_frame(frame, None, None, "time", timestamp_format)
+    ordered = group_frame(frame, None, None, "time", "%d/%m/%Y")
 
-    assert ordered["value"].tolist() == expected
+    assert ordered["value"].tolist() == [2, 1, 0]
+
+
+def test_group_frame_sorts_digit_only_dates_with_the_configured_format():
+    frame = pd.DataFrame({"time": ["01022026", "31012026", "15012026"], "value": [0, 1, 2]})
+
+    ordered = group_frame(frame, None, None, "time", "%d%m%Y")
+
+    assert ordered["value"].tolist() == [2, 1, 0]
+
+
+def test_group_frame_infers_the_date_format_from_the_first_timestamp():
+    frame = pd.DataFrame({"time": ["31/01/2026", "01/02/2026", "15/01/2026"], "value": [0, 1, 2]})
+
+    ordered = group_frame(frame, None, None, "time")
+
+    assert ordered["value"].tolist() == [2, 0, 1]
+
+
+def test_group_frame_sorts_numbers_stored_as_text_as_numbers():
+    frame = pd.DataFrame({"time": ["10", "9", "100"], "value": [0, 1, 2]})
+
+    ordered = group_frame(frame, None, None, "time")
+
+    assert ordered["value"].tolist() == [1, 0, 2]
+
+
+def test_group_frame_sorts_unparseable_text_as_text():
+    frame = pd.DataFrame({"time": ["b", "c", "a"], "value": [0, 1, 2]})
+
+    ordered = group_frame(frame, None, None, "time")
+
+    assert ordered["value"].tolist() == [2, 0, 1]
 
 
 def test_evaluate_pairs_orders_each_group_by_the_configured_timestamp_format():
