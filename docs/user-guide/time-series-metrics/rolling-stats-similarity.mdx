@@ -53,7 +53,7 @@ The metric works at two scales.
   each segment and compares the training and synthetic segments in order, the
   first tenth with the first tenth and so on.
 
-![An animation in four steps. First, a training sequence and a synthetic sequence for the same group and column. Second, a 20-value window slides along each sequence and traces the local average with a band for the local spread. Third, the rolling profile is cut into ten segments and each segment is averaged. Fourth, the training and synthetic segment values are compared, with a shaded band for the difference that chance alone produces, and the pair scores 10.0.](assets/rolling-stats-how-it-works.gif)
+![An animation in four steps. First, a rising training sequence and a synthetic sequence for the same group and column. Second, a short window slides from start to end along each sequence and traces the local average with a band for the local spread. Third, the rolling measurements are cut into ten segments, and each segment is summarized by its average and spread. Fourth, the training and synthetic segment summaries are drawn together, and the synthetic averages fall below the training averages near the end. The squared gaps, less the chance variation, give the pair similarity, and the score averages the pairs on a scale of 0 to 10.](assets/rolling-stats-how-it-works.gif)
 
 Windows come first because a plain standard deviation over a tenth of the
 sequence also counts how far the level moves inside that tenth, so a steep
