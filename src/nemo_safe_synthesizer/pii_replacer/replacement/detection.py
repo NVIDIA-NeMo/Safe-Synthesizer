@@ -29,7 +29,7 @@ from ...observability import get_logger, heartbeat
 from .birth_dates import birth_date_is_supported
 from .national_ids import national_id_check
 from .types import DetectedSpan, DetectionCell, DetectionCellId, DetectionSource, FreeTextDetections, ProtectedSpan
-from .value_checks import is_ipv4, is_ipv6, is_luhn_valid
+from ...data_processing.value_shapes import is_ipv4, is_ipv6, is_luhn_valid
 
 logger = get_logger(__name__)
 
