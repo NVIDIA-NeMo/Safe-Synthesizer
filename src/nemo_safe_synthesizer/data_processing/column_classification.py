@@ -24,8 +24,9 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
 3. Column names (``NAME_RULES``): a name such as ``first_name``, ``street_address``, ``city`` or
    ``gender`` gives that entity type, when the value type allows it. Where values could be
    another kind of number, the values must also have the shape: a ``phone`` column holds phone
-   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789``. A column named just
-   ``name`` is ``full_name`` only when its values look like people's names and are mostly distinct.
+   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789`` or ``123 45 6789``. A
+   column named just ``name`` is ``full_name`` only when its values look like people's names and
+   are mostly distinct.
 4. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn``,
    ``order_number`` or ``patientunitstayid``, is ``unique_identifier`` when its values pick out
    few rows: at least half the non-empty values are distinct, or, in grouped data, each value
@@ -141,7 +142,7 @@ _MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")
 _PERSON_NAME_RE = re.compile(r"[A-Z][A-Za-z'.\-]*(?: [A-Z][A-Za-z'.\-]*){1,3}")
 _UUID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 _PHONE_RE = re.compile(r"\+?[\d\s\-.()]+")
-_SSN_RE = re.compile(r"\d{3}-?\d{2}-?\d{4}")
+_SSN_RE = re.compile(r"\d{3}([-. ]?)\d{2}\1\d{4}")
 _API_KEY_RE = re.compile(r"[A-Za-z0-9_\-]{20,}")
 _API_KEY_PREFIXES = (
     "sk-",
@@ -380,7 +381,7 @@ def _is_phone_number(value: str) -> bool:
 
 
 def _is_ssn(value: str) -> bool:
-    """Return whether ``value`` is 9 digits, written as ``123-45-6789`` or ``123456789``."""
+    """Return whether ``value`` is 9 digits, as ``123456789`` or split 3-2-4 by one of ``-``, space or ``.``."""
     return _SSN_RE.fullmatch(value) is not None
 
 
