@@ -138,6 +138,8 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
             cfg,
             lambda training, synthetic: AutocorrelationSimilarity._profile_score(training, synthetic, cfg),
         )
+        if "profiles" in details:
+            details = {**details, "max_lag": cfg.max_lag, "min_points": cfg.min_points}
         return AutocorrelationSimilarity(score=score, details=details)
 
     @staticmethod
