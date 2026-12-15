@@ -542,10 +542,10 @@ first match wins:
   `ethnic_background` and `national_id` from names such as `first_name`,
   `surname`, `billing_address`, `zip_code`, `sex` or `passport_number`, when the
   value type allows the entity type. A `phone` column must also hold phone
-  numbers, an `ssn` column 9-digit numbers such as `123-45-6789`, and an
-  `api_key` or `token` column key-like values. A column named just `name` is
-  `full_name` only when its values look like people's names and are mostly
-  distinct.
+  numbers, an `ssn` column 9-digit numbers such as `123-45-6789` or
+  `123 45 6789`, and an `api_key` or `token` column key-like values. A column
+  named just `name` is `full_name` only when its values look like people's
+  names and are mostly distinct.
 - IDs: a name that says ID, such as `patient_id`, `mrn`, `order_number` or
   `patientunitstayid` (`number` and `nbr` count only as the last word, so
   `number_of_followers` isn't one), and values that pick out few rows: at

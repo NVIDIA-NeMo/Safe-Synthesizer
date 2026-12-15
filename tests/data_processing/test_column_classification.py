@@ -182,9 +182,19 @@ class TestColumnNames:
     def test_a_cell_column_of_other_values_is_other(self, values: list[object]):
         assert _entity_types({"cell_type": values})["cell_type"] is EntityType.OTHER
 
-    @pytest.mark.parametrize("values", [[f"123-45-{i:04d}" for i in range(ROWS)], [123450000 + i for i in range(ROWS)]])
-    def test_an_ssn_column_holds_nine_digits_with_or_without_dashes(self, values: list[object]):
+    @pytest.mark.parametrize("separator", ["-", " ", "."])
+    def test_an_ssn_column_holds_nine_digits_split_by_dashes_spaces_or_dots(self, separator: str):
+        values = [f"123{separator}45{separator}{i:04d}" for i in range(ROWS)]
         assert _entity_types({"ssn": values})["ssn"] is EntityType.NATIONAL_ID
+
+    def test_an_ssn_column_holds_nine_digits_without_separators(self):
+        assert _entity_types({"ssn": [123450000 + i for i in range(ROWS)]})["ssn"] is EntityType.NATIONAL_ID
+
+    @pytest.mark.parametrize(
+        "values", [[f"***-**-{i:04d}" for i in range(ROWS)], [f"123-45 {i:04d}" for i in range(ROWS)]]
+    )
+    def test_an_ssn_column_of_masked_or_mixed_separator_values_is_not_a_national_id(self, values: list[str]):
+        assert _entity_types({"ssn": values})["ssn"] is not EntityType.NATIONAL_ID
 
     def test_an_ssn_column_of_other_values_is_other(self):
         assert _entity_types({"ssn_verified": ["yes", "no"] * (ROWS // 2)})["ssn_verified"] is EntityType.OTHER
