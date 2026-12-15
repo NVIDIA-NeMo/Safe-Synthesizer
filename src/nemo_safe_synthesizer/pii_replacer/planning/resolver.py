@@ -96,7 +96,7 @@ class PlanDiscoveryInput:
     ``fixed_classifications``. ``fixed_patterns`` names the columns whose pattern the user set,
     which are never proposed or repaired. ``kept_columns`` are never replacement targets, as
     for ``replace: false``, and ``replaced_columns`` have ``replace: true``, so LLM classification's
-    answer on whether they are about people doesn't keep them. A target in ``fixed_dependencies``
+    answer on whether they hold personal information doesn't keep them. A target in ``fixed_dependencies``
     keeps the ``depends_on`` the user set. With ``select_dependencies`` false, as when PII
     replacement is off, no dependencies are chosen.
     """
@@ -127,7 +127,7 @@ class ClassifiedPlan:
     """Every column's classification and the replacement plan built from them.
 
     ``replace`` holds, for each ``REPLACED_WHEN_PERSONAL`` column LLM classification classified,
-    whether the column identifies or describes people, and so should be replaced.
+    whether the column's values may contain personal information, and so should be replaced.
     """
 
     classifications: tuple[ColumnClassification, ...]
@@ -221,7 +221,7 @@ def resolve_columns(
        day. Its answer wins where it differs, except that a row counter, such as ``Unnamed: 0``,
        keeps the rule answer, so it is never replaced as an ID. For a ``unique_identifier`` or
        ``free_text`` column whose ``replace`` is ``auto``, LLM classification also answers whether
-       the column identifies or describes people, and that answer is its ``replace``; without LLM
+       its values may contain personal information, and that answer is its ``replace``; without LLM
        classification such columns are replaced. A debug log line names which source decided each
        column's entity type: the user, the rules or the LLM.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
@@ -298,8 +298,8 @@ def resolve_columns(
             )
         ):
             logger.user.info(
-                "LLM classification found ID or free-text columns that don't identify or describe people, so they "
-                "aren't replaced; set replace: true in data.columns to replace one",
+                "LLM classification found ID or free-text columns whose values hold no personal information, so "
+                "they aren't replaced; set replace: true in data.columns to replace one",
                 extra={"columns": kept},
             )
         if as_text := columns_to_read_as_text(profile, user, classification):
@@ -497,8 +497,8 @@ def _log_classification_sources(
     ``llm`` means LLM classification changed the rules' answer; where it agreed, or didn't run, the
     source is ``rules``. An entity type the column's value type can't hold makes a column read from
     text be read as text again (``columns_to_read_as_text``), or else raises. Where LLM
-    classification answered whether an ID or free-text column identifies or describes people, the
-    line also gives that answer as ``llm_replace``.
+    classification answered whether an ID or free-text column may contain personal information,
+    the line also gives that answer as ``llm_replace``.
     """
     for column in profile.columns:
         name = column.name

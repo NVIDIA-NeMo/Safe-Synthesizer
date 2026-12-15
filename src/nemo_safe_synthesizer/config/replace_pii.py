@@ -247,7 +247,7 @@ ENTITIES: tuple[Entity, ...] = (
         EntityType.NATIONAL_ID,
         action=EntityAction.REPLACE,
         can_condition=False,
-        description="A government-issued personal identification number, such as a US Social Security number.",
+        description="A government-issued number for one person, such as a Social Security, tax or passport number.",
     ),
     Entity(
         EntityType.CREDIT_DEBIT_CARD,
@@ -270,8 +270,8 @@ ENTITIES: tuple[Entity, ...] = (
         action=EntityAction.REPLACE,
         can_condition=False,
         description=(
-            "An identifier of a person or a record, such as a patient, account, order or transaction number. "
-            "Row numbers are not this type."
+            "An identifier of a person or a record, such as a patient, account, order or transaction number. A "
+            "government-issued number is national_id instead. Row numbers are not this type."
         ),
         pattern_syntax=PatternSyntax.CHARACTER_MASK,
     ),

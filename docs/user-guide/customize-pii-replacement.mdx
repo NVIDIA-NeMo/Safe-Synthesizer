@@ -153,10 +153,10 @@ another column's `depends_on`.
 | `email` | Yes | Name template |
 | `phone_number` | Yes | Character mask |
 | `credit_debit_card`, `api_key` | Yes | Character mask |
-| `unique_identifier` | Yes when it identifies people, as LLM classification decides | Character mask |
+| `unique_identifier` | Yes when it may hold personal information, as LLM classification decides | Character mask |
 | `date_of_birth` | Yes, shifted by days or weeks | Date format |
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
-| `free_text` | PII inside the text, when the text describes people, as LLM classification decides | None |
+| `free_text` | PII inside the text, when it may hold personal information, as LLM classification decides | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
@@ -164,10 +164,10 @@ another column's `depends_on`.
 `unique_identifier` covers any ID of a person or a record, such as a patient,
 account, order or transaction number. `free_text` covers all free-form text,
 such as notes and reviews, with or without PII. These two are replaced only
-when they identify or describe people: when you leave `replace` as `auto`, LLM
-classification decides for each such column. A patient ID or a column of
-notes is replaced, while an order or receipt number or a product description
-is kept. Without LLM classification, every ID and free-text column is
+when their values may contain personal information: when you leave `replace`
+as `auto`, LLM classification decides for each such column. A customer ID or a
+column of notes is replaced, while an order number or a column of category
+labels is kept. Without LLM classification, every ID and free-text column is
 replaced. Set `replace` in `data.columns` to decide yourself. There is no entity type for
 dates: a date column has the `datetime` value type, and only `date_of_birth`,
 which is replaced, is an entity type.

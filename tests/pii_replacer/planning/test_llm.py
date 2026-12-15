@@ -732,7 +732,9 @@ class TestLLMPlanEnhancer:
             "ssn": None,
         }
         type_messages, type_model = transport.calls[0]
-        assert "for IDs and free text, whether it is about people" in type_messages[0]["content"]
+        assert (
+            "for IDs and free text, whether its values may contain personal information" in type_messages[0]["content"]
+        )
         # The classification request asks for no patterns; that is the patterns request's job.
         assert set(type_model.model_json_schema()["$defs"]["_ProposedClassification"]["properties"]) == {
             "column_name",

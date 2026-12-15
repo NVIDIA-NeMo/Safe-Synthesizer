@@ -622,10 +622,10 @@ def finalize_profile(
 
 
 REPLACED_WHEN_PERSONAL = frozenset({EntityType.UNIQUE_IDENTIFIER, EntityType.FREE_TEXT})
-"""Entity types whose columns are replaced only when they identify or describe people.
+"""Entity types whose columns are replaced only when their values may contain personal information.
 
 An ID may be a person's or a record's, such as an order or receipt number, and free text may or
-may not mention people. For these columns, when ``replace`` is ``auto``, LLM classification
+may not hold personal details. For these columns, when ``replace`` is ``auto``, LLM classification
 decides it; without LLM classification they are replaced, as ``replaced_by_default`` says.
 """
 
