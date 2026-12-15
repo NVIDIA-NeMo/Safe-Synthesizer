@@ -161,6 +161,15 @@ class TestColumnNames:
     def test_a_unique_zip_code_is_not_an_id(self):
         assert _entity_types({"zip_code": [f"{10000 + i}" for i in range(ROWS)]})["zip_code"] is EntityType.ZIPCODE
 
+    def test_an_integer_zip_column_needs_three_to_five_digits(self):
+        found = _entity_types({"zip": [2139 + i for i in range(ROWS)], "postal_fee": [12] * ROWS})
+        assert (found["zip"], found["postal_fee"]) == (EntityType.ZIPCODE, EntityType.OTHER)
+
+    def test_an_integer_national_id_column_needs_nine_digits(self):
+        found = _entity_types({"tax_id": [123450000 + i for i in range(ROWS)], "national_id": list(range(ROWS))})
+        assert found["tax_id"] is EntityType.NATIONAL_ID
+        assert found["national_id"] is not EntityType.NATIONAL_ID
+
     @pytest.mark.parametrize(
         "values",
         [

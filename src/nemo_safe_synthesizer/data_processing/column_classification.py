@@ -24,9 +24,10 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
 3. Column names (``NAME_RULES``): a name such as ``first_name``, ``street_address``, ``city`` or
    ``gender`` gives that entity type, when the value type allows it. Where values could be
    another kind of number, the values must also have the shape: a ``phone`` column holds phone
-   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789`` or ``123 45 6789``. A
-   column named just ``name`` is ``full_name`` only when its values look like people's names and
-   are mostly distinct.
+   numbers, and an ``ssn`` column 9-digit numbers such as ``123-45-6789`` or ``123 45 6789``. An
+   INTEGER column named like a ZIP code needs values of 3 to 5 digits, and one named like a
+   national or tax ID values of 9 digits. A column named just ``name`` is ``full_name`` only when
+   its values look like people's names and are mostly distinct.
 4. IDs: a TEXT or INTEGER column named like an ID, such as ``patient_id``, ``mrn``,
    ``order_number`` or ``patientunitstayid``, is ``unique_identifier`` when its values pick out
    few rows: at least half the non-empty values are distinct, or, in grouped data, each value
@@ -245,7 +246,8 @@ def _classify(
         return EntityType.UNIQUE_IDENTIFIER, None
     for rule in NAME_RULES:
         if value_type in rule.value_types and rule.matches_name(name, words):
-            if (rule.shape is None or _share(sample, rule.shape)) and (
+            shapes = (rule.shape, rule.integer_shape if value_type == ValueType.INTEGER else None)
+            if all(shape is None or _share(sample, shape) for shape in shapes) and (
                 not rule.mostly_distinct or _picks_out_few_rows(df, column, group=None)
             ):
                 return rule.entity_type, None
@@ -385,6 +387,16 @@ def _is_ssn(value: str) -> bool:
     return _SSN_RE.fullmatch(value) is not None
 
 
+def _is_nine_digits(value: str) -> bool:
+    """Return whether ``value`` is 9 digits, as a national or tax ID stored as a number is."""
+    return len(value) == 9 and value.isdigit()
+
+
+def _is_zip_digits(value: str) -> bool:
+    """Return whether ``value`` is 3 to 5 digits, as a ZIP code stored as a number, its leading zeros lost, is."""
+    return 3 <= len(value) <= 5 and value.isdigit()
+
+
 def _is_api_key(value: str) -> bool:
     """Return whether ``value`` starts with a known key prefix, or is 20 or more letters and digits with both."""
     if value.startswith(_API_KEY_PREFIXES):
@@ -415,8 +427,9 @@ class NameRule:
 
     The name matches when it has a word in ``words``, equals one of ``names``, or contains one of
     ``contains``, and contains none of ``excludes``. With ``shape``, at least ``SHAPE_MIN_SHARE``
-    of the sampled values must also have that shape. With ``mostly_distinct``, at least half the
-    non-empty values must be distinct, as for a column of people's names.
+    of the sampled values must also have that shape; ``integer_shape`` applies the same test to
+    INTEGER columns only, so a number column needs more than its name. With ``mostly_distinct``, at
+    least half the non-empty values must be distinct, as for a column of people's names.
     """
 
     entity_type: EntityType
@@ -426,6 +439,7 @@ class NameRule:
     contains: tuple[str, ...] = ()
     excludes: tuple[str, ...] = ()
     shape: Callable[[str], bool] | None = None
+    integer_shape: Callable[[str], bool] | None = None
     mostly_distinct: bool = False
 
     def matches_name(self, name: str, words: frozenset[str]) -> bool:
@@ -474,6 +488,7 @@ NAME_RULES: tuple[NameRule, ...] = (
         EntityType.NATIONAL_ID,
         _TEXT_OR_INTEGER,
         contains=("national_id", "nationalid", "passport_number", "passport_no", "passport_id", "tax_id", "taxid"),
+        integer_shape=_is_nine_digits,
     ),
     NameRule(
         EntityType.API_KEY,
@@ -484,7 +499,12 @@ NAME_RULES: tuple[NameRule, ...] = (
     ),
     NameRule(EntityType.CITY, _TEXT, words=frozenset({"city", "town"})),
     NameRule(EntityType.STATE, _TEXT, names=frozenset({"state"}), words=frozenset({"province"})),
-    NameRule(EntityType.ZIPCODE, _TEXT_OR_INTEGER, words=frozenset({"zip", "zipcode", "postcode", "postal"})),
+    NameRule(
+        EntityType.ZIPCODE,
+        _TEXT_OR_INTEGER,
+        words=frozenset({"zip", "zipcode", "postcode", "postal"}),
+        integer_shape=_is_zip_digits,
+    ),
     NameRule(EntityType.COUNTRY, _TEXT, words=frozenset({"country"})),
     NameRule(EntityType.GENDER, _TEXT_OR_INTEGER, names=frozenset({"sex"}), words=frozenset({"gender"})),
     NameRule(EntityType.ETHNIC_BACKGROUND, _TEXT_OR_INTEGER, words=frozenset({"race", "ethnicity", "ethnic"})),
