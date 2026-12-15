@@ -225,6 +225,8 @@ def resolve_columns(
        is false. Where LLM classification names an entity, its answer wins. A row counter, such as
        ``Unnamed: 0``, is never sent to the LLM and keeps the rule answer, so it is never replaced
        as an ID. Changes in #866.
+       Before LLM classification starts, a typed column whose rule answer its value type can't
+       hold, such as an int64 ``zip``, raises (``columns_to_read_as_text``).
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
@@ -272,7 +274,10 @@ def resolve_columns(
     auto_columns = data_config.columns_to_classify(column.name for column in profile.columns)
     replacing = config.replace_pii is not None
     group_column = data_config.group_training_examples_by
-    rules = classify_columns(df, profile, group_column=group_column, columns=auto_columns)
+    classification = Classification.from_rules(
+        classify_columns(df, profile, group_column=group_column, columns=auto_columns)
+    )
+    columns_to_read_as_text(profile, user, classification)  # raises for a typed column the rules make text
     with ExitStack() as stack:
 
         @cache
@@ -286,7 +291,6 @@ def resolve_columns(
             )
             return LLMPlanEnhancer(config.column_classification, settings=settings)
 
-        classification = Classification.from_rules(rules)
         classify = (
             auto_columns - row_counter_columns(df, group_column=group_column)
             if llm_allowed and auto_columns
