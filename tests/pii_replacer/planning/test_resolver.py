@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
-from nemo_safe_synthesizer.config.columns import SETTING_FIELDS
+from nemo_safe_synthesizer.config.columns import SETTING_FIELDS, ValueType
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
@@ -377,6 +377,42 @@ class TestResolveColumns:
 
         assert "pattern '###-####' covers only 90.0% of non-null values" in caplog.text
         assert replacement_plan(resolved.settings).columns_to_replace[0].pattern == "###-####"
+
+    @pytest.mark.parametrize(
+        ("name", "values", "entity_type"),
+        [
+            ("zip", [2139 + i for i in range(20)], "zipcode"),
+            ("tax_id", [123450000 + i for i in range(20)], "national_id"),
+        ],
+    )
+    def test_a_typed_column_the_rules_give_a_text_entity_type_stops_before_llm_classification(
+        self, name: str, values: list[int], entity_type: str, fixture_fake_local_servers: list[FakeLocalServer]
+    ) -> None:
+        dataframe = pd.DataFrame({name: values})
+
+        with pytest.raises(
+            ParameterError, match=rf"{name}: the column was classified as {entity_type}.*stores it as int64"
+        ):
+            resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=FailingClassifier())
+
+        assert fixture_fake_local_servers == []
+
+    def test_a_typed_column_named_postal_without_zip_codes_is_kept(self) -> None:
+        dataframe = pd.DataFrame({"postal_fee": [12] * 20})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False))
+
+        assert resolved.settings["postal_fee"].entity_type == EntityType.OTHER
+
+    def test_a_csv_phone_column_read_as_integer_is_read_again_as_text(self) -> None:
+        phones = [str(5551230000 + i) for i in range(20)]
+        dataframe, profile = read_columns(pd.DataFrame({"phone": phones}), from_text=True)
+        assert profile["phone"].value_type == ValueType.INTEGER
+
+        resolved = resolve_columns(dataframe, profile, _config(use_llm=False))
+
+        assert resolved.settings["phone"].entity_type == EntityType.PHONE_NUMBER
+        assert resolved.settings["phone"].value_type == resolved.profile["phone"].value_type == ValueType.TEXT
 
     def test_unknown_column_names_are_an_error(self, fixture_patient_df: pd.DataFrame) -> None:
         with pytest.raises(ParameterError, match="not in the data: \\['nmae'\\]"):

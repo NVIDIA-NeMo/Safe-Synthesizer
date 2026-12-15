@@ -122,19 +122,28 @@ def columns_to_read_as_text(
     Only a column whose value type was read from the text of the cells (``from_text``) and left
     ``auto`` qualifies, such as a CSV column of phone numbers read as INTEGER, or a column of times
     of day, such as ``11:25:00``, classified as ``date_of_birth``. Classification never turns text
-    into a number or a date. A typed DataFrame or Parquet column, or a ``value_type`` the
-    user set, stays as it is, and ``resolve_column_settings`` reports the conflict.
+    into a number or a date. Any other column whose value type can't hold its entity type raises,
+    such as a typed DataFrame or Parquet column, or a ``value_type`` the user set.
 
-    Pass the columns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
+    ``resolve_columns`` calls this with the rule answers before LLM classification starts, so a
+    typed column the rules call a ZIP code, phone number or national ID, such as an int64 ``zip``,
+    stops the run before any LLM call, and again with the final answers. Pass the columns it
+    returns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
+
+    Raises:
+        ParameterError: If a column's entity type needs another value type and the column can't be
+            read again as text, saying how to load the column as text.
     """
     names = []
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
-        if not column.from_text or user.value_type != AUTO_STR:
-            continue
         entity_type = _entity_type(column, user, classification)
-        if not _fits(column, entity_type) and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
+        if _fits(column, entity_type):
+            continue
+        if column.from_text and user.value_type == AUTO_STR and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
             names.append(column.name)
+        else:
+            _raise_entity_value_type(column, user, entity_type)
     return names
 
 
