@@ -213,6 +213,19 @@ class TestResolve:
             _resolve({"t": times}, {"t": {"value_type": "datetime", "entity_type": "date_of_birth"}})
         assert "1900" not in str(raised.value)
 
+    def test_two_digit_year_bounds_round_trip_in_the_pattern(self):
+        births = [f"{day:02d}.10.55" for day in range(1, 21)] + ["01.02.71", "15.06.99", "30.11.03"]
+        df, settings, profile = _resolve({"dob": births})
+        assert settings["dob"].pattern == "%d.%m.%y"
+        filled = fill_allowed_values(df, settings, profile)["dob"]
+        assert (filled.min_value, filled.max_value) == ("01.02.71", "20.10.55")
+
+    @pytest.mark.parametrize("bound", ["1950-01-01", "2075-12-31"])
+    def test_a_two_digit_year_bound_outside_its_years_is_an_error(self, bound: str):
+        births = ["23.10.55", "01.02.71", "15.06.99", "30.11.03"] * 5
+        with pytest.raises(ParameterError, match=r"is outside 1969 to 2068.*00 to 68 as 2000 to 2068"):
+            _resolve({"dob": births}, {"dob": {"min_value": bound}})
+
     def test_unit_word_numbers_get_number_bounds(self):
         weights = [f"{150 + i}.1 lbs" for i in range(20)]
         df, settings, profile = _resolve({"w": weights}, {"w": {"max_value": 500}})
@@ -447,6 +460,18 @@ class TestGenerationReadsAllowedValues:
         assert (error is None) is accepted
         if not accepted:
             assert error is not None and "outside its allowed range" in error[0]
+
+    @pytest.mark.parametrize(("value", "accepted"), [("23.10.55", True), ("23.10.85", False)])
+    def test_generated_two_digit_years_are_checked_in_the_years_they_read_as(self, value: str, accepted: bool):
+        schema = {
+            "type": "object",
+            DATETIME_PATTERNS_KEY: {"dob": "%d.%m.%y"},
+            DATETIME_BOUNDS_KEY: {"dob": ["01.01.00", "31.12.68"]},
+        }
+        _, error = _parse_and_validate_json(json.dumps({"dob": value}), schema)
+        assert (error is None) is accepted
+        if not accepted:
+            assert error is not None and "00 to 68 as 2000 to 2068" in error[0]
 
     @pytest.mark.parametrize(("value", "accepted"), [("08:15 AM", True), ("06:59 AM", False)])
     def test_generated_times_are_checked_against_time_bounds(self, value: str, accepted: bool):
