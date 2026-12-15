@@ -417,7 +417,7 @@ column_classification:
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](/user-guide/customize-pii-replacement#entity-types) |
 | `pattern` | Detected for dates and numbers; read from the values for IDs, card and phone numbers; otherwise proposed by the LLM | The format of the column's values. A `datetime` column takes a strftime format, like `"%m/%d/%Y"`. An `integer` or `decimal` column takes a Unicode number pattern, like `"$#,##0.00"`. A replaced text column takes a name template, like `"{Last}, {First}"`, or a character mask, like `"PT-######"`. `null` means none, except on a `datetime` column |
 | `categorical` | From the entity type and the counts of distinct values; never for the time-series timestamp column | `true` makes generation keep to `enum_values` and evaluation compare each value's share; a categorical column takes no bounds |
-| `replace` | From the entity type: names and contact details are replaced, and context such as gender or state is kept; LLM classification decides for IDs and free text, replacing only those that identify or describe people (all of them without the LLM) | Whether PII replacement replaces the column, or rewrites the PII in free text |
+| `replace` | From the entity type: names and contact details are replaced, and context such as gender or state is kept; LLM classification decides for IDs and free text, replacing only those whose values may contain personal information (all of them without the LLM) | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` column that isn't categorical is an error, because no metric scores those yet |
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
 | `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest of a text column's values; an integer gender or ethnicity column must set it when PII replacement is on | On a column others depend on: the PII sampler's values each dataset value stands for |
@@ -541,8 +541,8 @@ LLM classification reads each column's value type, pattern and counts, the
 entity type the rules gave it, and a few of its values, and keeps or changes
 that entity type. Where its answer differs from the rules', its answer wins.
 For an ID or free-text column whose `replace` is `auto`, it also decides
-whether the column identifies or describes people, and only those columns are
-replaced, so an order number or a product description is kept. A log line
+whether its values may contain personal information, and only those columns
+are replaced, so an order number or a column of category labels is kept. A log line
 names the columns it keeps. It skips columns that can only be `other`, which
 are decimal, nested and empty columns and columns of times of day, such as
 `11:25:00`. LLM classification doesn't run when `use_llm` is false, when every
