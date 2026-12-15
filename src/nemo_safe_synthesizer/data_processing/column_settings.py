@@ -68,6 +68,7 @@ from .record_utils import TWO_DIGIT_YEAR_RULE, TWO_DIGIT_YEARS, has_two_digit_ye
 
 __all__ = [
     "Classification",
+    "allowed_entity_types",
     "check_column_names",
     "columns_to_read_as_text",
     "fill_allowed_values",
@@ -136,13 +137,37 @@ def columns_to_read_as_text(
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
         entity_type = _entity_type(column, user, classification)
-        if _fits(column, entity_type):
-            continue
-        if column.from_text and user.value_type == AUTO_STR and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
+        if _reads_as_text(column, entity_type, fixed_value_type=user.value_type != AUTO_STR):
             names.append(column.name)
-        else:
+        elif not _fits(column, entity_type):
             _raise_entity_value_type(column, user, entity_type)
     return names
+
+
+def allowed_entity_types(column: ColumnProfile, *, fixed_value_type: bool = False) -> frozenset[EntityType]:
+    """Return the entity types ``column`` can have without an entity-type/value-type error.
+
+    These are the types its value type allows (``ENTITY_VALUE_TYPES``; a time of day is never a date
+    of birth), plus, for a column read from text whose value type the user left ``auto``
+    (``fixed_value_type`` false), every type that needs TEXT, because ``columns_to_read_as_text``
+    reads it as text again. For example, an INTEGER column read from a CSV can be ``phone_number``,
+    while an ``int64`` DataFrame column can't.
+    """
+    return frozenset(
+        entity_type
+        for entity_type in EntityType
+        if _fits(column, entity_type) or _reads_as_text(column, entity_type, fixed_value_type=fixed_value_type)
+    )
+
+
+def _reads_as_text(column: ColumnProfile, entity_type: EntityType, *, fixed_value_type: bool) -> bool:
+    """Return whether ``column`` is read again as text because ``entity_type`` needs TEXT and its value type can't hold it."""
+    return (
+        column.from_text
+        and not fixed_value_type
+        and not _fits(column, entity_type)
+        and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]
+    )
 
 
 def _fits(column: ColumnProfile, entity_type: EntityType) -> bool:

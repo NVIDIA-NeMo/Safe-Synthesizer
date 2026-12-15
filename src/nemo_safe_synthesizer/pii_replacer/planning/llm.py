@@ -27,7 +27,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from ...config.column_classification import ColumnClassificationParameters
-from ...config.columns import ENTITY_VALUE_TYPES, ValueType
+from ...config.columns import ValueType
 from ...config.replace_pii import (
     ALLOWED_DEPENDS_ON,
     ENTITIES,
@@ -185,14 +185,10 @@ def _column_evidence(dataframe: pd.DataFrame, column: ColumnProfile) -> dict[str
     """Return one column's profile and a few sample values, as the LLM reads them for a pattern.
 
     Example:
-        ``{"column_name": "dob", "value_type": "datetime", "read_from_text": true, "pattern": "%m/%d/%Y",
-        "non_null_count": 98, "null_count": 2, "unique_count": 95, "singleton_count": 92,
-        "samples": ["01/15/1980", ...]}``
+        ``{"column_name": "dob", "value_type": "datetime", "pattern": "%m/%d/%Y", "non_null_count": 98,
+        "null_count": 2, "unique_count": 95, "singleton_count": 92, "samples": ["01/15/1980", ...]}``
     """
     payload: dict[str, object] = {"column_name": column.name, "value_type": column.value_type.value}
-    if column.from_text and column.value_type != ValueType.TEXT:
-        # A column parsed from text can be read as text again, so a text-only entity type still fits it.
-        payload["read_from_text"] = True
     if column.pattern is not None:
         payload["pattern"] = column.pattern
     if (stats := column.stats) is not None:
@@ -209,8 +205,14 @@ def _column_evidence(dataframe: pd.DataFrame, column: ColumnProfile) -> dict[str
 
 
 def _column_payload(discovery_input: PlanDiscoveryInput, column: ColumnProfile) -> dict[str, object]:
-    """Return one column's evidence for LLM classification: ``_column_evidence`` and the rules' entity type."""
+    """Return one column's evidence for LLM classification: ``_column_evidence`` and the rules' entity type.
+
+    ``allowed_entity_types`` is sent only for a column whose value type rules some entity types out,
+    such as an ``int64`` DataFrame column, which can't be ``phone_number``.
+    """
     payload = _column_evidence(discovery_input.dataframe, column)
+    if (allowed := _allowed_entity_types(discovery_input, column)) is not None:
+        payload["allowed_entity_types"] = allowed
     if (rule := discovery_input.rule_classifications.get(column.name)) is not None:
         payload["rule_entity_type"] = rule.value
     return payload
@@ -270,18 +272,36 @@ def _column_batches(payloads: Sequence[dict[str, object]]) -> list[list[dict[str
     )
 
 
-def _entity_catalog() -> list[dict[str, object]]:
-    """Return every entity type with its definition and the value types a column of it may have."""
-    return [
-        {
-            "entity_type": entity.entity_type.value,
-            "description": entity.description,
-            "value_types": sorted(
-                value_type.value for value_type in ENTITY_VALUE_TYPES[entity.entity_type] - {ValueType.EMPTY}
-            ),
-        }
-        for entity in ENTITIES
-    ]
+def _allowed_entity_types(discovery_input: PlanDiscoveryInput, column: ColumnProfile) -> list[str] | None:
+    """Return, in catalog order, the entity types ``column`` can hold, or ``None`` when it can hold any."""
+    allowed = discovery_input.allowed_entity_types(column)
+    if len(allowed) == len(ENTITIES):
+        return None
+    return [entity.entity_type.value for entity in ENTITIES if entity.entity_type in allowed]
+
+
+def _entity_type_fit_issue(
+    discovery_input: PlanDiscoveryInput, proposed: Mapping[str, _ProposedClassification]
+) -> str | None:
+    """Name each column given an entity type its value type can't hold, with the entity types it can."""
+    problems = []
+    for name, item in proposed.items():
+        column = discovery_input.profile[name]
+        if item.entity_type in discovery_input.allowed_entity_types(column):
+            continue
+        allowed = _allowed_entity_types(discovery_input, column) or []
+        problems.append(
+            f"{name!r} is stored as {column.value_type.value}, which can't be {item.entity_type.value}; "
+            f"choose one of {', '.join(allowed)}"
+        )
+    if not problems:
+        return None
+    return "entity_type must be one of the column's allowed_entity_types: " + "; ".join(problems)
+
+
+def _entity_catalog() -> list[dict[str, str]]:
+    """Return every entity type with its definition."""
+    return [{"entity_type": entity.entity_type.value, "description": entity.description} for entity in ENTITIES]
 
 
 def _pattern_syntax(entity_type: EntityType) -> str | None:
@@ -429,13 +449,13 @@ def _classification_messages(
         "datetime. pattern, when present, is how the values are written: a strftime format for a datetime, or a "
         "number pattern such as $#,##0.00. The counts are non_null_count, null_count, unique_count (distinct "
         "values), singleton_count (distinct values that appear once) and, for text, mean_spaces (average spaces per "
-        "value). read_from_text, when true, means NSS parsed the values from text and can read them as text again. "
+        "value). allowed_entity_types, when present, lists the only entity types the column can be, because of how "
+        "its values are stored. "
         "rule_entity_type is a first guess from NSS's fixed checks on the column's name, values and counts; other "
         "means no check was sure. "
         "samples are a few of its values. A wide table is split across several requests, so these may be only some "
         "of its columns.\n"
-        "- entity_catalog: the entity types you may choose from, each with a short definition and the value_types a "
-        "column of it may have.\n"
+        "- entity_catalog: the entity types you may choose from, each with a short definition.\n"
         "- discovery_context.group_column: the column that groups rows (for example, one patient's events). It is "
         "context for the whole table and may not be one of the submitted columns.\n"
         "\n"
@@ -445,8 +465,7 @@ def _classification_messages(
         "2. Keep rule_entity_type when the values fit it. Otherwise set entity_type to the catalog entry that matches "
         "what the values mean, or other if none fits. Change it only on clear evidence; when unsure, keep it. A date "
         "column is date_of_birth only when it holds people's birth dates, not dates of events.\n"
-        "3. Choose only an entity type whose value_types include the column's value_type, or text when read_from_text "
-        "is true, such as phone numbers or ZIP codes read as integers.\n"
+        "3. When a column has allowed_entity_types, choose one of them.\n"
         "4. Set replace for a unique_identifier or free_text column: true when its values may contain personal "
         "information, false only when they can't. An ID may when it belongs to one person, such as a customer ID; it "
         "can't when it names a record or a thing, such as an order number. Free text may when people wrote it or it "
@@ -1054,14 +1073,39 @@ class LLMPlanEnhancer(PlanEnhancer):
             actual = _submitted_names(expected, [item.column_name for item in response.classifications])
             if issue := _classification_coverage_issue(expected, actual):
                 raise _RejectedResponseError(issue)
-            return dict(zip(actual, response.classifications))
+            answer = dict(zip(actual, response.classifications))
+            if issue := _entity_type_fit_issue(discovery_input, answer):
+                misfit.append(answer)
+                raise _RejectedResponseError(issue)
+            return answer
 
-        return self._request_structured(
-            purpose="PII column classification",
-            messages=_classification_messages(discovery_input, batch),
-            response_model=_ClassificationResponse,
-            parse=parse_types,
-        )
+        # Complete answers rejected only because an entity type doesn't fit the column's value type.
+        misfit: list[dict[str, _ProposedClassification]] = []
+        try:
+            return self._request_structured(
+                purpose="PII column classification",
+                messages=_classification_messages(discovery_input, batch),
+                response_model=_ClassificationResponse,
+                parse=parse_types,
+            )
+        except _InvalidStructuredOutputError:
+            if not misfit:
+                raise
+            # Column settings resolve an entity type that doesn't fit, as for one the rules inferred.
+            proposed = misfit[-1]
+            logger.user.warning(
+                "LLM classification kept giving columns an entity type their value type can't hold; "
+                "column settings decide them",
+                extra={
+                    "columns": [
+                        name
+                        for name, item in proposed.items()
+                        if item.entity_type not in discovery_input.allowed_entity_types(discovery_input.profile[name])
+                    ],
+                    "attempts": MAX_REQUEST_ATTEMPTS,
+                },
+            )
+            return proposed
 
     def _propose_patterns(
         self,
