@@ -5,16 +5,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.data_processing.actions.dates import (
-    fit_and_transform_dates,
     pattern_has_date,
     strftime_extra,
     strptime_extra,
     strptime_pattern,
-    transform_dates,
 )
 
 
@@ -49,35 +46,3 @@ def test_pattern_has_date(fmt: str, has_date: bool) -> None:
 
 def test_strptime_pattern_reads_unpadded_directives_and_iso_offsets_with_standard_ones() -> None:
     assert strptime_pattern("%-m/%-d/%Y %-H:%M%!z") == "%m/%d/%Y %H:%M%z"
-
-
-def test_fit_and_transform_dates_records_detected_date_column():
-    df = pd.DataFrame(
-        {
-            "event_date": ["2024-01-01", "2024-01-03"],
-            "label": ["start", "end"],
-        }
-    )
-
-    date_columns, transformed = fit_and_transform_dates(df)
-
-    assert date_columns["event_date"]["format"] == "%Y-%m-%d"
-    assert date_columns["event_date"]["min"].startswith("2024-01-01")
-    assert transformed["event_date"].tolist() == [0.0, 172800.0]
-    assert df["event_date"].tolist() == ["2024-01-01", "2024-01-03"]
-
-
-def test_fit_and_transform_dates_preserves_non_string_column_label():
-    df = pd.DataFrame(
-        {
-            0: ["2024-01-01", "2024-01-03"],
-            "label": ["start", "end"],
-        }
-    )
-
-    date_columns, transformed = fit_and_transform_dates(df)
-
-    assert 0 in date_columns
-    assert "0" not in date_columns
-    assert transformed[0].tolist() == [0.0, 172800.0]
-    assert transform_dates(date_columns, df)[0].tolist() == [0.0, 172800.0]

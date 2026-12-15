@@ -4,7 +4,7 @@
 """Date string parsing, formatting, and inference utilities.
 
 Supports ISO8601 timezone offsets and numbers without a leading zero (via ``strftime_extra`` /
-``strptime_extra``), permutation-based format inference (``parse_date``, ``infer_from_series``),
+``strptime_extra``), permutation-based format inference (``parse_date``),
 and date randomization for PII replacement (``randomize``).
 """
 
@@ -12,14 +12,11 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections import Counter
-from collections.abc import Hashable, Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from random import randint
 from typing import Optional
-
-import pandas as pd
 
 DAYS_TO_MS = 8.64e7
 MASK_CH = "#"
@@ -436,80 +433,3 @@ def maybe_d_str_to_fmt_multiple(input_date: str) -> Iterator[str]:
 def d_str_to_fmt(input_date: str) -> Optional[str]:
     """Infer the most likely ``strftime`` format string for a date string, or None."""
     return next(d_str_to_fmt_multiple(input_date), None)
-
-
-def infer_from_series(date_series: Iterable[str]) -> Optional[str]:
-    """Infer the best ``strftime`` format for a series of date strings.
-
-    Evaluates each date against all known format permutations and returns
-    the most frequently matched format. This is more reliable than
-    single-string inference, which can confuse ambiguous components like
-    ``%m`` and ``%d``.
-    """
-    fmt_occurrences = Counter()
-    for date in date_series:
-        for fmt in maybe_d_str_to_fmt_multiple(date):
-            fmt_occurrences[fmt] += 1
-    highest_occurrence = fmt_occurrences.most_common(1)
-    if highest_occurrence:
-        return highest_occurrence[0][0]
-    return None
-
-
-def fit_and_transform_dates(
-    df: pd.DataFrame,
-    inplace: bool = False,
-) -> tuple[dict[Hashable, dict[str, str]], pd.DataFrame]:
-    """Detect date columns, convert them to elapsed seconds, and record the transformation.
-
-    For each object-typed column, samples values to infer a date format. If
-    successful, converts the column to seconds elapsed since the column minimum
-    and records the format and min date for later reversal.
-
-    Args:
-        df: Input DataFrame.
-        inplace: If True, mutate ``df`` directly instead of copying.
-
-    Returns:
-        A tuple of (date_min_dict, result_df). ``date_min_dict`` maps column
-        labels to ``{"format": ..., "min": ...}`` dicts needed by
-        ``transform_dates`` for reversal.
-    """
-    date_min_dict: dict[Hashable, dict[str, str]] = {}
-    object_cols = [col for col, col_type in df.dtypes.items() if col_type == "object"]
-    result_df = df.copy() if not inplace else df
-    for object_col in object_cols:
-        no_nans = result_df[object_col].dropna(axis=0).reset_index(drop=True)
-        if not no_nans.empty:
-            inferred_format = infer_from_series((no_nans.sample(100, replace=True)).astype(str))
-            if inferred_format:
-                try:
-                    inferred_format = inferred_format.replace("!", "")
-                    dates = pd.to_datetime(result_df[object_col], format=inferred_format)
-                    min_date = dates.min()
-                    result_df[object_col] = (dates - min_date).dt.total_seconds()
-                    date_min_dict[object_col] = {
-                        "format": inferred_format,
-                        "min": str(min_date),
-                    }
-                except (ValueError, TypeError):
-                    continue
-    return date_min_dict, result_df
-
-
-def transform_dates(dates: dict[Hashable, dict[str, str]], df: pd.DataFrame) -> pd.DataFrame:
-    """Apply a previously fitted date-to-seconds transformation to a DataFrame.
-
-    Args:
-        dates: Mapping from column labels to ``{"format": ..., "min": ...}``
-            dicts as returned by ``fit_and_transform_dates``.
-        df: DataFrame to transform.
-
-    Returns:
-        A copy of ``df`` with date columns converted to elapsed seconds.
-    """
-    result_df = df.copy()
-    for col, details in dates.items():
-        _dates = pd.to_datetime(result_df[col], format=details["format"], errors="coerce")
-        result_df[col] = (_dates - pd.Timestamp(details["min"])).dt.total_seconds()
-    return result_df
