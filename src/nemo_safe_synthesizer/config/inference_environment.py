@@ -6,8 +6,9 @@
 These settings never live in a configuration file. SDK users set the environment
 variables; the CLI's ``--inference-*`` options validate their values with
 ``InferenceEnvironment`` and write them to the same variables, so planning reads
-them the same way either way. This module imports nothing heavy, so the CLI can
-use it at startup.
+them the same way either way. An application that embeds the SDK can pass an
+``InferenceEnvironment`` to ``SafeSynthesizer(inference=...)`` instead, which
+replaces them all. This module imports nothing heavy, so the CLI can use it at startup.
 """
 
 from __future__ import annotations
@@ -71,9 +72,14 @@ def nonblank(value: str | None) -> str | None:
 class InferenceEnvironment:
     """The ``NSS_INFERENCE_*`` settings, with blank values read as unset.
 
-    The endpoint is checked where it is used: an explicit endpoint must use HTTPS
-    unless it is a loopback address, while with a local profile it must be the
-    loopback address the managed server listens on.
+    Read them from the environment with ``from_environ``, or build one in code
+    and pass it to ``SafeSynthesizer(inference=...)``, where it replaces every
+    ``NSS_INFERENCE_*`` variable. The endpoint is checked where it is used: with
+    a local profile it must be the loopback address the managed server listens on.
+
+    Raises:
+        InvalidRequestSettingsError: If the timeout is not a positive, finite number of
+            seconds, or the request options set a field NSS manages.
 
     Example:
         ``InferenceEnvironment.from_environ({"NSS_INFERENCE_TIMEOUT": "120"}).timeout_seconds`` is ``120.0``.
@@ -86,6 +92,19 @@ class InferenceEnvironment:
     request_options: Mapping[str, object] = field(default_factory=dict)
     """Chat-completions fields; a ``None`` value drops the field from a lower layer, such as a profile."""
     local_profile: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("endpoint", "api_key", "model_id", "local_profile"):
+            object.__setattr__(self, name, nonblank(getattr(self, name)))
+        timeout = self.timeout_seconds
+        if timeout is not None and not _is_positive_finite(timeout):
+            raise InvalidRequestSettingsError(
+                f"The PII inference timeout must be a positive number of seconds, got {timeout!r}"
+            )
+        if reserved := sorted(RESERVED_REQUEST_FIELDS.intersection(self.request_options)):
+            raise InvalidRequestSettingsError(
+                f"PII inference request options must not set fields NSS manages: {', '.join(reserved)}"
+            )
 
     @classmethod
     def from_environ(cls, environ: Mapping[str, str] | None = None) -> Self:
@@ -106,6 +125,10 @@ class InferenceEnvironment:
         )
 
 
+def _is_positive_finite(seconds: float) -> bool:
+    return seconds > 0 and math.isfinite(seconds)
+
+
 def _timeout_seconds(raw: str | None) -> float | None:
     if raw is None:
         return None
@@ -113,7 +136,7 @@ def _timeout_seconds(raw: str | None) -> float | None:
         timeout = float(raw)
     except ValueError:
         timeout = 0.0
-    if not timeout > 0 or not math.isfinite(timeout):
+    if not _is_positive_finite(timeout):
         raise InvalidRequestSettingsError(f"{TIMEOUT_ENV} must be a positive number of seconds, got {raw!r}")
     return timeout
 

@@ -3,15 +3,15 @@
 
 """Plotly report figures shared by time-series pair metrics.
 
-Pair metrics store one profile per group and value column, each with a
+Pair metrics export one profile per group and value column, each with a
 ``similarity`` in ``[0, 1]``. The builders here only read ``group``,
 ``column`` and ``similarity``, so every pair metric can reuse them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
+from typing import Protocol
 
 import numpy as np
 import plotly.graph_objects as go
@@ -26,8 +26,16 @@ _LABEL_MAX_LENGTH = 10
 _LABEL_EDGE_LENGTH = 3
 
 
+class PairProfile(Protocol):
+    """The fields of an exported pair profile that the shared figures read."""
+
+    group: str | None
+    column: str
+    similarity: float
+
+
 def generate_pair_score_figure(
-    profiles: Sequence[Mapping[str, Any]],
+    profiles: Sequence[PairProfile],
     overall_score: float | None,
     *,
     height: int,
@@ -42,7 +50,7 @@ def generate_pair_score_figure(
     report's dataset theming cannot recolor a column named like a dataset.
 
     Args:
-        profiles: Stored pair profiles from a metric's ``details``.
+        profiles: Exported pair profiles from a metric's ``details``.
         overall_score: Aggregate metric score drawn as a reference line.
         height: Figure height in pixels, matching the metric's other charts.
 
@@ -57,9 +65,9 @@ def generate_pair_score_figure(
     rng = np.random.default_rng(0)
     figure = go.Figure()
     for column in columns:
-        column_profiles = [item for item in profiles if str(item["column"]) == column]
-        labels = [[column, "all rows" if item["group"] is None else str(item["group"])] for item in column_profiles]
-        similarity = np.array([float(item["similarity"]) for item in column_profiles])
+        column_profiles = [item for item in profiles if str(item.column) == column]
+        labels = [[column, "all rows" if item.group is None else str(item.group)] for item in column_profiles]
+        similarity = np.array([float(item.similarity) for item in column_profiles])
         jitter = rng.uniform(-_PAIR_SCORE_JITTER, _PAIR_SCORE_JITTER, size=len(column_profiles))
         figure.add_trace(
             go.Scatter(
@@ -104,14 +112,14 @@ def generate_pair_score_figure(
     return figure
 
 
-def order_columns_by_score(profiles: Sequence[Mapping[str, Any]]) -> list[str]:
+def order_columns_by_score(profiles: Sequence[PairProfile]) -> list[str]:
     """Return value columns ordered from lowest to highest mean pair similarity.
 
     Column names are converted with ``str`` so non-string labels sort and
     render like any other name.
 
     Args:
-        profiles: Stored pair profiles from a metric's ``details``.
+        profiles: Exported pair profiles from a metric's ``details``.
 
     Returns:
         Column names, lowest mean pair similarity first, with names breaking ties.
@@ -123,7 +131,7 @@ def order_columns_by_score(profiles: Sequence[Mapping[str, Any]]) -> list[str]:
         raise DataError("At least one pair profile is required.")
     scores: dict[str, list[float]] = {}
     for item in profiles:
-        scores.setdefault(str(item["column"]), []).append(float(item["similarity"]))
+        scores.setdefault(str(item.column), []).append(float(item.similarity))
     return sorted(scores, key=lambda column: (float(np.mean(scores[column])), column))
 
 

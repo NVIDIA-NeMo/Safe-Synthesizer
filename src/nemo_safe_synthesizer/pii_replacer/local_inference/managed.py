@@ -132,10 +132,28 @@ def _bundled_profile(config: LLMConfig, environment: InferenceEnvironment) -> Lo
     return profile
 
 
+def _settings_to_resolve(
+    config: LLMConfig,
+    environ: Mapping[str, str] | None,
+    inference: InferenceEnvironment | None,
+) -> tuple[LLMConfig, InferenceEnvironment]:
+    """Return the settings to resolve: ``inference`` when passed in code, else the ``NSS_INFERENCE_*`` variables.
+
+    A model passed in code wins over ``config.model_id``, because it has to be one the endpoint passed with it
+    serves.
+    """
+    if inference is None:
+        return config, InferenceEnvironment.from_environ(environ)
+    if inference.model_id is None:
+        return config, inference
+    return config.model_copy(update={"model_id": None}), inference
+
+
 def resolve_planning_inference(
     config: LLMConfig,
     *,
     environ: Mapping[str, str] | None = None,
+    inference: InferenceEnvironment | None = None,
 ) -> LocalServerRequest | InferenceSettings:
     """Resolve where LLM-assisted planning runs, without launching anything.
 
@@ -146,11 +164,15 @@ def resolve_planning_inference(
     ``NSS_INFERENCE_ENDPOINT`` selects that endpoint and no managed server.
     With neither, the configured model (``replace_pii.llm.model_id``, then
     ``NSS_INFERENCE_MODEL``, then ``DEFAULT_NSS_INFERENCE_LOCAL_MODEL``)
-    selects the bundled profile to run.
+    selects the bundled profile to run. Settings passed as ``inference``
+    follow the same rules in place of the variables, except that a model
+    named there wins over ``replace_pii.llm.model_id``.
 
     Args:
         config: Persisted LLM behavior from ``replace_pii.llm``.
         environ: Environment mapping to read; defaults to ``os.environ``.
+        inference: Settings passed in code. With them, no ``NSS_INFERENCE_*``
+            variable is read.
 
     Returns:
         A ``LocalServerRequest`` for a managed local server, or the
@@ -166,7 +188,7 @@ def resolve_planning_inference(
         MissingInferenceModelError: If an explicit endpoint has no model ID.
         ParameterError: If an explicit endpoint is invalid.
     """
-    return _planning_inference(config, InferenceEnvironment.from_environ(environ))
+    return _planning_inference(*_settings_to_resolve(config, environ, inference))
 
 
 def _planning_inference(config: LLMConfig, environment: InferenceEnvironment) -> LocalServerRequest | InferenceSettings:
@@ -208,6 +230,7 @@ def planning_inference_settings(
     config: LLMConfig,
     *,
     environ: Mapping[str, str] | None = None,
+    inference: InferenceEnvironment | None = None,
 ) -> Iterator[InferenceSettings]:
     """Yield the inference settings for one LLM planning pass.
 
@@ -219,7 +242,10 @@ def planning_inference_settings(
 
     Args:
         config: Persisted LLM behavior from ``replace_pii.llm``.
-        environ: Environment mapping to read; defaults to ``os.environ``.
+        environ: Environment mapping to read, and the environment a managed
+            server starts in; defaults to ``os.environ``.
+        inference: Settings passed in code. With them, no ``NSS_INFERENCE_*``
+            variable is read; a managed server still starts in ``environ``.
 
     Yields:
         Settings the planner sends its requests with.
@@ -230,11 +256,11 @@ def planning_inference_settings(
         GenerationError: If the managed server fails to start.
     """
     runtime_env = os.environ if environ is None else environ
-    environment = InferenceEnvironment.from_environ(runtime_env)
-    inference = _planning_inference(config, environment)
-    if isinstance(inference, InferenceSettings):
-        _log_external_destination(inference.endpoint_url)
-        yield inference
+    config, environment = _settings_to_resolve(config, runtime_env, inference)
+    planning = _planning_inference(config, environment)
+    if isinstance(planning, InferenceSettings):
+        _log_external_destination(planning.endpoint_url)
+        yield planning
         return
     if environment.api_key is not None:
         logger.user.warning(
@@ -242,14 +268,14 @@ def planning_inference_settings(
             f"ignored. Set {ENDPOINT_ENV} to send planning requests to a remote service instead."
         )
     logger.user.info(
-        f"PII planning runs {inference.profile.served_name!r} in a local vLLM server; "
+        f"PII planning runs {planning.profile.served_name!r} in a local vLLM server; "
         "column samples stay on this machine"
     )
     with LocalVllmServer(
-        inference.profile,
-        host=inference.host,
-        port=inference.port,
+        planning.profile,
+        host=planning.host,
+        port=planning.port,
         environ=runtime_env,
-        request_options=inference.request_options,
+        request_options=planning.request_options,
     ) as server:
-        yield server.inference_settings(max_workers=config.max_workers, timeout_seconds=inference.timeout_seconds)
+        yield server.inference_settings(max_workers=config.max_workers, timeout_seconds=planning.timeout_seconds)

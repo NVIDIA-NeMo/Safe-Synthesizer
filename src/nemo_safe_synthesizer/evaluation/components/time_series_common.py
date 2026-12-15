@@ -15,8 +15,7 @@ from __future__ import annotations
 import random
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from functools import cached_property
-from typing import Any, ClassVar, Literal, Protocol
+from typing import Any, ClassVar, Generic, Literal, Protocol, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -25,6 +24,7 @@ from numpy.typing import NDArray
 from pydantic import Field
 
 from ...artifacts.analyzers.field_features import FieldType
+from ...config.evaluation_report_data import TimeSeriesMetric
 from ...config.parameters import SafeSynthesizerParameters
 from ...data_processing.actions.utils import guess_datetime_format
 from ...defaults import PSEUDO_GROUP_COLUMN
@@ -42,6 +42,8 @@ _CONSTANT_TOLERANCE_FACTOR = 32.0
 FigureSpec = tuple[str, go.Figure, bool, str]
 """Chart title, figure, whether it gets the column select, and its tooltip key."""
 
+MetricT = TypeVar("MetricT", bound=TimeSeriesMetric)
+
 PairResult = tuple[dict[str, Any] | None, str | None]
 """Profile details and ``None`` for a scored pair, or ``None`` and the reason it was skipped."""
 
@@ -57,15 +59,18 @@ class PairMetricParameters(Protocol):
     max_groups: int
 
 
-class TimeSeriesComponent(Component):
+
+class TimeSeriesComponent(Component, Generic[MetricT]):
     """Base for components run with time-series evaluation and shown as report cards.
 
     The report runs every component in ``TIME_SERIES_COMPONENTS`` and renders
     each as a metric card from the class attributes below, in the section
-    named by ``report_section``. Subclasses extend
-    ``jinja_context`` with their figures, built with ``figure_rows``.
+    named by ``report_section``. Subclasses are parametrized by their exported
+    metric type and extend ``report_context`` with their
+    figures, built with ``figure_rows`` from the exported metric.
 
     Attributes:
+        metric_key: Key of the metric in ``EvaluationReportData.metrics``.
         card_id: HTML id of the metric card.
         description: One-line description shown on the card.
         tooltip_key: Key of the card's info tooltip in ``tooltips``.
@@ -77,6 +82,7 @@ class TimeSeriesComponent(Component):
             of the Data Privacy section (``"data_privacy"``).
     """
 
+    metric_key: ClassVar[str]
     card_id: ClassVar[str]
     description: ClassVar[str]
     tooltip_key: ClassVar[str]
@@ -86,17 +92,20 @@ class TimeSeriesComponent(Component):
 
     details: dict[str, Any] = Field(default_factory=dict, description="Metric-specific diagnostic details.")
 
-    @cached_property
-    def jinja_context(self) -> dict[str, Any]:
-        """Return score, details, and card attributes for report rendering."""
-        context = super().jinja_context
-        context["details"] = self.details
-        context["card_id"] = self.card_id
-        context["description"] = self.description
-        context["tooltip_key"] = self.tooltip_key
-        context["template"] = self.template
-        context["score_colored_traces"] = self.score_colored_traces
-        return context
+    @classmethod
+    def report_context(cls, metric: MetricT) -> dict[str, Any]:
+        """Return the metric's score and card attributes for report rendering."""
+        return {
+            "name": cls.model_fields["name"].default,
+            "score": metric.score,
+            "details": metric.details,
+            "card_id": cls.card_id,
+            "description": cls.description,
+            "tooltip_key": cls.tooltip_key,
+            "template": cls.template,
+            "score_colored_traces": cls.score_colored_traces,
+            "report_section": cls.report_section,
+        }
 
     @staticmethod
     def figure_rows(figures: Sequence[FigureSpec]) -> list[dict[str, Any]]:

@@ -238,6 +238,19 @@ class GenerateParameters(Parameters, BaseModel):
         ),
     ] = 1.0
 
+    seed: Annotated[
+        int | None,
+        Field(
+            title="seed",
+            ge=0,
+            le=2**32 - 1,
+            description=(
+                "Optional seed for the vLLM engine RNG (set once at engine init, not per request). "
+                "Must be in [0, 2**32 - 1]. When None, vLLM's default (0) is used."
+            ),
+        ),
+    ] = None
+
     patience: Annotated[
         int,
         ValueValidator(value_func=lambda v: v >= 1),

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from nemo_safe_synthesizer.errors import DataError
@@ -15,7 +17,7 @@ from nemo_safe_synthesizer.evaluation.components.time_series_common_figures impo
 
 
 def _profile(group, column, similarity):
-    return {"group": group, "column": column, "similarity": similarity}
+    return SimpleNamespace(group=group, column=column, similarity=similarity)
 
 
 _PROFILES = [

@@ -17,8 +17,6 @@ name: Conventional Commit
 # No path filter: this check validates the PR title against the conventional
 # commit format, which is independent of which files changed.
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened]
   pull_request:
     types: [opened, edited, synchronize, reopened]
 
@@ -35,4 +33,4 @@ concurrency:
 
 jobs:
   conventional-commit:
-    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_semantic_pull_request.yml@5d472fb485ffe334332f0e95f6f69bed650f70a0 # v1.16.1
+    uses: NVIDIA-NeMo/FW-CI-templates/.github/workflows/_semantic_pull_request.yml@17dcf368562a240ff315355e0dd38653b3c1405c # v1.16.3

@@ -9,6 +9,7 @@ import time
 from typing import TYPE_CHECKING
 
 from ..config.data import DataParameters
+from ..config.inference_environment import InferenceEnvironment
 from ..config.replace_pii import (
     EntityType,
     PiiReplacementPlan,
@@ -52,6 +53,8 @@ class TabularPiiReplacer:
             resolved plan.
         time_series: Optional time-series configuration used to protect ordering
             and grouping columns.
+        inference: Inference settings passed in code for LLM-assisted plan
+            discovery, in place of the ``NSS_INFERENCE_*`` variables.
     """
 
     def __init__(
@@ -60,10 +63,12 @@ class TabularPiiReplacer:
         *,
         data_config: DataParameters,
         time_series: TimeSeriesParameters | None = None,
+        inference: InferenceEnvironment | None = None,
     ) -> None:
         self._config = config
         self._data_config = data_config
         self._time_series = time_series
+        self._inference = inference
 
     def replace(
         self,
@@ -97,6 +102,7 @@ class TabularPiiReplacer:
             self._data_config,
             self._time_series,
             check_pattern_coverage=check_pattern_coverage,
+            inference=self._inference,
         )
         if resolved_config.inline_plan is not None and not resolved_config.inline_plan.columns_to_replace:
             logger.user.warning("The PII replacement plan lists no columns, so no values are replaced")
@@ -132,6 +138,7 @@ class TabularPiiReplacer:
             self._data_config,
             self._time_series,
             check_pattern_coverage=check_pattern_coverage,
+            inference=self._inference,
         )
         column_statistics = self._executor(resolved_config).detect(df)
         return DetectionResult(
