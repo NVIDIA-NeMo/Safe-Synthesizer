@@ -334,6 +334,19 @@ class TestSortDataframe:
             "2024-01-01 02:00:00",
         ]
 
+    def test_sorts_day_first_timestamps_by_date_not_text(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        params = _with_resolved_timestamps(
+            timeseries_base_params, timestamp_format="%d/%m/%Y", start="01/04/2024", stop="30/05/2024"
+        )
+        backend = create_timeseries_backend(params, timeseries_model_metadata, mock_workdir)
+        df = pd.DataFrame({"group_id": ["A", "A", "A"], "timestamp": ["02/05/2024", "03/04/2024", "10/04/2024"]})
+
+        df_sorted = backend._sort_dataframe(df)
+
+        assert list(df_sorted["timestamp"]) == ["03/04/2024", "10/04/2024", "02/05/2024"]
+
     def test_removes_pseudo_group_column(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Test that PSEUDO_GROUP_COLUMN is removed from output."""
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)

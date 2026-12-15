@@ -428,8 +428,7 @@ def create_processor(
             config=config.generation.validation,
             time_column=config.data.timestamp_column,
             interval_seconds=config.data.timestamp_interval_seconds,
-            time_format=config.data.timestamp_format
-            or (metadata.timeseries_metadata.timestamp_format if metadata.timeseries_metadata is not None else None),
+            time_format=metadata.resolved_timestamps(config).timestamp_format,
             tokenizer=tokenizer,
         )
     elif config.data.group_training_examples_by:
