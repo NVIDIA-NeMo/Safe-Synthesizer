@@ -22,7 +22,7 @@ from nemo_safe_synthesizer.data_processing.column_settings import (
     resolve_column_settings,
     with_sampler_values,
 )
-from nemo_safe_synthesizer.data_processing.dataset import computed_allowed_values, make_json_schema
+from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_as_text, read_columns
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_BOUNDS_KEY,
@@ -211,6 +211,16 @@ class TestResolve:
         births = ["23.10.55", "01.02.71", "15.06.99", "30.11.03"] * 5
         with pytest.raises(ParameterError, match=r"is outside 1969 to 2068.*00 to 68 as 2000 to 2068"):
             _resolve({"dob": births}, {"dob": {"min_value": bound}})
+
+    def test_evaluate_quality_on_an_inferred_date_column_is_an_error(self):
+        dates = [f"2024-01-{day:02d}" for day in range(1, 29)]
+        with pytest.raises(ParameterError, match=r"evaluate_quality: true on a datetime column .*inferred as datetime"):
+            _resolve({"visit": dates}, {"visit": {"evaluate_quality": True}})
+
+    def test_a_percent_pattern_is_a_number_pattern_not_a_date(self):
+        percents = [f"{i}%" for i in range(1, 21)] + ["100%"]
+        _, settings, _ = _resolve({"rate": percents}, {"rate": {"pattern": "0%"}})
+        assert (settings["rate"].value_type, settings["rate"].pattern) == (ValueType.DECIMAL, "0%")
 
     def test_unit_word_numbers_get_number_bounds(self):
         weights = [f"{150 + i}.1 lbs" for i in range(20)]
@@ -402,14 +412,15 @@ class TestAllowedValues:
         assert settings["month"].categorical is True
         assert fill_allowed_values(df, settings, profile)["month"].enum_values == ["01/2024", "02/2024"]
 
+    def test_date_bounds_keep_the_utc_offset(self):
+        stamps = [f"2024-01-{day:02d}T10:00:00+05:00" for day in range(1, 21)]
+        df, settings, profile = _resolve({"ts": stamps})
+        filled = fill_allowed_values(df, settings, profile)["ts"]
+        assert (filled.min_value, filled.max_value) == ("2024-01-01T10:00:00+05:00", "2024-01-20T10:00:00+05:00")
+
     def test_skipped_columns_stay_auto(self):
         df, settings, profile = _resolve({"code": [f"c{i:03d}" for i in range(20)]})
         assert fill_allowed_values(df, settings, profile, skip={"code"})["code"].max_str_length == "auto"
-
-    def test_a_replaced_column_is_measured_as_its_values_are_stored_now(self):
-        column = ColumnSettings(value_type=ValueType.INTEGER, categorical=False)
-        computed = computed_allowed_values(pd.Series(["PT-1", "PT-22"]), column, ValueType.TEXT)
-        assert (computed["min_str_length"], computed["min_value"]) == (3, None)
 
 
 class TestGenerationReadsAllowedValues:

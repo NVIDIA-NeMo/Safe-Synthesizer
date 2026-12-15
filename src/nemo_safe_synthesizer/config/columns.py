@@ -199,7 +199,8 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Whether the quality metrics score the column. auto scores categorical, number and free_text "
-            "columns, and skips IDs, names, other short text and dates."
+            "columns, and skips IDs, names, other short text and dates. true on a datetime or nested column "
+            "that isn't categorical is an error: no quality metric scores those columns yet."
         ),
     )
     depends_on: AutoStrL | list[str] = Field(
@@ -366,6 +367,15 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         explain=lambda s: (
             "categorical: true on a replaced column; its values are all fake, so generation has no labels to keep. "
             "Remove categorical: true, or set replace: false"
+        ),
+    ),
+    BannedCombination(
+        name="evaluate_quality_unscored",
+        fields=("evaluate_quality", "value_type", "categorical"),
+        applies=lambda s: s.evaluate_quality is True and s.value_type == ValueType.DATETIME and s.categorical is False,
+        explain=lambda s: (
+            "evaluate_quality: true on a datetime column that isn't categorical; Safe Synthesizer doesn't score "
+            "these columns yet (date metrics are planned, SDGR-150). Remove evaluate_quality: true"
         ),
     ),
     BannedCombination(

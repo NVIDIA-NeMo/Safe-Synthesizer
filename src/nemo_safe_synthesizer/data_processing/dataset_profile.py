@@ -97,11 +97,12 @@ from pandas.tseries.api import guess_datetime_format  # ty: ignore[unresolved-im
 from pydantic import BaseModel, Field
 
 from ..config.columns import ColumnSettings, ValueType
-from ..config.replace_pii import ENTITY_BY_TYPE, EntityAction, EntityType
+from ..config.replace_pii import EntityType, is_columns_to_replace_type
 from ..config.types import AUTO_STR
 from ..errors import DataError, InternalError, ParameterError
 from ..observability import get_logger
 from .actions.dates import (
+    is_strftime_pattern,
     maybe_d_str_to_fmt_multiple,
     padded_format,
     pattern_has_date,
@@ -138,7 +139,6 @@ __all__ = [
     "read_columns",
     "read_as_text",
     "read_saved_profile",
-    "replaced_by_default",
     "restore_input_dtypes",
 ]
 
@@ -630,7 +630,7 @@ def finalize_profile(
     for column in profile.columns:
         user = settings.get(column.name) or ColumnSettings()
         entity_type = EntityType(user.entity_type) if user.entity_type != AUTO_STR else _rule_entity_type(column)
-        replace = user.replace if isinstance(user.replace, bool) else replaced_by_default(entity_type)
+        replace = user.replace if isinstance(user.replace, bool) else is_columns_to_replace_type(entity_type)
         override = user.categorical if isinstance(user.categorical, bool) else None
         if override is None and isinstance(user.enum_values, list):
             override = True
@@ -644,15 +644,6 @@ def finalize_profile(
         )
         columns.append(decided.model_copy(update={"evaluate_quality": evaluate}))
     return profile.model_copy(update={"columns": columns})
-
-
-def replaced_by_default(entity_type: EntityType) -> bool:
-    """Return whether PII replacement replaces a column of ``entity_type`` when its ``replace`` is ``auto``.
-
-    True for the types it replaces, such as names and IDs, and for ``free_text``, whose PII it
-    rewrites; false for context types, such as ``gender`` and ``state``, and for ``other``.
-    """
-    return ENTITY_BY_TYPE[entity_type].action is not EntityAction.IDENTIFY_ONLY
 
 
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tuple[pd.DataFrame, DatasetProfile]:
@@ -1372,7 +1363,9 @@ def _classify_with_settings(
         return ValueType.EMPTY, None, None
     if present.empty:
         return ValueType.EMPTY, None, None
-    if wanted == ValueType.DATETIME or (wanted == AUTO_STR and user_pattern is not None and "%" in user_pattern):
+    if wanted == ValueType.DATETIME or (
+        wanted == AUTO_STR and user_pattern is not None and is_strftime_pattern(user_pattern)
+    ):
         if user_pattern is not None:
             if not _reads_every_value(distinct, user_pattern):
                 raise ParameterError(
