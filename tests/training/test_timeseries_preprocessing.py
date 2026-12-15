@@ -58,8 +58,8 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
 
     time_series = result_config.data
     assert time_series.timestamp_format == "%d/%m/%Y"
-    assert time_series.start_timestamp == str(pd.Timestamp("2024-04-03"))
-    assert time_series.stop_timestamp == str(pd.Timestamp("2024-04-04"))
+    assert time_series.start_timestamp == "03/04/2024"
+    assert time_series.stop_timestamp == "04/04/2024"
 
 
 def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():

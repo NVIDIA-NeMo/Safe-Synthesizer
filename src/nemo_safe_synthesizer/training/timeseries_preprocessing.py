@@ -153,11 +153,12 @@ def process_timeseries_data(
 def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, timestamp_format: str) -> str:
     """Return the timestamp column's ``min_value`` or ``max_value`` from ``data.columns`` when it moves the range.
 
-    A bound NSS measured on the training split is the same moment as ``computed``, which every group
-    shares, so ``computed`` is kept as it is written. A bound the user set to another moment, written
+    ``computed`` is the moment every group shares, written in the column's pattern, or elapsed
+    seconds as a number (``validate_start_stop_consistency``). A bound NSS measured on the training
+    split is the same moment, so ``computed`` is kept. A bound the user set to another moment, written
     in the column's pattern or as ISO 8601 (or as a number for elapsed seconds), replaces it, written
-    in the column's pattern, since generation starts from it. A column of times of day takes a time,
-    such as ``07:45:00``.
+    in the column's pattern, since generation parses start and stop with it. A column of times of
+    day takes a time, such as ``07:45:00``.
     """
     column = config.data.timestamp_column
     settings = config.data.columns.get(column) if column is not None else None
