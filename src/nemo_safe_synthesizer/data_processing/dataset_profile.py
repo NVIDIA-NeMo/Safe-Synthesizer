@@ -41,7 +41,10 @@ Booleans are two labels, so they are TEXT: a CSV's ``yes``/``no`` or ``true``/``
 written, and a DataFrame or Parquet input's booleans become ``"True"`` and ``"False"``, which
 ``restore_input_dtypes`` turns back into booleans on output.
 
-DataFrame and Parquet inputs keep their own numeric and date types. An object column
+DataFrame and Parquet inputs' numeric columns get the same dtypes as a CSV's, ``Int64`` and
+``Float64``, and their datetime columns stay datetimes; ``restore_input_dtypes`` gives back the
+input dtypes on output. So the training and synthetic copies of a column hold the same dtype and
+the same missing value, ``<NA>``. An object column
 whose every value is a list or a dict, as in JSONL, is ``NESTED``: it is stored as compact JSON
 text, so the workdir's Parquet files and the training dataset hold plain strings, and training
 records hold the JSON arrays and objects. A JSON string in a CSV stays TEXT: detection doesn't
@@ -432,7 +435,8 @@ def read_columns(
     Args:
         df: The input. With ``from_text`` true, every cell must be the string written in the
             file, as ``CsvSource.read_text`` returns. Otherwise it is a DataFrame or Parquet input,
-            whose numeric and datetime columns keep their own types and whose boolean columns
+            whose numeric columns become ``Int64`` (``UInt64`` for unsigned values beyond it) and
+            ``Float64``, whose datetime columns keep their own types and whose boolean columns
             become ``"True"`` and ``"False"``; only its text columns are read with the text rules.
         from_text: Whether ``df`` holds the raw text of a CSV.
         locale: The dataset's locale, such as ``"en_US"``. Decides whether ``01/02/2024`` is
@@ -628,18 +632,14 @@ def _holds_every_value(converted: pd.Series, text: pd.Series, column: ColumnProf
 def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
     """Return whether ``apply_value_types`` converts a column.
 
-    Columns read from text always are. A numeric column whose type came from a DataFrame input is
-    converted only when its values lost that type, as generated whole numbers read back as floats.
+    Columns read from text always are, and so are INTEGER, DECIMAL and EMPTY columns, so generated
+    numbers get ``Int64`` and ``Float64`` as the input's did at load.
     """
-    if column.from_text:
+    if column.from_text or column.value_type in (ValueType.INTEGER, ValueType.DECIMAL, ValueType.EMPTY):
         return True
     if column.value_type == ValueType.DATETIME:
         # Generated values of a typed datetime column with a format arrive as text.
         return column.pattern is not None and not pd.api.types.is_datetime64_any_dtype(values)
-    if column.value_type == ValueType.INTEGER:
-        return not pd.api.types.is_integer_dtype(values)
-    if column.value_type == ValueType.DECIMAL:
-        return not pd.api.types.is_float_dtype(values)
     # Generated values of a NESTED column arrive as lists and dicts.
     return column.value_type == ValueType.NESTED
 
@@ -889,7 +889,10 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         from_text=from_text,
         stats=_empty_stats(),
     )
-    return series, column.model_copy(update={"stats": _stats(series, value_type)})
+    # Numbers and blanks get the dtypes ``apply_value_types`` gives generated records, so both copies
+    # count a blank the same way. Datetime columns already hold datetime64 in both.
+    values = series if value_type == ValueType.DATETIME else _convert(series, column)
+    return values, column.model_copy(update={"stats": _stats(values, value_type)})
 
 
 def _within_nanosecond_range(series: pd.Series) -> bool:
@@ -1336,14 +1339,12 @@ def _to_datetimes(values: pd.Series, column: ColumnProfile) -> pd.Series:
 
 
 def _to_integers(values: pd.Series) -> pd.Series:
-    """Return ``values`` as ``Int64``, reading strings exactly so IDs beyond 2**53 keep every digit."""
+    """Return ``values`` as ``Int64``, or ``UInt64`` for unsigned values beyond it, reading strings exactly."""
     if pd.api.types.is_integer_dtype(values):
-        try:
-            return values.astype("Int64")
-        except (OverflowError, TypeError, ValueError):
-            # Such as generated UInt64 values beyond the int64 range; keep them as they are.
-            logger.runtime.warning("Values in an INTEGER column don't fit in Int64; keeping them as they are")
-            return values
+        if pd.api.types.is_unsigned_integer_dtype(values) and values.max() > INT64_MAX:
+            # Such as uint64 hashes beyond the int64 range.
+            return values.astype("UInt64")
+        return values.astype("Int64")
     is_missing = values.isna()
     data = np.zeros(len(values), dtype=np.int64)
     present = values[~is_missing]

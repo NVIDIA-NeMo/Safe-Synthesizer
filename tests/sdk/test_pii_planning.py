@@ -85,8 +85,8 @@ def test_plan_pii_replacement_delegates_full_input_without_pipeline_stages(tmp_p
 
     assert result is expected
     args = resolve_config.call_args.args
-    # Planning sees the input after it is typed at load, which leaves its values and types as they were.
-    pd.testing.assert_frame_equal(args[0], dataframe)
+    # Planning sees the input as typed at load: the same values, with numbers in nullable dtypes.
+    pd.testing.assert_frame_equal(args[0], dataframe.astype({"row_id": "Int64"}))
     assert args[1] == config.replace_pii
     assert args[2] == config.data
     assert args[3] == config.time_series

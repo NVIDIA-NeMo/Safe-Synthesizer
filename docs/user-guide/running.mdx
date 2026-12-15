@@ -534,7 +534,11 @@ PII replacement never changes a column's type. A date column stays a date column
 its own format. An integer column's replacement pattern must write integers, such as `######`.
 
 A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
-only its text columns are read with the rules above. Booleans are labels: a CSV's `yes`/`no`
+only its text columns are read with the rules above. While Safe Synthesizer works with it, its
+numbers are held as pandas `Int64` and `Float64`, as a CSV's are, and the synthetic data has the
+input's dtypes again where they hold the generated values. A column with a value outside its input
+dtype's range, such as `700` in an `int8` column, or with a blank in an `int64` column, stays
+`Int64` or `Float64`. Booleans are labels: a CSV's `yes`/`no`
 or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and
 `False` while Safe Synthesizer works with them, and booleans again in the synthetic data. Its date columns are written as
 `2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
