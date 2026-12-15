@@ -261,9 +261,7 @@ compares one training series (blue) with one synthetic series (orange):
   standard deviations. The shaded band around the training line is the
   difference that chance alone would produce.
 - The right column shows the average score across 200 random pairs from the
-  same scenario, with 200 points per sequence, and the range that most single
-  pairs fall in, from the 10th to the 90th percentile. The plotted pair is one
-  of them.
+  same scenario, with 200 points per sequence. The plotted pair is one of them.
 - Scenarios in amber have the same process on both sides, but their changes
   happen at random times. The metric isn't designed for them, as described in
   [Limitations](#limitations).
