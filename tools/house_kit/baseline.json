@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "generated_by": "tools/house_kit",
-  "source_commit": "0efd91d2c8f4a53a7f95b1241b7f13f8a4659b52",
+  "source_commit": "ec13b5de6cabb176e6f5ac5bf74e682407602306",
   "profile": "public",
   "maintenance": {
     "extensions": [
