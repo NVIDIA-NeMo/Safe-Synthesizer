@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -22,8 +21,7 @@ def fixture_exporter(tmp_path: Path) -> Path:
     """Create an isolated exporter tree with a Unicode tutorial and no Git index."""
     script = tmp_path / "tools/docs/export_fern_notebooks.py"
     script.parent.mkdir(parents=True)
-    shutil.copyfile(SCRIPT, script)
-    shutil.copyfile(SCRIPT.with_name("fern_notebook.py"), script.with_name("fern_notebook.py"))
+    shutil.copy2(SCRIPT, script)
     tutorials = tmp_path / "docs/tutorials"
     tutorials.mkdir(parents=True)
     notebook = {
@@ -35,14 +33,28 @@ def fixture_exporter(tmp_path: Path) -> Path:
                 "cell_type": "markdown",
                 "id": "title",
                 "metadata": {},
-                "source": ["# Tutorial\n", "Unicode: café 🚀"],
+                "source": [
+                    "# Tutorial\n",
+                    "Unicode: café 🚀\n",
+                    "[Guide](../user-guide/configuration.md#privacy)\n",
+                    "[Other tutorial](other.ipynb)\n",
+                    "[Legacy setup](https://example.com/legacy/tutorials/#requirements)\n",
+                    "> Dataset citations:\n>\n> - Example citation",
+                ],
             },
             {
                 "cell_type": "code",
                 "id": "code",
                 "metadata": {},
                 "execution_count": 1,
-                "outputs": [{"output_type": "stream", "name": "stdout", "text": "private saved output"}],
+                "outputs": [
+                    {"output_type": "stream", "name": "stdout", "text": "private saved output"},
+                    {
+                        "output_type": "display_data",
+                        "data": {"text/html": "<table><tr><th>Value</th></tr><tr><td>42</td></tr></table>"},
+                        "metadata": {},
+                    },
+                ],
                 "source": ["print('café ```')"],
             },
         ],
@@ -54,7 +66,21 @@ def fixture_exporter(tmp_path: Path) -> Path:
 def _run_exporter(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
     return subprocess.run(
-        [sys.executable, str(script), *args], env=env, capture_output=True, text=True, encoding="utf-8"
+        [
+            str(script),
+            "--notebook-dir",
+            "docs/tutorials",
+            "--notebook-url-prefix",
+            "https://example.com/checkout/docs/tutorials",
+            "--link-alias",
+            "https://example.com/legacy/tutorials/=/tutorials/overview",
+            *args,
+        ],
+        cwd=script.parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
 
 
@@ -67,6 +93,10 @@ def test_export_uses_utf8_and_check_accepts_current_companion(fixture_exporter: 
     assert "Unicode: café 🚀".encode() in content
     assert "````python\nprint('café ```')\n````".encode() in content
     assert b"private saved output" not in content
+    assert b"[Guide](/user-guide/configuration#privacy)" in content
+    assert b"[Other tutorial](/tutorials/other)" in content
+    assert b"[Legacy setup](/tutorials/overview#requirements)" in content
+    assert b"> - Example citation" in content
     modified = companion.stat().st_mtime_ns
 
     result = _run_exporter(fixture_exporter, "--check")
@@ -103,3 +133,13 @@ def test_check_reports_all_invalid_companions(fixture_exporter: Path) -> None:
     assert "docs/tutorials/example.mdx" in result.stderr
     assert "docs/tutorials/second.mdx" in result.stderr
     assert not list(tutorials.glob("*.mdx"))
+
+
+def test_export_includes_saved_outputs_on_request(fixture_exporter: Path) -> None:
+    result = _run_exporter(fixture_exporter, "--include-outputs")
+    assert result.returncode == 0, result.stderr
+
+    content = (fixture_exporter.parents[2] / "docs/tutorials/example.mdx").read_text(encoding="utf-8")
+    assert "private saved output" in content
+    assert "| Value |" in content
+    assert "| 42 |" in content
