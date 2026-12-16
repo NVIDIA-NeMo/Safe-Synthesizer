@@ -431,7 +431,8 @@ class ReplacementExecutor:
         """
         if written is None or written == original_text:
             return
-        number = pd.to_numeric(pd.Series([replacement], dtype=object), errors="coerce").astype("Float64")
+        # Not Float64: a whole-number replacement longer than 15 digits must keep every digit.
+        number = pd.to_numeric(pd.Series([replacement], dtype=object), errors="coerce")
         (written_replacement,) = self._number_writers[spec.column_name](number).tolist()
         if isinstance(written_replacement, str):
             self._free_text.register_structured_mapping(key, spec, written, written_replacement)
