@@ -130,7 +130,10 @@ out is inferred.
         depends_on: [full_name]
   ```
 
-A column whose entity type you set is never sent to the LLM. Discovery matches
+Setting a column's entity type stops the LLM from classifying it again; it
+doesn't keep the column's values from the LLM, which can still read them to
+propose patterns and value mappings. Only `column_classification.use_llm: false`
+sends nothing to the LLM. Discovery matches
 values in your data to the sampler's values (see
 [Value Mappings](#value-mappings)), so set `replace_pii.sampler` before
 resolving the settings.
