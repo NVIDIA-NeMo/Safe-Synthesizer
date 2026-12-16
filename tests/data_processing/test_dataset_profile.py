@@ -818,6 +818,8 @@ class TestParquetObjectColumns:
         assert converted["amt"].tolist()[:2] == [1.234, 5.678]
         restored = restore_input_dtypes(apply_value_types(converted, profile), profile, locale="de_DE")
         assert restored["amt"].tolist()[:2] == [decimal.Decimal("1.234"), decimal.Decimal("5.678")]
+        written = format_for_output(apply_value_types(converted, profile), profile, locale="de_DE")
+        assert written["amt"].tolist()[:2] == ["1.234", "5.678"]
 
     def test_duplicate_column_names_raise_a_data_error(self) -> None:
         with pytest.raises(DataError, match="appear more than once: a"):

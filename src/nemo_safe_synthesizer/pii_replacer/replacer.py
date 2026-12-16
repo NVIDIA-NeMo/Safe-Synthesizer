@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING
 
+from ..config.columns import ValueType
 from ..config.data import DataParameters
 from ..config.inference_environment import InferenceEnvironment
 from ..config.replace_pii import (
@@ -191,7 +194,17 @@ class TabularPiiReplacer:
             capture_replacement_map=capture_replacement_map,
             find_and_replace=_find_and_replace_enabled(resolved_config, plan),
             locale=resolved_config.locale,
+            number_writers=self._number_writers(plan),
         )
+
+    def _number_writers(self, plan: PiiReplacementPlan) -> dict[str, Callable[[pd.Series], pd.Series]]:
+        """Return a writer for each planned column whose numbers have a pattern, such as ``$#,##0.00``."""
+        writers: dict[str, Callable[[pd.Series], pd.Series]] = {}
+        for spec in plan.columns_to_replace:
+            column = self._dataset_profile.get(spec.column_name)
+            if column is not None and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL) and column.pattern:
+                writers[spec.column_name] = partial(column.write_numbers, locale=self._data_config.locale)
+        return writers
 
     def _replacement_generator(self, sampler: PiiSamplerConfig, locale: str) -> ReplacementGenerator:
         # Imported here so loading the package does not load generator implementations.
