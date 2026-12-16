@@ -10,12 +10,13 @@ import logging
 import os
 import time
 from functools import partial
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import torch
 from vllm import LLM as vLLM
 from vllm import RequestOutput
 from vllm.config import AttentionConfig, StructuredOutputsConfig
+from vllm.config.lora import MaxLoRARanks
 from vllm.distributed import cleanup_dist_env_and_memory
 from vllm.inputs.llm import TokensPrompt
 from vllm.lora.request import LoRARequest
@@ -168,7 +169,7 @@ class VllmBackend(GeneratorBackend):
 
     ``LoRARequest("lora", 1, str(adapter_path))`` is passed to
     ``llm.generate`` when an adapter is available. The vLLM engine uses
-    ``config.training.adapter_rank`` as ``max_lora_rank``.
+    the smallest ``max_lora_rank`` it accepts that holds ``config.training.adapter_rank``.
 
     Args:
         config: Pipeline configuration.
@@ -297,7 +298,7 @@ class VllmBackend(GeneratorBackend):
                 gpu_memory_utilization=max_vram,
                 max_model_len=self.model_metadata.max_seq_length,
                 enable_lora=True,
-                max_lora_rank=self.config.training.adapter_rank,
+                max_lora_rank=_max_lora_rank(self.config.training.adapter_rank),
                 structured_outputs_config=structured_outputs_config,
                 attention_config=attention_config,
                 trust_remote_code=model_ref.trust_remote_code,
@@ -831,3 +832,22 @@ def _datetime_bounds(config: SafeSynthesizerParameters) -> dict[str, tuple[objec
         if low is not None or high is not None:
             bounds[name] = (low, high)
     return bounds
+
+
+def _max_lora_rank(adapter_rank: int) -> int:
+    """Return the smallest ``max_lora_rank`` vLLM accepts that is at least ``adapter_rank``.
+
+    vLLM takes only some ranks (1, 8, 16, 32, 64, 128, 256, 320 and 512 in vLLM 0.32), so a LoftQ
+    adapter of rank 2, or a LoRA adapter of rank 4, is loaded with a ``max_lora_rank`` of 8.
+
+    Raises:
+        ParameterError: If the adapter's rank is larger than any rank vLLM accepts.
+    """
+    ranks = sorted(get_args(MaxLoRARanks))
+    for rank in ranks:
+        if rank >= adapter_rank:
+            return rank
+    raise ParameterError(
+        f"The adapter's rank, {adapter_rank}, is larger than {ranks[-1]}, the largest LoRA rank vLLM can load; "
+        "lower training.lora_r."
+    )
