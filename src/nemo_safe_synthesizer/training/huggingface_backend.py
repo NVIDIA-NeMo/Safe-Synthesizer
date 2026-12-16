@@ -212,23 +212,41 @@ class HuggingFaceBackend(TrainingBackend):
         Returns:
             Dictionary of parameters for ``from_pretrained``.
         """
+        if "device_map" in model_kwargs:
+            device_map = model_kwargs.pop("device_map")
+        else:
+            device_map = get_device_map(
+                self.model_ref.target(),
+                autoconfig=self.autoconfig,
+                trust_remote_code=self.model_ref.trust_remote_code,
+            )
+        self._check_loftq_on_one_device(device_map)
         return dict(
             pretrained_model_name_or_path=self.model_ref.target(),
             trust_remote_code=self.model_ref.trust_remote_code,
-            device_map=model_kwargs.pop(
-                "device_map",
-                get_device_map(
-                    self.model_ref.target(),
-                    autoconfig=self.autoconfig,
-                    trust_remote_code=self.model_ref.trust_remote_code,
-                ),
-            ),
+            device_map=device_map,
             attn_implementation=model_kwargs.pop(
                 "attn_implementation", self._resolve_attn_implementation(self.params.training.attn_implementation)
             ),
             dtype=model_kwargs.pop("dtype", torch.bfloat16),
             **model_kwargs,
         )
+
+    def _check_loftq_on_one_device(self, device_map: object) -> None:
+        """Reject LoftQ for a model split across devices, where its starting weights are untested.
+
+        Raises:
+            ParameterError: If ``peft_implementation`` is LoftQ and ``device_map`` places layers on more than one device.
+        """
+        if self.params.training.peft_implementation is not PeftImplementation.LOFTQ:
+            return
+        devices = set(device_map.values()) if isinstance(device_map, dict) else set()
+        if len(devices) > 1:
+            raise ParameterError(
+                "training.peft_implementation: loftq is untested with a model split across devices, and this model "
+                f"would be placed on {', '.join(sorted(map(str, devices)))}. Make one GPU visible with "
+                "CUDA_VISIBLE_DEVICES, or use peft_implementation: lora."
+            )
 
     def _get_quantization_config_if_enabled(self) -> QuantizationConfigMixin | None:
         """Build the bitsandbytes config for ``training.quantization``, or ``None`` for ``none``."""
@@ -328,7 +346,7 @@ class HuggingFaceBackend(TrainingBackend):
             inference_mode=False,
             r=training.lora_r,
             target_modules=training.lora_target_modules,
-            lora_alpha=int(training.lora_alpha_over_r * training.lora_r),
+            lora_alpha=training.lora_alpha,
             use_rslora=FIXED_RUNTIME_LORA_ARGS["use_rslora"],
         )
 

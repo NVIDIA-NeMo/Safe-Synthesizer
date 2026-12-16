@@ -1100,3 +1100,14 @@ def test_the_data_time_series_section_names_every_new_place():
     message = str(raised.value)
     for new_place in ("data.is_timeseries", "data.order_training_examples_by", "pattern, min_value and max_value"):
         assert new_place in message
+
+
+@pytest.mark.parametrize("peft_implementation", [PeftImplementation.LORA, PeftImplementation.LOFTQ])
+def test_a_lora_alpha_of_zero_is_rejected(peft_implementation):
+    with pytest.raises((ParameterError, ValidationError), match=r"gives a LoRA alpha of 0"):
+        TrainingHyperparams(
+            peft_implementation=peft_implementation,
+            quantization=Quantization.BNB_4BIT,
+            lora_r=1,
+            lora_alpha_over_r=0.5,
+        )
