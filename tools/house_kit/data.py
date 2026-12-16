@@ -100,7 +100,8 @@ class BaselineData:
         data = {
             "schema_version": 1,
             "generated_by": generated_by,
-            **asdict(self.identity),
+            "source_commit": f"git:{self.identity.source_commit}",
+            "profile": self.identity.profile,
             **self.scopes.encode(),
             "derived_exclusions": formatters.derived_exclusions,
             "ruff": formatters.ruff,
@@ -124,7 +125,7 @@ class BaselineData:
             raise InputError("baseline-invalid", "baseline.json: rumdl_destination must be a repository-relative path")
         rumdl = RumdlInput(destination, _text(data, "rumdl")) if destination is not None else None
         return cls(
-            BaselineIdentity(_text(data, "source_commit"), _text(data, "profile")),
+            BaselineIdentity(_text(data, "source_commit").removeprefix("git:"), _text(data, "profile")),
             FileScopes.decode(data),
             FormatterInputs(
                 _strings(data, "derived_exclusions"),
