@@ -1095,7 +1095,8 @@ def _read_typed_column(
         return values, column
     if wanted == ValueType.TEXT:
         text = column.format_datetimes(values) if column.value_type == ValueType.DATETIME else values
-        text = text.where(text.isna(), text.astype(str)).astype(object)
+        # Through object first, since a nullable dtype such as Int64 would turn the strings back into numbers.
+        text = text.astype(object).map(str, na_action="ignore").where(text.notna(), np.nan)
         column = column.model_copy(update={"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None})
         return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
     raise ParameterError(
