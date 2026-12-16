@@ -31,13 +31,10 @@ def test_pii_replay(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_tes
     )
     pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
 
-    # Detected entities of small_cat and other, plus the free-text column, which the profile classifies as PII
-    # and detection didn't scan, so it is compared as whole values.
-    assert len(pii_replay.pii_replay_data) == 4
-    assert (pii_replay.pii_replay_data[-1].column_name, pii_replay.pii_replay_data[-1].pii_type) == (
-        "text",
-        "free_text",
-    )
+    # Detected entities of small_cat and other. The free-text column, which detection didn't scan, isn't checked:
+    # its whole values are notes, not PII.
+    assert len(pii_replay.pii_replay_data) == 3
+    assert "text" not in {datum.column_name for datum in pii_replay.pii_replay_data}
 
     assert pii_replay.pii_replay_data[0].column_name == "small_cat"
     assert pii_replay.pii_replay_data[0].pii_type == "some_cats"
@@ -309,9 +306,10 @@ def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
     # Replacement replaced nothing here, so detection recorded nothing; the profile still says which columns are PII.
     training = pd.DataFrame(
         {
-            "email": [f"user{i}@example.com" for i in range(30)],
+            "email": [f"user{i}@example.com" for i in range(29)] + [None],
             "doctor": ["Dr. Ada Lovelace", "Dr. Grace Hopper", "Dr. Alan Turing"] * 10,
             "state": ["CA", "NY", "TX"] * 10,
+            "notes": [f"Patient {i} called about a refill and asked for a follow-up visit." for i in range(30)],
         }
     )
     synthetic = pd.DataFrame(
@@ -319,14 +317,17 @@ def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
             "email": ["user1@example.com", "new@example.com"],
             "doctor": ["Dr. Grace Hopper", "Dr. New"],
             "state": ["CA"] * 2,
+            "notes": ["Patient 1 called about a refill and asked for a follow-up visit."] * 2,
         }
     )
-    # A kept name column, as replace: false from the user or from LLM classification leaves it.
+    # A kept name column and a kept free-text column, as replace: false from the user or from LLM
+    # classification leaves them.
+    kept = {"doctor": EntityType.FULL_NAME, "notes": EntityType.FREE_TEXT}
     _, profile = build_profile(training)
     profile = DatasetProfile(
         columns=[
-            column.model_copy(update={"entity_type": EntityType.FULL_NAME, "replace": False})
-            if column.name == "doctor"
+            column.model_copy(update={"entity_type": kept[column.name], "replace": False})
+            if column.name in kept
             else column
             for column in profile.columns
         ]
@@ -339,7 +340,10 @@ def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
         datum.column_name: datum for datum in PIIReplay.from_evaluation_datasets(evaluation_datasets).pii_replay_data
     }
 
-    # state is context, not PII, so it isn't checked.
+    # state is context, not PII, so it isn't checked. Whole notes aren't PII values, so without detection the
+    # free-text column isn't checked either.
     assert sorted(data) == ["doctor", "email"]
     assert (data["email"].pii_type, data["email"].unique_synthetic_data) == ("email", 1)
+    # The blank email isn't a training PII value.
+    assert (data["email"].total_training_data, data["email"].unique_training_data) == (29, 29)
     assert (data["doctor"].pii_type, data["doctor"].unique_synthetic_data) == ("full_name", 1)
