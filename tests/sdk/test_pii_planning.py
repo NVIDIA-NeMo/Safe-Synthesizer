@@ -194,6 +194,40 @@ def test_rerunning_a_planned_config_starts_no_llm(tmp_path: Path) -> None:
     assert nss._pii_plan_source == "provided"
 
 
+def test_a_reviewed_settings_file_passed_to_with_data_is_used_without_the_llm(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(20)], "sex": ["F", "M"] * 10})
+    output_path = tmp_path / "plan" / "safe-synthesizer-config.yaml"
+    nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path / "run").with_data_source(dataframe)
+    nss.plan_columns(output_path=output_path)
+    settings_path = output_path.parent / "column_settings.yaml"
+    reviewed = yaml.safe_load(settings_path.read_text())
+    reviewed["email"]["replace"] = False
+    settings_path.write_text(yaml.safe_dump(reviewed))
+
+    # LLM classification is on, but the reviewed file sets every column's entity type.
+    nss = nss.with_column_classification(use_llm=True).with_data(columns=str(settings_path))
+    with (
+        patch(_PLANNING_INFERENCE, side_effect=AssertionError("the reviewed settings started the LLM")),
+        patch.object(planning.LLMPlanEnhancer, "classify_and_plan") as classify,
+    ):
+        settings = nss.plan_columns()
+
+    classify.assert_not_called()
+    assert (settings["email"].entity_type, settings["email"].replace) == (EntityType.EMAIL, False)
+
+
+def test_with_data_columns_after_planning_changes_only_the_fields_it_sets(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame({"email": [f"person-{i}@example.com" for i in range(20)], "age": range(20, 40)})
+    nss = SafeSynthesizer(config=_email_replacement_config(), save_path=tmp_path).with_data_source(dataframe)
+    first = nss.plan_columns()
+
+    second = nss.with_data(columns={"age": {"evaluate_quality": False}}).plan_columns()
+
+    assert second["email"] == first["email"]
+    assert second["age"].evaluate_quality is False
+    assert second["age"].model_copy(update={"evaluate_quality": first["age"].evaluate_quality}) == first["age"]
+
+
 def test_plan_columns_rejects_an_output_path_named_like_the_column_settings_file(tmp_path: Path) -> None:
     nss = SafeSynthesizer(config=_config(), save_path=tmp_path).with_data_source(
         pd.DataFrame({"email": ["a@example.com"]})

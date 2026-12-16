@@ -364,8 +364,6 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_plan_source: str | None = None
         # The replacement plan built from the resolved data.columns; None until columns are resolved.
         self._replacement_plan: PiiReplacementPlan | None = None
-        # The user's data.columns as given, before resolution fills in every field.
-        self._user_column_settings: dict[str, ColumnSettings] | None = None
         # The stage in progress, reported as failedStage when a run errors or is canceled.
         self._stage: RunStageEnum | None = None
         self._llm_metadata: ModelMetadata | None = None

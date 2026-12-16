@@ -51,6 +51,7 @@ __all__ = [
     "ValueType",
     "banned_combinations",
     "load_column_settings_file",
+    "merge_column_settings",
 ]
 
 
@@ -518,6 +519,25 @@ def load_column_settings_file(path: Path) -> dict[str, object]:
         return normalize_column_settings(cast(Mapping[object, object], raw))
     except ParameterError as exc:
         raise ParameterError(f"Invalid column settings file {str(path)!r}: {exc}") from exc
+
+
+def merge_column_settings(
+    current: Mapping[str, ColumnSettings], update: Mapping[str, ColumnSettings]
+) -> dict[str, ColumnSettings]:
+    """Return ``current`` with each column ``update`` names changed field by field.
+
+    A field set in ``update`` replaces that field of the column; the column's other fields, and the
+    columns ``update`` doesn't name, keep their settings in ``current``.
+
+    Raises:
+        ParameterError: If a merged column's settings are a banned combination.
+    """
+    merged = dict(current)
+    for name, settings in update.items():
+        base = current.get(name)
+        values = base.model_dump(exclude_unset=True) if base is not None else {}
+        merged[name] = ColumnSettings.model_validate({**values, **settings.model_dump(exclude_unset=True)})
+    return merged
 
 
 def normalize_column_settings(raw: Mapping[object, object]) -> dict[str, object]:
