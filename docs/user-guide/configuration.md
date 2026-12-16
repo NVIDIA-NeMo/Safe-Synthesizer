@@ -589,7 +589,7 @@ for the full schema. For detailed descriptions and constraints, see the
 | `evaluation.mia_enabled` | `true` | Membership Inference Attack (MIA) -- privacy risk assessment | Disable to speed up evaluation if privacy assessment is not needed |
 | `evaluation.mia_excluded_columns` | `null` | Columns to leave out of the MIA | Useful when identifiers were already replaced outside Safe Synthesizer, or are expected to repeat verbatim in the synthetic data |
 | `evaluation.aia_enabled` | `true` | Attribute Inference Attack (AIA) -- measures whether an attacker can infer a sensitive attribute from quasi-identifiers in the synthetic data | Disable to speed up evaluation if AIA is not needed |
-| `evaluation.pii_replay_enabled` | `true` | PII replay detection -- checks whether PII from training appears in synthetic data | With PII replacement off, evaluation still runs PII planning to find the PII, on the local planning model or at `NSS_INFERENCE_ENDPOINT`; set to `false` to skip it |
+| `evaluation.pii_replay_enabled` | `true` | PII replay detection -- checks whether PII from training appears in synthetic data | `false` turns off only this metric. Column classification, which can use an LLM, runs either way; to start no LLM, set `column_classification.use_llm: false` |
 | `evaluation.sqs_report_columns` | `250` | Max columns in the Synthetic Quality Score (SQS) report | Increase if your dataset has more columns |
 | `evaluation.sqs_report_rows` | `5000` | Max rows in the SQS report | Increase for larger datasets (impacts report generation time) |
 | `evaluation.quasi_identifier_count` | `3` | Number of quasi-identifiers sampled for AIA (auto-reduced for small datasets) | Leave at default |

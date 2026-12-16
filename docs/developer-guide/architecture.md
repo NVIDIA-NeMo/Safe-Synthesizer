@@ -232,10 +232,10 @@ Exactly what avenues of configuration are available, and thus how precedence is 
 - CLI: CLI flags > dataset registry overrides > YAML config file > defaults
 - SDK: Python SDK builder calls > YAML config file > defaults
 
-Nullable sub-configs (`ReplacePiiConfig | None`, `DifferentialPrivacyHyperparams | None`)
-use `None` as the sole disabled signal. The `@pydantic_options` decorator auto-generates
-`--no_<field>` is-flags for these fields; `parse_overrides` translates them into
-`{field: None}` in the overrides dict.
+The nullable sub-config `ReplacePiiConfig | None` uses `None` as the sole disabled
+signal. The `@pydantic_options` decorator auto-generates a `--no_<field>` is-flag for it;
+`parse_overrides` translates it into `{field: None}` in the overrides dict. Differential
+privacy is always configured and is turned off with `privacy.dp_enabled: false`.
 
 ---
 
