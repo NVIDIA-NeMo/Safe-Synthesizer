@@ -555,8 +555,10 @@ as Excel's `0.00e+00` format does. Every number must also fit in a 64-bit float:
 significant digits, and no larger than about `1.8E308` or smaller than `1E-307`, apart from zero.
 
 The pattern says where separators go; `data.locale` decides which characters they are. With no
-locale, `,` separates thousands and `.` starts the decimals, and a column that reads as other
-numbers the German way, such as `1,234` (1234 in English, 1.234 in German), stays text. With
+locale, `,` separates thousands and `.` starts the decimals, so a plain decimal such as `1.234`
+is read as 1.234. Only formatted values, such as `1,234` with a thousands separator, are also
+read the German way, and a column whose two readings differ (1234 in English, 1.234 in German)
+stays text. With
 `data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5, and they are written back the same way.
 So a locale also changes how numbers written with `.` decimals are read: with `de_DE`, `1.5`
 stays text and `12.345` is read as 12345. If your file writes numbers the English way, such as
