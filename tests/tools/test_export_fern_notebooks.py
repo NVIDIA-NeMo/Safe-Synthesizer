@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ def fixture_exporter(tmp_path: Path) -> Path:
     """Create an isolated exporter tree with a Unicode tutorial and no Git index."""
     script = tmp_path / "tools/docs/export_fern_notebooks.py"
     script.parent.mkdir(parents=True)
-    shutil.copy2(SCRIPT, script)
+    shutil.copyfile(SCRIPT, script)
     tutorials = tmp_path / "docs/tutorials"
     tutorials.mkdir(parents=True)
     notebook = {
@@ -67,6 +68,7 @@ def _run_exporter(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
     return subprocess.run(
         [
+            sys.executable,
             str(script),
             "--notebook-dir",
             "docs/tutorials",
