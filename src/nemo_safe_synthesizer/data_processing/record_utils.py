@@ -185,19 +185,33 @@ def check_record_for_large_numbers(record: RecordMapping) -> str | None:
     return None
 
 
-def check_if_records_are_ordered(records: Sequence[RecordMapping], order_by: str) -> bool:
+def check_if_records_are_ordered(records: Sequence[RecordMapping], order_by: str, pattern: str | None = None) -> bool:
     """Check if the records are in ascending order based on the given `order_by` column.
 
     Args:
         records: List of of JSONL records.
         order_by: Column to check for ordering.
+        pattern: Strftime pattern of a DATETIME ``order_by`` column; see ``record_order_key``.
 
     Returns:
         True if the records are ordered by the given column, otherwise False.
     """
-    order_by_values = [rec[order_by] for rec in records]
-    sorted_values = sorted([rec[order_by] for rec in records])
-    return order_by_values == sorted_values
+    key = record_order_key(order_by, pattern)
+    order_by_values = [key(rec) for rec in records]
+    return order_by_values == sorted(order_by_values)
+
+
+def record_order_key(order_by: str, pattern: str | None = None) -> Callable[[RecordMapping], Any]:
+    """Return a sort key that gives each record's ``order_by`` value.
+
+    With ``pattern``, the strftime pattern of a DATETIME column, the value is parsed as a date, so
+    ``02/01/2019`` sorts before ``01/13/2020``. Records reaching this key passed validation, so
+    their dates parse.
+    """
+    if pattern is None:
+        return lambda record: record[order_by]
+    parse_pattern = strptime_pattern(pattern)
+    return lambda record: datetime.strptime(str(record[order_by]), parse_pattern)
 
 
 def normalize_record_keys(record: RawRecordMapping) -> RecordDict:

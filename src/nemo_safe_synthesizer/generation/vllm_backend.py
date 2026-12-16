@@ -25,7 +25,6 @@ from .. import utils
 from ..cli.artifact_structure import Workdir
 from ..cli.wandb_setup import log_observability_event
 from ..config import SafeSynthesizerParameters
-from ..config.columns import ValueType
 from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
@@ -221,7 +220,8 @@ class VllmBackend(GeneratorBackend):
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
         self._dataset_profile = dataset_profile
-        self._datetime_patterns = _datetime_patterns(self._dataset_profile)
+        # Without a saved profile, generated dates are not checked.
+        self._datetime_patterns = self._dataset_profile.datetime_patterns() if self._dataset_profile is not None else {}
         self.processor: Processor = create_processor(
             self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
         )
@@ -807,17 +807,3 @@ class VllmBackend(GeneratorBackend):
                     extra={"ctx": {"error": f"{exc!r}"}},
                     exc_info=True,
                 )
-
-
-def _datetime_patterns(profile: DatasetProfile | None) -> dict[str, str]:
-    """Return each DATETIME column's strftime pattern from the dataset profile, if any.
-
-    Without a saved profile, generated dates are not checked.
-    """
-    if profile is None:
-        return {}
-    return {
-        column.name: column.pattern
-        for column in profile.columns
-        if column.value_type == ValueType.DATETIME and column.pattern is not None
-    }

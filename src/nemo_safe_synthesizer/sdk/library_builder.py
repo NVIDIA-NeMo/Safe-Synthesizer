@@ -709,8 +709,9 @@ class SafeSynthesizer(ConfigBuilder):
         """Return ``df`` with its DATETIME columns written as text in the input's format.
 
         DATETIME columns are stored as datetimes. The only steps meant to read dates as text get
-        this view: training, autoconfig's token budget, and preflight's token and record-length
-        checks, which must measure the same text the model trains on. Every other step reads the
+        this view: autoconfig's token budget, and preflight's token and record-length checks,
+        which must measure the same text the model trains on. Training writes each date with the
+        same pattern as the assembler builds each record's JSON line. Every other step reads the
         datetimes. A time-series timestamp column stays datetimes, for time-series validation;
         ``timestamps_as_text`` writes it with its format where the text is measured.
         """
@@ -1051,8 +1052,9 @@ class SafeSynthesizer(ConfigBuilder):
         self.trainer = HuggingFaceBackend(
             params=self._nss_config,
             model_metadata=self._llm_metadata,
-            # The model learns each date written in the input's own format.
-            training_dataset=Dataset.from_pandas(self._with_text_dates(self._training_df)),
+            # Dates stay datetimes, so grouped records sort by date; the assembler writes each date
+            # in the input's own format as it builds the training text.
+            training_dataset=Dataset.from_pandas(self._training_df),
             action_executor=None,
             verbose_logging=True,
             maybe_split_dataset=True,
