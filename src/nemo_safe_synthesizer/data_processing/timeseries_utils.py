@@ -7,24 +7,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .actions.dates import strftime_extra, strptime_pattern
-
-__all__ = ["stable_sort_within_groups", "unused_column_name", "write_timestamps"]
-
-
-def write_timestamps(values: pd.Series, timestamp_format: str) -> pd.Series:
-    """Return datetimes written as text with the timestamp column's pattern; missing values stay missing.
-
-    The pattern is the column's own, as ``data.columns`` has it, so a month written without a
-    leading zero (``%-m``) or an ISO 8601 offset (``%!z``) is written the way the input wrote it;
-    only ``strftime_extra`` writes those.
-    """
-    if strptime_pattern(timestamp_format) == timestamp_format:
-        return values.dt.strftime(timestamp_format)
-    present = values.notna()
-    text = pd.Series(None, index=values.index, dtype=object)
-    text[present] = [strftime_extra(value.to_pydatetime(), timestamp_format) for value in values[present]]
-    return text
+__all__ = ["stable_sort_within_groups", "unused_column_name"]
 
 
 def unused_column_name(preferred: str, columns: list[str]) -> str:

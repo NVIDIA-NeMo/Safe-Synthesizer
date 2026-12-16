@@ -10,9 +10,9 @@ import pandas as pd
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
 from ..data_processing.actions.dates import pattern_has_date, strftime_extra
+from ..data_processing.dataset_profile import format_datetimes
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
 from ..data_processing.record_utils import parse_date_bound
-from ..data_processing.timeseries_utils import write_timestamps
 from ..data_processing.timeseries_validation import (
     resolve_timeseries_routing,
     validate_deterministic_inspection,
@@ -138,7 +138,7 @@ def process_timeseries_data(
         and data_config.timestamp_format is not None
         and data_config.timestamp_format != "elapsed_seconds"
     ):
-        training_df[data_config.timestamp_column] = write_timestamps(
+        training_df[data_config.timestamp_column] = format_datetimes(
             training_df[data_config.timestamp_column], data_config.timestamp_format
         )
 
