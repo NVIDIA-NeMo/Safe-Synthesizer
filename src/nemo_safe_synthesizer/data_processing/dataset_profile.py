@@ -333,6 +333,14 @@ class DatasetProfile(BaseModel):
         """Return the named column's profile, or None when the dataset has no such column."""
         return next((column for column in self.columns if column.name == name), None)
 
+    def datetime_patterns(self) -> dict[str, str]:
+        """Return each DATETIME column's strftime pattern, such as ``%m/%d/%Y``, by column name."""
+        return {
+            column.name: column.pattern
+            for column in self.columns
+            if column.value_type == ValueType.DATETIME and column.pattern is not None
+        }
+
     def stored_form(self) -> dict[bytes, bytes]:
         """Return how the saved records are stored, as Parquet schema metadata for ``write_parquet``.
 

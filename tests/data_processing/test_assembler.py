@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.data_processing.assembler import (
     TrainingExampleAssembler,
     _should_flush_example,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.data_processing.record_utils import (
     check_if_records_are_ordered,
     extract_records_from_jsonl_string,
@@ -1038,3 +1039,27 @@ def test_sequential_assembler_single_group_with_pseudo_column(
             # Pseudo group column should not appear in the records (excluded from JSONL)
             for record in records:
                 assert PSEUDO_GROUP_COLUMN not in record, f"Pseudo group column found in record: {record}"
+
+
+def test_grouped_assembler_orders_dates_by_date_and_writes_them_in_their_pattern(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_llm_metadata: ModelMetadata,
+    fixture_session_cache_dir: str,
+):
+    """A month-first date column is sorted by date, not as text, and trained on as the input wrote it."""
+    text = pd.DataFrame({"user": ["a", "a", "a"], "day": ["01/13/2020", "02/01/2019", "12/31/2019"]})
+    records, profile = read_columns(text, from_text=True)
+    assembler = GroupedDataExampleAssembler(
+        group_training_examples_by="user",
+        order_training_examples_by="day",
+        dataset=Dataset.from_pandas(records),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_llm_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        datetime_patterns=profile.datetime_patterns(),
+    )
+    group_text = fixture_tokenizer.decode(assembler.training_dataset[0]["input_ids"], skip_special_tokens=True)
+    assert isinstance(group_text, str)
+    days = [json.loads(record)["day"] for record in extract_records_from_jsonl_string(group_text)]
+    assert days == ["02/01/2019", "12/31/2019", "01/13/2020"]

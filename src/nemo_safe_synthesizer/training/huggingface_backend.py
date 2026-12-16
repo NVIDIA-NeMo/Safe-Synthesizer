@@ -39,12 +39,12 @@ from transformers.trainer_pt_utils import get_model_param_count
 from transformers.utils.quantization_config import QuantizationConfigMixin
 
 from .. import utils
-from ..cli.artifact_structure import BoundDir, Workdir
+from ..cli.artifact_structure import BoundDir
 from ..config.autoconfig import AutoConfigResolver
 from ..config.columns import ValueType
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
-from ..data_processing.dataset_profile import read_saved_profile
+from ..data_processing.dataset_profile import DatasetProfile, format_datetimes, read_saved_profile
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
 from ..data_processing.parquet_io import dataset_to_pandas
 from ..data_processing.timeseries_utils import timestamps_as_text
@@ -126,6 +126,7 @@ class HuggingFaceBackend(TrainingBackend):
         self.model_loader_type = AutoModelForCausalLM
         self.training_output_dir = Path(self.workdir.train.cache)
         self._json_columns: list[str] = []
+        self._datetime_patterns: dict[str, str] = {}
         self.model_ref = ModelRef.parse(self.params.training.pretrained_model)
         self.autoconfig = AutoConfig.from_pretrained(
             self.model_ref.target(),
@@ -660,6 +661,21 @@ class HuggingFaceBackend(TrainingBackend):
         self.model_metadata.timeseries_metadata = metadata.model_copy(update={"flexible": flexible})
         return df
 
+    def _training_text(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Return ``df`` with its dates written as text, as the model trains on them.
+
+        The time-series timestamp column is written with ``timestamp_format`` and every other
+        DATETIME column with its pattern, as the assembler writes each JSON line. Autoconfig's token
+        estimate and the schema read this text.
+        """
+        text = timestamps_as_text(df, self.params.time_series)
+        dates = {
+            name: format_datetimes(text[name], pattern)
+            for name, pattern in self._datetime_patterns.items()
+            if name in text.columns
+        }
+        return text.assign(**dates)
+
     def _create_example_assembler(self, hf_dataset: Dataset) -> TrainingExampleAssembler:
         """Create the example assembler for training.
 
@@ -678,6 +694,7 @@ class HuggingFaceBackend(TrainingBackend):
             is_timeseries=self.params.time_series.is_timeseries,
             timestamp_column=self.params.time_series.timestamp_column,
             json_columns=self._json_columns,
+            datetime_patterns=self._datetime_patterns,
         )
 
     @traced_user("log_dataset_statistics")
@@ -718,10 +735,12 @@ class HuggingFaceBackend(TrainingBackend):
             raise DataError("training_dataset must be set before preparing training data")
 
         training_df = dataset_to_pandas(self.training_dataset)
+        profile = read_saved_profile(self.workdir.source_dataset.training)
+        # DATETIME columns stay datetimes, so grouped records sort by date; the assembler writes
+        # each date with its column's pattern as it builds the JSON lines.
+        self._datetime_patterns = profile.datetime_patterns() if profile is not None else {}
 
-        self.params = AutoConfigResolver(
-            timestamps_as_text(training_df, self.params.time_series), self.params
-        ).resolve()
+        self.params = AutoConfigResolver(self._training_text(training_df), self.params).resolve()
 
         # Process time series data (sort by timestamp, infer intervals, etc.)
         training_df = self._process_timeseries(training_df)
@@ -732,9 +751,10 @@ class HuggingFaceBackend(TrainingBackend):
 
         hf_dataset = Dataset.from_pandas(training_df, preserve_index=False)
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
-        schema_df = training_df.drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
+        # The schema describes the records as the model reads them, with dates as text.
+        schema_df = self._training_text(training_df).drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
         # NESTED columns hold JSON text; the schema describes the arrays and objects the records hold.
-        self._json_columns = _nested_columns(self.workdir, schema_df.columns)
+        self._json_columns = _nested_columns(profile, schema_df.columns)
         for name in self._json_columns:
             schema_df[name] = schema_df[name].map(json.loads, na_action="ignore")
         self.dataset_schema = make_json_schema(schema_df, nested_columns=self._json_columns)
@@ -970,9 +990,8 @@ def compute_metrics(eval_preds: EvalPrediction) -> dict[str, float]:
     return metrics
 
 
-def _nested_columns(workdir: Workdir, columns: Iterable[object]) -> list[str]:
+def _nested_columns(profile: DatasetProfile | None, columns: Iterable[object]) -> list[str]:
     """Return the NESTED columns among ``columns``, from the dataset profile saved with the training split."""
-    profile = read_saved_profile(workdir.source_dataset.training)
     if profile is None:
         return []
     names = {str(name) for name in columns}

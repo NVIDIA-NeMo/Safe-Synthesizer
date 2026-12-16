@@ -8,7 +8,7 @@ import os
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Collection, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -22,6 +22,7 @@ from transformers import PreTrainedTokenizer
 
 from .. import utils
 from ..config.parameters import SafeSynthesizerParameters
+from ..data_processing.dataset_profile import format_datetimes
 from ..data_processing.parquet_io import dataset_to_pandas
 from ..data_processing.record_utils import extract_records_from_jsonl_string, records_to_jsonl
 from ..data_processing.stats import (
@@ -260,6 +261,10 @@ class TrainingExampleAssembler(ABC):
             or 0, there will be no test set and hence no evaluation during training.
         cache_file_path: Path to store the cached dataset for efficient data access.
         seed: Seed for the random number generator and train-test split.
+        json_columns: Columns holding JSON text, written as the arrays and objects it holds.
+        datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile. The
+            dataset holds these columns as datetimes, so records sort by date; each JSON line
+            writes them as text with the pattern.
     """
 
     def __init__(
@@ -272,6 +277,7 @@ class TrainingExampleAssembler(ABC):
         cache_file_path: str | Path | None = None,
         seed: int | None = None,  # TODO: probably should include with metadata!
         json_columns: Collection[str] = (),
+        datetime_patterns: Mapping[str, str] | None = None,
         *args,
         **kwargs,
     ):
@@ -297,6 +303,9 @@ class TrainingExampleAssembler(ABC):
         self.seed = seed
         # NESTED columns hold JSON text; records hold the JSON arrays and objects it stands for.
         self.json_columns = tuple(json_columns)
+        # DATETIME columns hold datetimes, so records sort by date; each JSON line writes them with
+        # their column's pattern.
+        self.datetime_patterns = dict(datetime_patterns or {})
         self._window_rng = None
 
         self.schema_prompt = utils.create_schema_prompt(
@@ -436,6 +445,7 @@ class TrainingExampleAssembler(ABC):
         records: dict[str, list],
         exclude_columns: Sequence[str] | None = None,
         json_columns: Collection[str] = (),
+        datetime_patterns: Mapping[str, str] | None = None,
     ) -> dict[str, list[str]]:
         """Convert columnar records to JSONL and return newline-terminated strings.
 
@@ -444,6 +454,8 @@ class TrainingExampleAssembler(ABC):
             exclude_columns: Column names to exclude from JSONL output (e.g.,
                 internal columns like the pseudo-group column).
             json_columns: Columns holding JSON text, written as the arrays and objects it holds.
+            datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile.
+                Its datetimes are written as text with the pattern, as the input wrote them.
 
         Returns:
             Dictionary with a single ``text`` key mapping to a list of
@@ -451,6 +463,9 @@ class TrainingExampleAssembler(ABC):
         """
         if exclude_columns:
             records = {k: v for k, v in records.items() if k not in exclude_columns}
+        for name, pattern in (datetime_patterns or {}).items():
+            if name in records:
+                records = {**records, name: format_datetimes(pd.Series(records[name]), pattern).tolist()}
         jsonl = records_to_jsonl(records, json_columns=json_columns)
         return {"text": [f"{r}\n" for r in extract_records_from_jsonl_string(jsonl)]}
 
@@ -489,6 +504,7 @@ class TrainingExampleAssembler(ABC):
             dict(records),
             exclude_columns=DEFAULT_EXCLUDE_COLUMNS,
             json_columns=self.json_columns,
+            datetime_patterns=self.datetime_patterns,
         )
         tokenized = self.tokenizer(record_jsonl["text"], add_special_tokens=False)
 

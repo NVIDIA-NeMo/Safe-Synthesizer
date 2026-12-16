@@ -15,6 +15,7 @@ from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.generate import ValidationParameters
 from nemo_safe_synthesizer.data_processing.assembler import TrainingExampleAssembler
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.record_utils import DATETIME_PATTERNS_KEY
 from nemo_safe_synthesizer.generation.processors import (
     GroupedDataProcessor,
     TabularDataProcessor,
@@ -167,6 +168,48 @@ def test_grouped_data_processor_out_of_order_records(
     assert len(response.invalid_records) == 5
     assert len(response.errors) == 5
     assert response.errors[-1] == ("Group not ordered", "groupby")
+
+
+# Purpose: A DATETIME order column is compared as dates parsed with its pattern, not as text.
+# Data: One group whose month-first dates are in date order but not in text order.
+# Asserts: All 3 records are valid, with no "Group not ordered" error.
+def test_grouped_data_processor_orders_dates_by_date(fixture_validation_config: ValidationParameters):
+    days = ["02/01/2019", "12/31/2019", "01/13/2020"]
+    schema = make_json_schema(pd.DataFrame({"user": ["a", "a", "b"], "day": days}))
+    group = BOS + "".join(f'{{"user":"a","day":"{day}"}}\n' for day in days) + EOS
+    response = GroupedDataProcessor(
+        schema={**schema, DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"}},
+        config=fixture_validation_config,
+        group_by="user",
+        order_by="day",
+        bos_token=BOS,
+        eos_token=EOS,
+    )(1, group)
+    assert [record["day"] for record in response.valid_records] == days
+    assert response.errors == []
+
+
+# Purpose: A blank order value is invalid, so its record is rejected instead of crashing the date sort.
+# Data: One group whose middle record has a null month-first date; invalid records are ignored.
+# Asserts: The null record is dropped and the other two stay valid, in date order.
+def test_grouped_data_processor_rejects_a_blank_order_value():
+    schema = make_json_schema(pd.DataFrame({"user": ["a", "a", "b"], "day": ["02/01/2019", None, "01/13/2020"]}))
+    group = BOS + '{"user":"a","day":"02/01/2019"}\n{"user":"a","day":null}\n{"user":"a","day":"01/13/2020"}\n' + EOS
+    config = ValidationParameters(
+        group_by_accept_no_delineator=False,
+        group_by_ignore_invalid_records=True,
+        group_by_fix_non_unique_value=False,
+        group_by_fix_unordered_records=False,
+    )
+    response = GroupedDataProcessor(
+        schema={**schema, DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"}},
+        config=config,
+        group_by="user",
+        order_by="day",
+        bos_token=BOS,
+        eos_token=EOS,
+    )(1, group)
+    assert [record["day"] for record in response.valid_records] == ["02/01/2019", "01/13/2020"]
 
 
 # Purpose: group_by_accept_no_delineator=True treats raw JSONL (no BOS/EOS) as a single group.
