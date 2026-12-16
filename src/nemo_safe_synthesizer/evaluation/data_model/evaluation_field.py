@@ -8,7 +8,7 @@ from functools import reduce
 
 import numpy as np
 import pandas as pd
-from pandas.api.types import is_integer_dtype, is_numeric_dtype
+from pandas.api.types import is_bool_dtype, is_integer_dtype, is_numeric_dtype
 from pydantic import BaseModel, Field
 
 from ...artifacts.analyzers.field_features import describe_values
@@ -19,6 +19,30 @@ from ...observability import get_logger
 from ...pii_replacer.transform_result import ColumnStatistics
 
 logger = get_logger(__name__)
+
+
+def _comparable_numbers(training: pd.Series, synthetic: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Return two numeric columns with equal numbers written alike, for comparing a categorical column's value shares.
+
+    Shares are counted by each value's text, and ``str(1.0)`` is ``"1.0"`` while ``str(1)`` is ``"1"``.
+    Two integer columns, or a boolean one, are returned as they are, which keeps large integers exact.
+    Otherwise whole numbers are written as integers and other numbers as floats, so ``1`` and ``1.0``
+    are one value and ``1.4`` is another.
+    """
+    if (
+        (is_integer_dtype(training) and is_integer_dtype(synthetic))
+        or is_bool_dtype(training)
+        or is_bool_dtype(synthetic)
+    ):
+        return training, synthetic
+    return _whole_numbers_as_int(training), _whole_numbers_as_int(synthetic)
+
+
+def _whole_numbers_as_int(values: pd.Series) -> pd.Series:
+    """Return ``values`` as Python numbers, whole numbers as ``int``; blanks stay ``pd.NA``."""
+    numbers = values.astype("Float64")
+    written = [int(v) if pd.notna(v) and float(v).is_integer() else v for v in numbers]
+    return pd.Series(written, index=values.index, dtype=object)
 
 
 class EvaluationField(BaseModel):
@@ -86,16 +110,8 @@ class EvaluationField(BaseModel):
             distribution_distance = stats.compute_distribution_distance(training_distribution, synthetic_distribution)
             distribution_stability = EvaluationField.get_field_distribution_stability(distribution_distance)
         elif field_type == FieldType.CATEGORICAL and has_values:
-            if is_integer_dtype(training) or is_integer_dtype(synthetic):
-                try:
-                    # If the other column contains float values or has None values with object dtype,
-                    # first cast it to float, round the values, and then convert to pd.Int64Dtype.
-                    # This allows missing values to be properly handled and enables meaningful comparisons.
-                    training = training.astype(float).round().astype(pd.Int64Dtype())
-                    synthetic = synthetic.astype(float).round().astype(pd.Int64Dtype())
-                except ValueError:
-                    # The other column has something weird that is not a float, just keep going.
-                    pass
+            if both_numeric:
+                training, synthetic = _comparable_numbers(training, synthetic)
             training_distribution = stats.get_categorical_field_distribution(training)
             synthetic_distribution = stats.get_categorical_field_distribution(synthetic)
             distribution_distance = stats.compute_distribution_distance(training_distribution, synthetic_distribution)
