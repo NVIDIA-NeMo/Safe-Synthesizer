@@ -267,13 +267,19 @@ def _faker_first_name(fake: Faker, gender: str | None) -> str:
 
 
 def _shaped_identifier(request: ReplacementGenerationRequest, rng: Random) -> str | None:
-    """Return a masked or shape-preserving identifier, or ``None`` to generate one with Faker."""
+    """Return a masked or shape-preserving identifier, or ``None`` to generate one with Faker.
+
+    A shape-preserving draw can repeat the original, such as ``"1.5"`` for ``"1.5"``. It is still returned:
+    the caller rejects an unchanged value and asks again with a new seed, so the layout is kept. Only a
+    value without a letter or digit, whose layout cannot change, is generated with Faker.
+    """
     if request.pattern is not None:
         return render_character_mask(request.pattern, rng)
     if request.entity_type is EntityType.UNIQUE_IDENTIFIER and _is_uuid(request.original_value):
         return None
-    shaped = shape_preserving_value(request.original_value, rng)
-    return shaped if shaped != request.original_value else None
+    if not any(character.isdigit() or character.isalpha() for character in request.original_value):
+        return None
+    return shape_preserving_value(request.original_value, rng)
 
 
 _FAKER_NATIONAL_ID_LOCALES = frozenset(

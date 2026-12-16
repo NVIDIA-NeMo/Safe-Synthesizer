@@ -440,6 +440,22 @@ class TestReplacementGenerator:
 
         assert re.fullmatch(r"[A-Z]{2}-[A-Z][a-z]{2}-[0-9]{2}", replacement), replacement
 
+    def test_unpatterned_identifier_keeps_its_layout_when_a_draw_repeats_the_original(self) -> None:
+        generator = _faker_generator()
+
+        replacements = [
+            generator.generate(_request(EntityType.UNIQUE_IDENTIFIER, "1.5", seed=seed)) for seed in range(1000)
+        ]
+
+        # About 1 in 100 draws repeats "1.5"; the caller resamples those, so the layout must not change.
+        assert "1.5" in replacements
+        assert all(re.fullmatch(r"\d\.\d", replacement) for replacement in replacements)
+
+    def test_identifier_without_a_letter_or_digit_is_generated_with_faker(self) -> None:
+        generator = _faker_generator()
+
+        assert re.fullmatch(r"[0-9a-f]{32}", generator.generate(_request(EntityType.UNIQUE_IDENTIFIER, "--")))
+
     def test_email_pattern_uses_dependencies_and_normalizes_organization(self) -> None:
         generator = _faker_generator()
         request = _request(
