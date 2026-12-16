@@ -86,7 +86,6 @@
       - any-glob-to-any-file:
           - "tests/**"
           - "pytest.ini"
-          - "script/slurm/**"
 
 "area:docs":
   - changed-files:

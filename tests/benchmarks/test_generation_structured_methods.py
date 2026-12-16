@@ -16,7 +16,7 @@ one of the benchmark input datasets:
 
     uv run safe-synthesizer run train \
       --data-source cleaned/amazon_reviews_25k.csv \
-      --config script/slurm/configs/smollm3-dp.yaml \
+      --config tests/benchmarks/configs/smollm3-dp.yaml \
       --run-path local_runs/smollm3-dp_amazon_reviews_25k_1_5609622_1
 
 Benchmark run:
@@ -35,7 +35,7 @@ comma-separated subset when you only need specific cases.
 Override inputs with:
 
     NSS_GENERATION_BENCHMARK_DATA_SOURCE=cleaned/amazon_reviews_25k.csv
-    NSS_GENERATION_BENCHMARK_CONFIG=script/slurm/configs/smollm3-dp.yaml
+    NSS_GENERATION_BENCHMARK_CONFIG=tests/benchmarks/configs/smollm3-dp.yaml
     NSS_GENERATION_BENCHMARK_RUN_PATH=local_runs/smollm3-dp_amazon_reviews_25k_1_5609622_1
 """
 
@@ -55,7 +55,7 @@ import pytest
 # Keep these defaults aligned with the adapter setup command in the module
 # docstring so the benchmark can run without additional environment overrides.
 DEFAULT_DATA_SOURCE = "cleaned/amazon_reviews_25k.csv"
-DEFAULT_CONFIG = "script/slurm/configs/smollm3-dp.yaml"
+DEFAULT_CONFIG = "tests/benchmarks/configs/smollm3-dp.yaml"
 DEFAULT_RUN_PATH = "local_runs/smollm3-dp_amazon_reviews_25k_1_5609622_1"
 DEFAULT_METHODS = (
     "unstructured",
