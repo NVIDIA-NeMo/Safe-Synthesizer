@@ -493,7 +493,9 @@ class TestProcessDataPiiSeparation:
         assert builder._original_training_df is not None
         assert builder._original_training_df["patient_id"].tolist()[0] == 10000
         assert str(builder._training_df["patient_id"].dtype) == "Int64"
-        assert not set(builder._training_df["patient_id"]) & set(builder._original_training_df["patient_id"])
+        # Each ID is replaced; a new ID may equal another row's original.
+        replaced = builder._training_df["patient_id"].to_numpy()
+        assert (replaced != builder._original_training_df["patient_id"].to_numpy()).all()
         # A DATETIME column's pattern is its own format, so replacement writes dates the same way.
         assert builder._dataset_profile["dob"].pattern == "%m/%d/%Y"
         assert pd.api.types.is_datetime64_any_dtype(builder._training_df["dob"])
