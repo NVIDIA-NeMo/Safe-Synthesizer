@@ -75,6 +75,7 @@ class TestDetectNumberPattern:
             ["1.5E3", "2e1"],  # E next to e
             ["1.5E400", "2E1"],  # too big for a float
             ["1E-400", "2E1"],  # too small for a float
+            ["1E999999999999999999999", "2E1"],  # an exponent too long for an int
             ["1E-310", "2E1"],  # a float would drop digits
             ["-$0", "$5"],  # negative zero, as the plain rules reject -0
             ["(0)", "1,000,000"],
