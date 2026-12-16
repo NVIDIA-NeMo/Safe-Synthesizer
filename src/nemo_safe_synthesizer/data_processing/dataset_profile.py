@@ -687,7 +687,8 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return True
     stats = _counts(column)
     filled = stats.non_null_count
-    return stats.unique_count <= filled ** (1 / 2) and stats.singleton_count <= filled ** (1 / 3)
+    # Whole-number powers, because float roots round down: 64 ** (1 / 3) is 3.9999999999999996.
+    return stats.unique_count**2 <= filled and stats.singleton_count**3 <= filled
 
 
 def quality_skip_reason(column: ColumnProfile) -> str | None:

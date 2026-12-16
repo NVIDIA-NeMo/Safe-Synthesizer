@@ -76,6 +76,11 @@ class TestCategorical:
         profile = _finalize({"code": [f"c{i % 11}" for i in range(100)]})
         assert not profile["code"].categorical
 
+    def test_limits_are_exact_at_whole_roots(self):
+        # 64 values allow 8 distinct values and 4 that appear once; 64 ** (1 / 3) as a float is just under 4.
+        values = ["s1", "s2", "s3", "s4"] + [f"r{i % 3}" for i in range(60)]
+        assert _finalize({"code": values})["code"].categorical
+
     def test_too_many_singletons_are_not_categorical(self):
         values = ["a"] * 95 + ["b", "c", "d", "e", "f"]
         assert not _finalize({"code": values})["code"].categorical
