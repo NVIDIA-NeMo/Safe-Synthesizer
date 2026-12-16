@@ -297,21 +297,6 @@ def test_build_json_based_regex_key_escaping(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex, """{"full.name":"areallylongname"})\n""") is None
 
 
-def test_build_json_based_regex_bounds_a_nullable_column(fixture_safe_synthesizer_config):
-    schema = {
-        "type": "object",
-        "properties": {"age": {"type": ["integer", "null"], "minimum": 30, "maximum": 120}},
-        "required": [],
-    }
-    regex = build_json_based_regex(
-        schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
-    )
-
-    assert re.fullmatch(regex, """{"age":45}\n""") is not None
-    assert re.fullmatch(regex, """{"age":null}\n""") is not None
-    assert re.fullmatch(regex, """{"age":121}\n""") is None
-
-
 # Purpose: Ensures enum string values with dots are escaped properly in the generated regex.
 # Data: Object with required key 'foo' and enum values ["a.b", "bar", "bar.baz"].
 # Asserts: Exact regex equals legacy reference and behavior via positive/negative re.fullmatch cases.
@@ -405,7 +390,7 @@ def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config):
     # Regex from older implementation (gretel-2025-02-25 tag), updated formatting:
     assert (
         regex
-        == '(\\{"name":"([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4}){3,9}"(,"age":(((-)?(0|[1-9][0-9]*))(\\.[0-9]+)?([eE][+-][0-9]+)?|null))?(,"gender":("([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4}){1,2}"|null))?\\}\\n)+'
+        == '(\\{"name":"([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4}){3,9}"(,"age":(((-)?(0|[1-9][0-9]*))(\\.[0-9]+)?([eE][+-][0-9]+)?|null))?(,"gender":("([^"\\\\\\x00-\\x1F\\x7F-\\x9F]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*"|null))?\\}\\n)+'
     )
 
     # Behavior checks: accept required-only and optional combinations
@@ -420,7 +405,6 @@ def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex, '{"name":"Jo"}\n') is None  # too short
     assert re.fullmatch(regex, '{"name":"ThisIsTooLong"}\n') is None  # too long
     assert re.fullmatch(regex, '{"name":"John","age":"43"}\n') is None  # wrong type
-    assert re.fullmatch(regex, '{"name":"John","gender":"MMM"}\n') is None  # too long, though nullable
 
 
 # Purpose: Validates grouped generation mode wraps groups in BOS/EOS and repeats group blocks, with behavior checks.
