@@ -76,7 +76,7 @@ Each metric scores these columns. Every quality metric (the first six) scores on
 | Autocorrelation Similarity (time series) | Integer and decimal columns, or the columns in `evaluation.time_series.autocorrelation.value_columns` | The timestamp and group columns |
 | Membership Inference Protection | Every column | `evaluation.mia_excluded_columns` |
 | Attribute Inference Protection | Every column, identifiers included | None |
-| PII Replay | Columns whose entity type is PII (names, contact details, IDs, free text, and dates of birth), whether or not they were replaced, and columns PII detection found PII in | All others |
+| PII Replay | Columns whose entity type is PII (names, contact details, IDs, and dates of birth), whether or not they were replaced, and columns PII detection found PII in, such as free text | All others |
 
 The report's Training Data table lists every column with its value type, entity type, whether it is categorical, the quality metrics that scored it, and the reason when none did. Training columns left out of the column table and the standard quality metrics, because the synthetic data lacks them or column sampling (`evaluation.sqs_report_columns`) didn't pick them, are named below the table.
 
@@ -130,7 +130,7 @@ The attack reads each column's role from the column profile: categorical columns
 
 ### PII Replay
 
-PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every column whose entity type is PII, whether or not it was replaced, so a name column you keep with `replace: false` is checked too. Where PII detection scanned a column, it looks for the values detection found; otherwise it compares whole values.
+PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every column whose entity type is PII, whether or not it was replaced, so a name column you keep with `replace: false` is checked too. Where PII detection scanned a column, it looks for the values detection found; otherwise it compares whole values, leaving out blanks. A free-text column that detection didn't scan isn't checked, because its whole values are notes, not PII.
 
 You should expect some PII replay, and it is often not a cause for concern. We typically see rarer entities (for example, full address, full name) replayed less frequently than common ones (for example, first name, U.S. state). To reduce replay, keep [PII replacement](pii_replacement.md) turned on; it is on by default.
 

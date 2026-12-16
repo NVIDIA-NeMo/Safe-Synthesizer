@@ -80,10 +80,10 @@ class PIIReplay(Component):
 
         Checks the columns the dataset profile classifies as PII, whose entity types PII replacement
         replaces by default (``is_columns_to_replace_type``), whether or not they were replaced, and
-        the columns PII detection found PII in. A column kept as it is, whether the user or LLM classification kept
-        it, is checked like a replaced one.
-        Where PII detection scanned a column, replay looks for the values it recorded; otherwise it
-        compares whole values.
+        the columns PII detection found PII in. A column kept as it is, whether the user or LLM
+        classification kept it, is checked like a replaced one. Where PII detection scanned a column,
+        replay looks for the values it recorded; otherwise it compares whole, non-missing values. A
+        ``free_text`` column detection didn't scan is skipped: its whole values are notes, not PII.
         """
         # Phone numbers without a country code are read as PII replacement reads them: in data.locale, else en_US.
         locale = (config.get("data.locale") or DEFAULT_REPLACEMENT_LOCALE) if config else None
@@ -94,8 +94,6 @@ class PIIReplay(Component):
         # (column, PII type, assigned type, whether detection recorded the values), in training column order.
         classified_entities: list[tuple[str, str, str, bool]] = []
         for col in evaluation_datasets.training.columns:
-            if col not in evaluation_datasets.synthetic.columns:
-                continue
             column_profile = profile.get(str(col)) if profile is not None else None
             column_statistics = statistics.get(col)
             if column_statistics is not None:
@@ -104,7 +102,11 @@ class PIIReplay(Component):
                 classified_entities += [
                     (col, entity_name, assigned_type, True) for entity_name in column_statistics.detected_entity_counts
                 ]
-            elif column_profile is not None and is_columns_to_replace_type(column_profile.entity_type):
+            elif (
+                column_profile is not None
+                and is_columns_to_replace_type(column_profile.entity_type)
+                and column_profile.entity_type != EntityType.FREE_TEXT
+            ):
                 # A PII column detection didn't scan, such as one kept as it is: compare whole values.
                 entity_name = column_profile.entity_type.value
                 classified_entities.append((col, entity_name, entity_name, False))
@@ -132,7 +134,7 @@ class PIIReplay(Component):
                 training_col = evaluation_datasets.training[col]
                 if is_datetime:
                     training_col = format_datetimes(training_col, column_profile.pattern)
-                training_entity_count = len(training_col)
+                training_entity_count = sum(not _is_missing(value) for value in training_col)
                 training_entity_unique_values = training_col.unique()
                 substring_match = False
             # Values that differ only in letter case, or in how a number is written, count once. So does one
