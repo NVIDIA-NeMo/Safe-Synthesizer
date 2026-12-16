@@ -20,7 +20,12 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
+from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    apply_value_types,
+    build_profile,
+    read_columns,
+    restore_input_dtypes,
+)
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.report_data import build_report_data
@@ -718,6 +723,7 @@ def _builder_with_mock_results(tmp_path: Path) -> SafeSynthesizer:
     nss._dataset_profile = build_profile(_SMALL_DF)[1]
     nss.results = MagicMock()
     nss.results.synthetic_data = _SMALL_DF
+    nss._typed_synthetic_data = _SMALL_DF
     nss.results.evaluation_report_html = _REPORT_HTML
     nss.results.evaluation_report_data = _report_data()
     nss.results.summary.model_dump_json.return_value = _METRICS_JSON
@@ -760,6 +766,20 @@ class TestSaveResults:
         assert nss._workdir is not None
         assert nss._workdir.evaluation_report.exists()
         assert nss._workdir.evaluation_report.read_text() == _REPORT_HTML
+
+    def test_writes_a_dataframe_inputs_formatted_numbers_once(self, tmp_path: Path):
+        # A DataFrame input's "$1,234.50" text column is DECIMAL; evaluate() gives results that text back.
+        converted, profile = read_columns(pd.DataFrame({"price": ["$1,234.50", "$7.00"]}), from_text=False)
+        nss = _builder_with_mock_results(tmp_path)
+        nss._dataset_profile = profile
+        nss._typed_synthetic_data = apply_value_types(converted, profile)
+        nss.results.synthetic_data = restore_input_dtypes(nss._typed_synthetic_data, profile)
+        assert nss.results.synthetic_data["price"].tolist() == ["$1,234.50", "$7.00"]
+
+        nss.save_results()
+
+        assert nss._workdir is not None
+        assert pd.read_csv(nss._workdir.output_file, dtype=str)["price"].tolist() == ["$1,234.50", "$7.00"]
 
     def test_skips_report_when_evaluation_is_skipped(self, tmp_path: Path):
         nss = _builder_with_mock_results(tmp_path)
