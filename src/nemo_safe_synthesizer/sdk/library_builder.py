@@ -611,6 +611,7 @@ class SafeSynthesizer(ConfigBuilder):
             resolved,
             data_config=config.data,
             time_series=config.time_series,
+            dataset_profile=self._dataset_profile,
         ).replace(dataframe)
         self._nss_config = config.model_copy(update={"replace_pii": result.resolved_config})
         self._replace_pii_config = result.resolved_config
@@ -847,6 +848,7 @@ class SafeSynthesizer(ConfigBuilder):
                 self._nss_config.replace_pii,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
+                dataset_profile=self._dataset_profile,
             ).replace(original_training_df, check_pattern_coverage=False)
             self._training_df = self._typed_replacement(replacement_result, original_training_df)
             self._column_statistics = replacement_result.column_statistics

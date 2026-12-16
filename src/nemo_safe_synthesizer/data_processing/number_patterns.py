@@ -81,6 +81,9 @@ MAX_SIGNIFICANT_DIGITS = 15
 _SMALLEST_NUMBER = 1e-307
 """Smallest size a nonzero value may have; ``Float64`` drops digits below about 2.2E-308."""
 
+_MAX_EXPONENT_DIGITS = 4
+"""Most digits an exponent may have past its leading zeros; any ``Float64`` value needs at most 3."""
+
 _PROBE_SIZE = 1000
 """How many values are checked first, so a column of names is rejected without parsing all of it."""
 
@@ -323,6 +326,8 @@ def _numbers(parts: pd.DataFrame, fraction: pd.Series, shape: _Shape, symbols: _
     digits = parts["integer"].str.replace(symbols.group, "", regex=False) + fraction
     if (digits.str.lstrip("0").str.len().clip(lower=1) > MAX_SIGNIFICANT_DIGITS).any():
         return None
+    if (parts["exponent"].fillna("0").str.lstrip("+-").str.lstrip("0").str.len() > _MAX_EXPONENT_DIGITS).any():
+        return None  # such as 1E999999999999999999999, too long for an int and far outside Float64
     power = parts["exponent"].fillna("0").astype(int) - fraction.str.len() - (2 if shape.percent else 0)
     # NumPy reads text with Python's float(), which rounds correctly; pd.to_numeric can be one step off.
     numbers = np.array(digits + "e" + power.astype(str), dtype=object).astype(np.float64)

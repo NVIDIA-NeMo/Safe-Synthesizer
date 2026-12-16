@@ -283,6 +283,10 @@ class ColumnProfile(BaseModel):
         """
         return self.value_type == ValueType.DATETIME and self.pattern is not None and not pattern_has_date(self.pattern)
 
+    def write_numbers(self, values: pd.Series, locale: str | None) -> pd.Series:
+        """Write an INTEGER or DECIMAL column's numbers as text, as ``format_for_output`` does with ``locale``."""
+        return _write_numbers(values, self, babel_locale(locale))
+
 
 def format_datetimes(values: pd.Series, pattern: str | None) -> pd.Series:
     """Write datetimes as text with ``pattern``, a DATETIME column's format; missing values stay missing.
@@ -765,7 +769,7 @@ def _restore_input_dtype(
     if input_dtype in _BOOL_DTYPES:
         return _to_input_booleans(series, input_dtype)
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
-        series = _write_numbers(series, column, _number_locale(column, locale))
+        series = _write_numbers(series, column, locale)
     elif column.from_text and column.value_type == ValueType.DATETIME:
         series = format_datetimes(series, column.pattern)
     if input_dtype == "category":
@@ -1443,20 +1447,16 @@ def _to_decimals(values: pd.Series) -> pd.Series:
     return pd.to_numeric(values, errors="coerce").astype("Float64")
 
 
-def _number_locale(column: ColumnProfile, locale: Locale | None) -> Locale | None:
-    """Return the locale a column's numbers are written in: none for Parquet dates and Decimals.
-
-    Their text, such as ``12.50``, is Python's own, read with no locale, so it is written the same way.
-    """
-    return None if column.input_dtype in (_DATE_KIND, _DECIMAL_KIND) else locale
-
-
 def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
     """Write an INTEGER or DECIMAL column as text with its pattern, as it was written in a text input.
 
     A pattern such as ``0.00`` or ``$#,##0.00`` is written by ``format_numbers`` with the locale's
-    separators. A column with no pattern, a plain INTEGER column, is written with ``str``.
+    separators. A column with no pattern, a plain INTEGER column, is written with ``str``. A Parquet
+    date or ``Decimal`` column ignores ``locale``: its text, such as ``12.50``, is Python's own, read
+    with no locale, so it is written the same way.
     """
+    if column.input_dtype in (_DATE_KIND, _DECIMAL_KIND):
+        locale = None
     is_missing = values.isna()
     text = pd.Series(np.nan, index=values.index, dtype=object)
     present = values[~is_missing]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Sequence
+from functools import partial
 
 import pandas as pd
 import pytest
@@ -19,6 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerBackend,
     PiiSamplerConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.errors import DataError, GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.replacement.executor import (
     ReplacementExecutionResult,
@@ -1297,6 +1299,26 @@ class TestKnownValueMatching:
             "structured_value",
             None,
         )
+
+    def test_formatted_number_is_found_in_free_text_as_the_input_wrote_it(self) -> None:
+        # The column stores 1234567, but the input and the notes write it 1,234,567.
+        typed, profile = read_columns(pd.DataFrame({"account": ["1,234,567"]}), from_text=True)
+        dataframe = pd.DataFrame({"account": typed["account"], "notes": ["closed account 1,234,567 today"]})
+        plan = _plan(_target("account", EntityType.UNIQUE_IDENTIFIER), _target("notes", EntityType.FREE_TEXT))
+
+        result = ReplacementExecutor(
+            plan,
+            _RecordingGenerator(),
+            group_column=None,
+            base_seed=42,
+            free_text_detector=_StaticDetector([]),
+            find_and_replace=True,
+            number_writers={"account": partial(profile["account"].write_numbers, locale=None)},
+        ).execute(dataframe)
+
+        replacement = int(str(result.dataframe.at[0, "account"]))
+        assert replacement != 1234567
+        assert result.dataframe.at[0, "notes"] == f"closed account {replacement:,} today"
 
     @pytest.mark.parametrize("original", [" Kenneth", "Kenneth "])
     def test_structured_value_with_surrounding_spaces_matches_free_text(self, original: str) -> None:
