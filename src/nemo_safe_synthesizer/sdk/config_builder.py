@@ -22,6 +22,7 @@ from ..config import (
     TrainingHyperparams,
 )
 from ..config.column_classification import ColumnClassificationParameters
+from ..config.columns import ColumnSettings, merge_column_settings
 from ..config.unknown_fields import (
     DEFAULT_UNKNOWN_FIELDS,
     UnknownFieldBehavior,
@@ -37,6 +38,8 @@ DataSource = pd.DataFrame | str | CsvSource
 _TYPED_FILE_EXTENSIONS = frozenset({"parquet", "json", "jsonl"})
 _SectionT = TypeVar("_SectionT", bound=Parameters)
 RawConfig: TypeAlias = Mapping[str, object]
+# What value type detection reads from the configuration: data.locale, and each column's value_type and pattern.
+_ReadSettings: TypeAlias = tuple[str | None, dict[str, tuple[object, object]]]
 
 
 class ConfigBuilder:
@@ -94,8 +97,13 @@ class ConfigBuilder:
         self._data_source_csv: CsvSource | None = None
         self._dataset_profile: DatasetProfile | None = None
         # A DataFrame or Parquet input as it was given, so standalone PII replacement returns its untouched
-        # columns unchanged; None for a CSV, whose cells are read as text.
+        # columns unchanged, and so a change to how columns are read converts it again; None for a CSV,
+        # whose cells are read as text again from its bytes.
         self._input_frame: pd.DataFrame | None = None
+        # The settings the input was last converted with; None until it is.
+        self._read_with: _ReadSettings | None = None
+        # The user's data.columns, before resolution fills in every field; None until set or first resolved.
+        self._user_column_settings: dict[str, ColumnSettings] | None = None
         self._hf_token_secret: str | None = None
 
     @property
@@ -143,10 +151,17 @@ class ConfigBuilder:
         self._data_source_csv = None
         self._dataset_profile = None
         self._input_frame = None
+        self._read_with = None
         return self
 
     def with_data(self, config: DataParameters | RawConfig | None = None, **kwargs: object) -> Self:
         """Configure data processing settings.
+
+        ``columns``, a mapping or the path of a ``column_settings.yaml``, changes the current column
+        settings field by field: a field it sets replaces that field, and the fields and columns it
+        leaves out keep their current settings. After ``plan_columns()``, those are the settings it
+        resolved, so a reviewed file, or an edit to one field, is used as it is, and the merged
+        settings are what later column planning starts from.
 
         Args:
             config: Data configuration object or raw mapping. Fields that neither it
@@ -156,7 +171,14 @@ class ConfigBuilder:
         Returns:
             This builder instance with data processing settings applied.
         """
-        self._data_config = self._overlay_section(DataParameters, self._data_config, config, kwargs)
+        update = DataParameters.from_config_source(
+            config, unknown_field_behavior=self._effective_unknown_fields, **kwargs
+        )
+        if "columns" in update.model_fields_set:
+            columns = merge_column_settings(self._data_config.columns, update.columns)
+            update = update.model_copy(update={"columns": columns})
+            self._user_column_settings = columns
+        self._data_config = update.explicit_patch().apply(self._data_config)
         return self
 
     def with_train(self, config: TrainingHyperparams | RawConfig | None = None, **kwargs: object) -> Self:
@@ -320,7 +342,9 @@ class ConfigBuilder:
         and datetime columns' own types, and its boolean columns become ``"True"`` and ``"False"``;
         only its text columns are read with the rules, and ``category`` columns are converted to
         their base type. Non-string column names
-        become strings. Runs once per data source; later calls return at once.
+        become strings. Later calls keep the converted input unless ``data.locale`` or a column's
+        ``value_type`` or ``pattern`` changed; then the input as given is converted again: a DataFrame
+        or typed file from ``_input_frame``, a CSV from its bytes.
 
         Args:
             **kwargs: Forwarded to the pandas reader when loading from a path or URL.
@@ -328,26 +352,18 @@ class ConfigBuilder:
         Raises:
             ValueError: If ``_data_source`` is not a DataFrame, string, or ``CsvSource``.
         """
-        if self._dataset_profile is not None and isinstance(self._data_source, pd.DataFrame):
+        data_config = self._nss_config.data if self._nss_config is not None else self._data_config
+        settings = self._user_column_settings if self._user_column_settings is not None else data_config.columns
+        read_with: _ReadSettings = (
+            data_config.locale,
+            {name: (column.value_type, column.pattern) for name, column in settings.items()},
+        )
+        if self._dataset_profile is not None and read_with == self._read_with:
             return
-        missing_values: MissingText | None = None
-        match self._data_source:
-            case pd.DataFrame() as frame:
-                pass
-            case str(url) if file_extension(url) in _TYPED_FILE_EXTENSIONS:
-                frame = DatasetInfo(name=url, url=url, load_args=kwargs or None).fetch()
-            case str(url):
-                self._data_source_csv = CsvSource.load(url, kwargs)
-                frame, missing_values = _read_csv_text(self._data_source_csv)
-            case CsvSource() as source:
-                self._data_source_csv = source
-                frame, missing_values = _read_csv_text(source)
-            case _:
-                raise ValueError("Data source must be a pandas DataFrame or a URL")
+        frame, missing_values = self._load_input(**kwargs)
         if not all(isinstance(column, str) for column in frame.columns):
             # Configurations and PII plans name columns as text, so a column named 0 would never match "0".
             frame = frame.rename(columns=str)
-        data_config = self._nss_config.data if self._nss_config is not None else self._data_config
         from_text = missing_values is not None
         self._input_frame = None if from_text else frame
         self._data_source, self._dataset_profile = read_columns(
@@ -355,10 +371,35 @@ class ConfigBuilder:
             from_text=from_text,
             locale=data_config.locale,
             missing_values=missing_values,
-            settings=data_config.columns,
+            settings=settings,
             # A CSV's text read has no other user, so each column's text is freed once it is converted.
             consume=from_text,
         )
+        self._read_with = read_with
+
+    def _load_input(self, **kwargs) -> tuple[pd.DataFrame, MissingText | None]:
+        """Return the input as given, and a CSV's missing texts; see ``_resolve_datasource``.
+
+        Raises:
+            ValueError: If ``_data_source`` is not a DataFrame, string, or ``CsvSource``.
+        """
+        if self._input_frame is not None:
+            return self._input_frame, None
+        if self._data_source_csv is not None:
+            return _read_csv_text(self._data_source_csv)
+        match self._data_source:
+            case pd.DataFrame() as frame:
+                return frame, None
+            case str(url) if file_extension(url) in _TYPED_FILE_EXTENSIONS:
+                return DatasetInfo(name=url, url=url, load_args=kwargs or None).fetch(), None
+            case str(url):
+                self._data_source_csv = CsvSource.load(url, kwargs)
+                return _read_csv_text(self._data_source_csv)
+            case CsvSource() as source:
+                self._data_source_csv = source
+                return _read_csv_text(source)
+            case _:
+                raise ValueError("Data source must be a pandas DataFrame or a URL")
 
 
 def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]:

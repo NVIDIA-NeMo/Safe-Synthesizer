@@ -313,6 +313,58 @@ def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
     assert builder._data_source["qty"].tolist() == [1000, 20]
 
 
+def _converted(builder: ConfigBuilder) -> pd.DataFrame:
+    """Return the builder's input as value type detection converted it."""
+    assert isinstance(builder._data_source, pd.DataFrame)
+    return builder._data_source
+
+
+def test_with_data_columns_merges_into_the_current_settings_field_by_field():
+    builder = ConfigBuilder().with_data(columns={"a": {"entity_type": "email"}, "b": {"replace": False}})
+
+    builder.with_data(columns={"a": {"replace": True}})
+
+    columns = builder._data_config.columns
+    assert (columns["a"].entity_type, columns["a"].replace) == ("email", True)
+    assert columns["b"].replace is False
+    assert builder._user_column_settings == columns
+
+
+def test_a_changed_value_type_reads_the_csv_again_from_its_text(tmp_path):
+    path = tmp_path / "codes.csv"
+    path.write_text("code\n123\n456\n")
+    builder = ConfigBuilder().with_data_source(str(path))
+    builder.resolve()
+    assert _converted(builder)["code"].tolist() == [123, 456]
+
+    builder.with_data(columns={"code": {"value_type": "text"}}).resolve()
+
+    assert _converted(builder)["code"].tolist() == ["123", "456"]
+
+
+def test_a_changed_value_type_converts_the_dataframe_as_given_again():
+    builder = ConfigBuilder().with_data_source(pd.DataFrame({"code": ["123", "456"]}))
+    builder.with_data(columns={"code": {"value_type": "text"}}).resolve()
+    assert _converted(builder)["code"].tolist() == ["123", "456"]
+
+    builder.with_data(columns={"code": {"value_type": "integer"}}).resolve()
+
+    assert _converted(builder)["code"].tolist() == [123, 456]
+
+
+def test_a_changed_locale_reads_the_input_again_and_unchanged_settings_reuse_it():
+    builder = ConfigBuilder().with_data_source(pd.DataFrame({"amount": ["1.234,5", "2,5"]}))
+    builder.with_data(locale="en_US").resolve()
+    assert _converted(builder)["amount"].tolist() == ["1.234,5", "2,5"]
+
+    builder.with_data(locale="de_DE").resolve()
+    converted = _converted(builder)
+    builder.resolve()
+
+    assert converted["amount"].tolist() == [1234.5, 2.5]
+    assert builder._data_source is converted
+
+
 def test_resolved_column_settings_survive_a_config_rebuild(tmp_path):
     from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
