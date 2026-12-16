@@ -9,6 +9,7 @@ from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
+from nemo_safe_synthesizer.evaluation.statistics.stats import count_memorized_lines
 
 
 def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, fixture_test_df):
@@ -161,3 +162,13 @@ def test_tabular_columns_leave_out_numbers_whose_synthetic_copy_holds_text():
 
     assert dataset.get_numeric_columns() == ["age"]
     assert dataset.get_tabular_columns() == ["age"]
+
+
+def test_memorized_lines_join_columns_whose_copies_differ_in_kind():
+    # Datetimes against their text, and whole numbers against floats.
+    training = pd.DataFrame({"when": pd.to_datetime(["2024-01-01", "2024-01-02"]), "count": [1, 2], "name": ["a", "b"]})
+    synthetic = pd.DataFrame({"when": ["2024-01-01", "2024-01-02"], "count": [1.0, 2.0], "name": ["a", "b"]})
+
+    # A datetime never equals its text, so no row matches; the count no longer raises.
+    assert count_memorized_lines(training, synthetic) == 0
+    assert count_memorized_lines(training.drop(columns="when"), synthetic.drop(columns="when")) == 2
