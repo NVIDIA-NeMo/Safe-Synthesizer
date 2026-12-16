@@ -586,7 +586,8 @@ are decimal, nested and empty columns and columns of times of day, such as
 `11:25:00`. It picks only an entity type the column's value type allows: a CSV
 column of numbers can be a phone number, because NSS reads it as text again,
 but an integer column of a DataFrame can't. LLM classification doesn't run when `use_llm` is false, when every
-column's entity type is set in `data.columns`, or in a `--validate` run.
+column it could classify has its entity type set in `data.columns`, or in a
+`--validate` run.
 
 ---
 

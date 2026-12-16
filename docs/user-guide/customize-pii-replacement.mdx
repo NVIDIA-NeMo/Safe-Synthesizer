@@ -466,8 +466,9 @@ LLM classification revises the rules' entity type of every column you leave
 patterns, chooses dependencies, and maps values. It runs whether PII
 replacement is on or off, and its settings are in the top-level
 `column_classification` section. It doesn't run when
-`column_classification.use_llm` is false, when every column's entity type is
-set in `data.columns`, or in a `--validate` run. By default, Safe Synthesizer starts
+`column_classification.use_llm` is false, when every column it could
+classify has its entity type set in `data.columns` (it can't classify decimal,
+nested, empty and time-of-day columns), or in a `--validate` run. By default, Safe Synthesizer starts
 `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` in a temporary vLLM server on
 this machine's GPU and stops it before replacement and training begin. No API
 key is needed and the data stays on this machine. The first run downloads
