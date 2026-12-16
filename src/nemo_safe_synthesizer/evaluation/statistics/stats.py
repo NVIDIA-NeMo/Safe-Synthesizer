@@ -19,7 +19,6 @@ from typing import TypeAlias
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
-from pandas.api.types import is_numeric_dtype
 from scipy.spatial.distance import jensenshannon
 from scipy.stats import pearsonr
 from sklearn.decomposition import PCA
@@ -46,12 +45,13 @@ def count_memorized_lines(training_df: pd.DataFrame, synthetic_df: pd.DataFrame)
     Returns:
         Number of rows present in both dataframes after deduplication.
     """
-    # pandas won't join a numeric column with a non-numeric one, such as an all-blank column that is
-    # float64 in a DataFrame input and object in the synthetic data, so both copies become object.
+    # pandas won't join columns of different kinds, such as an all-blank column that is float64 in a
+    # DataFrame input and object in the synthetic data, or datetimes against their text, so both
+    # copies become object.
     mixed = {
         col: "object"
         for col in training_df.columns.intersection(synthetic_df.columns)
-        if is_numeric_dtype(training_df[col]) != is_numeric_dtype(synthetic_df[col])
+        if training_df[col].dtype.kind != synthetic_df[col].dtype.kind
     }
     training_df, synthetic_df = training_df.astype(mixed), synthetic_df.astype(mixed)
 
