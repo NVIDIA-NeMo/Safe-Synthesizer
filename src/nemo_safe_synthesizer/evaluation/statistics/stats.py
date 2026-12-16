@@ -46,49 +46,17 @@ def count_memorized_lines(training_df: pd.DataFrame, synthetic_df: pd.DataFrame)
     Returns:
         Number of rows present in both dataframes after deduplication.
     """
-
-    # Look for cases where col is numeric in one df, object in the other. Attempt to cast to float.
-    def _uptype_object_to_float(
-        l: pd.DataFrame,  # noqa: E741
-        r: pd.DataFrame,  # noqa: E741
-    ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        for col in set(l.columns).intersection(set(r.columns)):
-            if is_numeric_dtype(l[col]) or is_numeric_dtype(r[col]):
-                if not is_numeric_dtype(l[col]) or not is_numeric_dtype(r[col]):
-                    try:
-                        l = l.astype({col: "float"})  # noqa: E741
-                        r = r.astype({col: "float"})  # noqa: E741
-                    except (TypeError, ValueError, OverflowError):
-                        # Keep non-convertible mixed columns in their original dtype.
-                        pass
-        return l, r
-
-    # Convert any numeric fields within a df to 'float' first.
-    def _floatify(df: pd.DataFrame) -> pd.DataFrame:
-        conversions = {}
-        for col in df.columns:
-            if is_numeric_dtype(df[col]):
-                conversions[col] = "float"
-        return df.astype(conversions)
-
-    # If one col in a df is numeric and the corresponding one in the other df is NOT, cast to 'object'.
-    def _objectify(
-        l: pd.DataFrame,  # noqa: E741
-        r: pd.DataFrame,  # noqa: E741
-    ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        conversions = {}
-        for col in l.columns:
-            if col in r.columns:
-                if not is_numeric_dtype(l[col]) or not is_numeric_dtype(r[col]):
-                    conversions[col] = "object"
-        return l.astype(conversions), r.astype(conversions)
-
-    # Do the casts.
-    l, r = _uptype_object_to_float(training_df, synthetic_df)  # noqa: E741
-    l, r = _objectify(_floatify(l), _floatify(r))  # noqa: E741
+    # pandas won't join a numeric column with a non-numeric one, such as an all-blank column that is
+    # float64 in a DataFrame input and object in the synthetic data, so both copies become object.
+    mixed = {
+        col: "object"
+        for col in training_df.columns.intersection(synthetic_df.columns)
+        if is_numeric_dtype(training_df[col]) != is_numeric_dtype(synthetic_df[col])
+    }
+    training_df, synthetic_df = training_df.astype(mixed), synthetic_df.astype(mixed)
 
     # Do an inner join on the intersection of columns present in both dfs.
-    inner_join = pd.merge(l.drop_duplicates(), r.drop_duplicates())
+    inner_join = pd.merge(training_df.drop_duplicates(), synthetic_df.drop_duplicates())
 
     return len(inner_join)
 
