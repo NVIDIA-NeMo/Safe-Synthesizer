@@ -451,7 +451,7 @@ class TestReplacementGenerator:
         assert "1.5" in replacements
         assert all(re.fullmatch(r"\d\.\d", replacement) for replacement in replacements)
 
-    def test_identifier_without_a_letter_or_digit_is_generated_with_faker(self) -> None:
+    def test_symbol_only_identifier_is_generated_with_faker(self) -> None:
         generator = _faker_generator()
 
         assert re.fullmatch(r"[0-9a-f]{32}", generator.generate(_request(EntityType.UNIQUE_IDENTIFIER, "--")))

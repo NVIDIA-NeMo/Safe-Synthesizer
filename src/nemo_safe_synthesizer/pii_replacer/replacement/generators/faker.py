@@ -271,7 +271,7 @@ def _shaped_identifier(request: ReplacementGenerationRequest, rng: Random) -> st
 
     A shape-preserving draw can repeat the original, such as ``"1.5"`` for ``"1.5"``. It is still returned:
     the caller rejects an unchanged value and asks again with a new seed, so the layout is kept. Only a
-    value without a letter or digit, whose layout cannot change, is generated with Faker.
+    symbol-only value, such as ``"--"``, is generated with Faker.
     """
     if request.pattern is not None:
         return render_character_mask(request.pattern, rng)
