@@ -182,12 +182,13 @@ def test_every_column_lists_its_profile_and_the_metrics_that_scored_it() -> None
 def test_columns_missing_from_the_synthetic_data_are_named_with_a_reason() -> None:
     training = _frame(1).assign(notes="kept only in training")
 
+    # PII Replay runs too, on the columns both copies hold.
     report = MultimodalReport.from_dataframes(
         training,
         _frame(2),
         _frame(3, rows=50),
         config=SafeSynthesizerParameters(
-            evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=False)
+            evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=True)
         ),
     )
     data = build_report_data(report)
