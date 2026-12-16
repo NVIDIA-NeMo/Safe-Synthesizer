@@ -18,7 +18,7 @@ import yaml
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
-from nemo_safe_synthesizer.config.columns import ALLOWED_VALUE_FIELDS, SETTING_FIELDS
+from nemo_safe_synthesizer.config.columns import ALLOWED_VALUE_FIELDS, SETTING_FIELDS, ValueType
 from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
@@ -226,6 +226,21 @@ def test_with_data_columns_after_planning_changes_only_the_fields_it_sets(tmp_pa
     assert second["email"] == first["email"]
     assert second["age"].evaluate_quality is False
     assert second["age"].model_copy(update={"evaluate_quality": first["age"].evaluate_quality}) == first["age"]
+
+
+def test_changing_only_the_value_type_after_planning_infers_the_columns_bounds_again(tmp_path: Path) -> None:
+    dataframe = pd.DataFrame({"code": [str(1000 + i) for i in range(20)], "age": range(20, 40)})
+    nss = SafeSynthesizer(config=_config({"code": {"value_type": "text"}}), save_path=tmp_path)
+    first = nss.with_data_source(dataframe).plan_columns()
+    assert (first["code"].value_type, first["code"].max_str_length) == (ValueType.TEXT, 6)
+
+    # The planned text lengths would bound an integer column; the merge sets them back to auto.
+    second = nss.with_data(columns={"code": {"value_type": "integer"}}).plan_columns()
+
+    assert second["code"].value_type == ValueType.INTEGER
+    assert (second["code"].min_str_length, second["code"].max_str_length) == (None, None)
+    assert (second["code"].min_value, second["code"].max_value) == (1000, 1019)
+    assert second["code"].entity_type == first["code"].entity_type
 
 
 def test_plan_columns_rejects_an_output_path_named_like_the_column_settings_file(tmp_path: Path) -> None:
