@@ -147,7 +147,7 @@ class MultimodalReport(EvaluationReport):
         pii_replay = PIIReplay(skipped_reason=pii_replay_skipped_reason)
         if config is not None and config.get("pii_replay_enabled"):
             # PII Replay requires full df's. Make a one-off dataset for that call, of the columns both copies
-            # hold: generation may leave out a column that has blanks in training.
+            # hold: generated data has every column, but synthetic data passed in directly may not.
             shared = [col for col in training.columns if col in synthetic.columns]
             pii_replay = PIIReplay.from_evaluation_datasets(
                 EvaluationDatasets.from_dataframes(
