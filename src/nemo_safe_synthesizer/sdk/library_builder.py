@@ -10,7 +10,7 @@ import os
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -84,6 +84,36 @@ def _warn_for_saved_default_drift(saved_config: SafeSynthesizerParameters) -> No
             f"Saved run config value at {path} is non-default; preserving saved value.",
             extra={"config_path": path},
         )
+
+
+def _migrate_saved_holdout_count(saved_config_input: Any, training_path: Path, test_path: Path) -> Any:
+    """Replace a saved row-count ``data.holdout`` with the fraction the cached split holds out.
+
+    Runs trained before ``data.holdout`` became a fraction can save a row count
+    such as 500, which no longer validates. Evaluation reads the cached split,
+    so those runs can still resume. Without the cached split, the data would be
+    split again with a row count, so the load is rejected.
+    """
+    if not isinstance(saved_config_input, dict) or not isinstance(data := saved_config_input.get("data"), dict):
+        return saved_config_input
+    holdout = data.get("holdout")
+    if isinstance(holdout, bool) or not isinstance(holdout, int | float) or holdout < 1:
+        return saved_config_input
+    if not training_path.exists():
+        raise ParameterError(
+            f"The saved run config sets data.holdout to the row count {holdout:g}, and the cached train/test split "
+            "is missing, so the data would have to be split again. Holdout row counts are no longer supported, "
+            "so retrain with a fraction such as 0.05."
+        )
+    n_train = len(pd.read_csv(training_path, usecols=[0]))
+    n_test = len(pd.read_csv(test_path, usecols=[0])) if test_path.exists() and test_path.stat().st_size > 0 else 0
+    fraction = n_test / (n_train + n_test)
+    logger.user.warning(
+        f"Saved run config sets data.holdout to the row count {holdout:g}, which is no longer supported. "
+        f"Resuming with the cached train/test split, which holds out {fraction:.4g} of the records.",
+        extra={"config_path": "data.holdout"},
+    )
+    return {**saved_config_input, "data": {**data, "holdout": fraction}}
 
 
 def _pii_plan_source(config: ReplacePiiConfig) -> str:
@@ -417,9 +447,13 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         # Use source paths which point to parent workdir when resuming for generation
         config_file = self._workdir.source_config
+        training_path = self._workdir.source_dataset.training
+        test_path = self._workdir.source_dataset.test
+        assert isinstance(training_path, Path) and isinstance(test_path, Path)
 
         with config_file.open() as file:
             saved_config_input = json.load(file)
+        saved_config_input = _migrate_saved_holdout_count(saved_config_input, training_path, test_path)
         unknown_fields_override = self._unknown_fields_override
         if runtime_config is not None and "unknown_fields" in runtime_config.model_fields_set:
             unknown_fields_override = runtime_config.unknown_fields
@@ -457,9 +491,6 @@ class SafeSynthesizer(ConfigBuilder):
         # Always prefer cached train/test splits to preserve the exact split from training.
         # This ensures evaluation metrics are consistent and privacy guarantees are maintained.
         # Only fall back to with_data_source() data if cached files are missing.
-        training_path = self._workdir.source_dataset.training
-        test_path = self._workdir.source_dataset.test
-        assert isinstance(training_path, Path) and isinstance(test_path, Path)
         if training_path.exists():
             logger.info("Loading cached train/test split from training run")
             # training_path persists the original training split for evaluation.
