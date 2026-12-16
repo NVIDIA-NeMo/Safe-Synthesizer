@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 
 import jupytext
@@ -24,8 +26,14 @@ def render_notebook(source: Path) -> str:
     """Serialize a source notebook with stable IDs and clean execution state."""
     notebook = jupytext.read(source, fmt="py:percent")
     notebook.metadata.pop("jupytext", None)
-    for index, cell in enumerate(notebook.cells, start=1):
-        cell.id = f"cell-{index}"
+    occurrences: Counter[str] = Counter()
+    for cell in notebook.cells:
+        content = f"{cell.cell_type}\0{cell.source}"
+        digest = sha256(content.encode("utf-8")).hexdigest()[:32]
+        occurrences[digest] += 1
+        occurrence = occurrences[digest]
+        # Identical cells share a digest but need unique IDs within the notebook.
+        cell.id = digest if occurrence == 1 else f"{digest}-{occurrence}"
         cell.metadata.pop("lines_to_next_cell", None)
     return nbformat.writes(notebook)
 
