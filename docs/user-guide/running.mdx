@@ -499,7 +499,7 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- CSV path (SDK): `.with_data_source("data.csv")` -- read with every cell as text; for non-CSV formats, load into a DataFrame first
+- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`; a CSV is read with every cell as text
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
 
 ### Column types
