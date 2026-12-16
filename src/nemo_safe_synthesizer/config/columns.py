@@ -527,7 +527,11 @@ def merge_column_settings(
     """Return ``current`` with each column ``update`` names changed field by field.
 
     A field set in ``update`` replaces that field of the column; the column's other fields, and the
-    columns ``update`` doesn't name, keep their settings in ``current``.
+    columns ``update`` doesn't name, keep their settings in ``current``. When ``update`` changes a
+    column's ``value_type`` or ``pattern``, the fields written in the old type go back to ``auto``,
+    unless ``update`` sets them too, so they are inferred again: the allowed values
+    (``ALLOWED_VALUE_FIELDS``), and the ``pattern`` when the value type changed. The column's
+    entity type and flags are kept.
 
     Raises:
         ParameterError: If a merged column's settings are a banned combination.
@@ -536,8 +540,23 @@ def merge_column_settings(
     for name, settings in update.items():
         base = current.get(name)
         values = base.model_dump(exclude_unset=True) if base is not None else {}
-        merged[name] = ColumnSettings.model_validate({**values, **settings.model_dump(exclude_unset=True)})
+        given = settings.model_dump(exclude_unset=True)
+        if base is not None:
+            stale = (
+                ("pattern", *ALLOWED_VALUE_FIELDS)
+                if _changes(base, given, "value_type")
+                else ALLOWED_VALUE_FIELDS
+                if _changes(base, given, "pattern")
+                else ()
+            )
+            values.update({field: AUTO_STR for field in stale if field not in given})
+        merged[name] = ColumnSettings.model_validate({**values, **given})
     return merged
+
+
+def _changes(base: ColumnSettings, given: Mapping[str, object], field: str) -> bool:
+    """Return whether ``given`` sets ``field`` to something other than ``base`` holds."""
+    return field in given and given[field] != getattr(base, field)
 
 
 def normalize_column_settings(raw: Mapping[object, object]) -> dict[str, object]:
