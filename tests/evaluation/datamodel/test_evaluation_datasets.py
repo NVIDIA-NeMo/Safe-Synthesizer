@@ -10,6 +10,7 @@ from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
+from nemo_safe_synthesizer.evaluation.statistics.stats import count_memorized_lines
 
 from ..conftest import profiled_evaluation_datasets
 
@@ -162,3 +163,11 @@ def test_get_columns_of_type(fixture_training_df):
     assert dataset.get_text_columns() == ["other", "text"]
 
 
+def test_memorized_lines_join_columns_whose_copies_differ_in_kind():
+    # Datetimes against their text, and whole numbers against floats.
+    training = pd.DataFrame({"when": pd.to_datetime(["2024-01-01", "2024-01-02"]), "count": [1, 2], "name": ["a", "b"]})
+    synthetic = pd.DataFrame({"when": ["2024-01-01", "2024-01-02"], "count": [1.0, 2.0], "name": ["a", "b"]})
+
+    # A datetime never equals its text, so no row matches; the count no longer raises.
+    assert count_memorized_lines(training, synthetic) == 0
+    assert count_memorized_lines(training.drop(columns="when"), synthetic.drop(columns="when")) == 2
