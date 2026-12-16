@@ -38,8 +38,8 @@ UINT64_MAX = 2**64 - 1
 # A day inside pandas' datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
 DATETIME_MIN = datetime(1677, 9, 22)
 DATETIME_MAX = datetime(2262, 4, 10)
-
-_TIME_ONLY_DATE = date(1900, 1, 1)
+# The date pandas and ``strptime`` give a time of day read without one.
+PLACEHOLDER_DATE = date(1900, 1, 1)
 
 # A two-digit year (``%y``) reads 00 to 68 as 2000 to 2068 and 69 to 99 as 1969 to 1999, as Python
 # does, so a column written with one holds only dates in these years.
@@ -395,7 +395,7 @@ def parse_date_bound(text: str, pattern: str | None, *, keep_offset: bool = Fals
     values, unless ``keep_offset`` is true.
     """
     if pattern is not None and not pattern_has_date(pattern):
-        parsers = [lambda: datetime.combine(_TIME_ONLY_DATE, time_of_day.fromisoformat(text))]
+        parsers = [lambda: datetime.combine(PLACEHOLDER_DATE, time_of_day.fromisoformat(text))]
     else:
         parsers = [lambda: datetime.fromisoformat(text)]
     if pattern is not None:
