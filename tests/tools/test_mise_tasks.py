@@ -20,6 +20,7 @@ QUALITY_TASKS = {
     "check:license:headers",
     "check:lint",
     "check:lock",
+    "check:notebooks",
     "check:tasks",
     "check:type",
     "format",
