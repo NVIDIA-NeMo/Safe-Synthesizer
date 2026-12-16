@@ -1320,6 +1320,29 @@ class TestKnownValueMatching:
         assert replacement != 1234567
         assert result.dataframe.at[0, "notes"] == f"closed account {replacement:,} today"
 
+    def test_long_whole_number_replacement_keeps_every_digit_in_free_text(self) -> None:
+        # The plan's 18-digit pattern writes IDs longer than Float64 holds exactly.
+        typed, profile = read_columns(pd.DataFrame({"account": ["1,234,567"]}), from_text=True)
+        dataframe = pd.DataFrame({"account": typed["account"], "notes": ["closed account 1,234,567 today"]})
+        plan = _plan(
+            _target("account", EntityType.UNIQUE_IDENTIFIER, pattern="#" * 18), _target("notes", EntityType.FREE_TEXT)
+        )
+
+        result = ReplacementExecutor(
+            plan,
+            _RecordingGenerator(),
+            group_column=None,
+            base_seed=42,
+            free_text_detector=_StaticDetector([]),
+            find_and_replace=True,
+            number_writers={"account": partial(profile["account"].write_numbers, locale=None)},
+        ).execute(dataframe)
+
+        replacement = int(str(result.dataframe.at[0, "account"]))
+        assert len(str(replacement)) == 18
+        # Through a float, the notes would get a rounded copy, such as 123,456,789,012,345,680.
+        assert result.dataframe.at[0, "notes"] == f"closed account {replacement:,} today"
+
     @pytest.mark.parametrize("original", [" Kenneth", "Kenneth "])
     def test_structured_value_with_surrounding_spaces_matches_free_text(self, original: str) -> None:
         notes = "kenneth called, then Kenneth left"
