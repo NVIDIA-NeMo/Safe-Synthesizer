@@ -8,6 +8,7 @@ from __future__ import annotations
 from pandas.api.types import is_numeric_dtype
 from typing_extensions import override
 
+from ...config.columns import ValueType
 from ...config.evaluate import TimeSeriesMetricParameters
 from ...config.types import AUTO_STR
 from ...data_processing.timeseries_validation import (
@@ -305,10 +306,13 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
             check_column_has_no_nulls(ctx.data, timestamp_column, role="Timestamp")
         except (DataError, ParameterError):
             return False
-        # The timestamp format comes from the column's resolved settings, so the pass before column
-        # resolution skips this check; the full preflight on the training split runs it.
+        # The timestamp format comes from the column's resolved settings: its value type, and a DATETIME
+        # column's pattern. The pass before column resolution skips this check while either is auto; the
+        # full preflight on the training split runs it.
         settings = ctx.config.data.columns.get(timestamp_column)
-        return settings is not None and settings.value_type != AUTO_STR
+        if settings is None or settings.value_type == AUTO_STR:
+            return False
+        return settings.value_type != ValueType.DATETIME or settings.pattern != AUTO_STR
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
