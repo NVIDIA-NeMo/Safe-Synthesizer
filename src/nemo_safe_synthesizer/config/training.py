@@ -154,6 +154,16 @@ class TrainingHyperparams(Parameters):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_lora_alpha(self) -> Self:
+        """A LoRA alpha of 0 scales the adapter to nothing, and LoftQ's starting weights to inf and NaN."""
+        if self.lora_alpha == 0:
+            raise ParameterError(
+                f"training.lora_alpha_over_r {self.lora_alpha_over_r} times lora_r {self.lora_r} gives a LoRA alpha "
+                "of 0, which leaves nothing to train; raise lora_r or lora_alpha_over_r so their product is at least 1."
+            )
+        return self
+
     num_input_records_to_sample: Annotated[
         AutoIntParam,
         ValueGTZero,
@@ -380,6 +390,11 @@ class TrainingHyperparams(Parameters):
         checks and logged by the training callbacks.
         """
         return self.batch_size * self.gradient_accumulation_steps
+
+    @property
+    def lora_alpha(self) -> int:
+        """The LoRA scaling factor: ``lora_alpha_over_r * lora_r``, rounded down to a whole number."""
+        return int(self.lora_alpha_over_r * self.lora_r)
 
     @property
     def adapter_rank(self) -> int:

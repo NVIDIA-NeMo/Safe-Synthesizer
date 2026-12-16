@@ -349,6 +349,22 @@ class TestBuildBaseFrameworkParams:
         result = backend._build_base_framework_params(model_kwargs)
         assert result["device_map"] == "cuda:1"
 
+    def test_rejects_loftq_on_a_model_split_across_devices(self, mock_get_device_map, backend):
+        """LoftQ's starting weights are untested across devices, so a split model stops before loading."""
+        backend.params.training.quantization = Quantization.BNB_4BIT
+        backend.params.training.peft_implementation = PeftImplementation.LOFTQ
+        mock_get_device_map.return_value = {"model.embed_tokens": 0, "model.layers.0": 0, "lm_head": 1}
+
+        with pytest.raises(ParameterError, match=r"loftq is untested with a model split across devices.*0, 1"):
+            backend._build_base_framework_params({})
+
+        mock_get_device_map.return_value = {"model.embed_tokens": 0, "lm_head": 0}
+        assert backend._build_base_framework_params({})["device_map"] == {"model.embed_tokens": 0, "lm_head": 0}
+
+    def test_lora_may_split_the_model_across_devices(self, mock_get_device_map, backend):
+        mock_get_device_map.return_value = {"model.embed_tokens": 0, "lm_head": 1}
+        assert backend._build_base_framework_params({})["device_map"] == {"model.embed_tokens": 0, "lm_head": 1}
+
     def test_uses_custom_attn_implementation(self, mock_get_device_map, backend):
         """Test that custom attn_implementation from kwargs overrides config."""
         mock_get_device_map.return_value = "auto"

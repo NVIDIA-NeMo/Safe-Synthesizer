@@ -250,6 +250,10 @@ training:
 Because generation loads the unquantized model, the saved LoftQ adapter also
 undoes its starting weights, which makes it rank `2 * lora_r`.
 
+LoftQ is untested with a model split across GPUs, so a run that would split
+the model stops before training; make one GPU visible with
+`CUDA_VISIBLE_DEVICES`, or use `peft_implementation: lora`.
+
 ---
 
 ## Generation
