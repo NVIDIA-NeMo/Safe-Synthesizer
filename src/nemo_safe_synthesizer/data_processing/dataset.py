@@ -75,9 +75,9 @@ def make_json_schema(
 
     A column the dataset profile marks categorical gets an enum of the values in ``df``, so
     generation accepts only values seen in training. Other columns get the JSON type of their
-    value type (``JSON_TYPES``), plus ``null`` when they have blanks, and, without blanks, a
-    numeric range or string length bounds. See https://json-schema.org for the schema
-    specification.
+    value type (``JSON_TYPES``), plus ``null`` when they have blanks, and a numeric range or
+    string length bounds, which constrain only the values that aren't blank. See
+    https://json-schema.org for the schema specification.
 
     The enum and bounds are the allowed values in ``settings`` (``data.columns``), where a run
     measured them on the training split (``column_settings.fill_allowed_values``): a list in
@@ -138,31 +138,28 @@ def _allowed_values(series: pd.Series, column: ColumnSettings | None, profiled: 
 def _typed_schema(series: pd.Series, allowed: Mapping[str, object], value_type: ValueType) -> dict:
     """Return a non-enum column's JSON type, from its value type, with the bounds in ``allowed`` that apply.
 
-    A DATETIME column, written as text, gets length bounds measured on ``series``: its allowed
+    A column with blanks also allows ``null``; its bounds still apply to its other values. A
+    DATETIME column, written as text, gets length bounds measured on ``series``: its allowed
     values are dates, which generation checks against its pattern.
     """
-    col_schema: dict[str, object]
     col_types = list(JSON_TYPES[value_type])
     if series.isna().any():
         col_types.append("null")
-    if set(col_types).issubset(["integer", "number"]):
-        col_schema = {"type": col_types[0]}
+    col_schema: dict[str, object] = {"type": col_types[0] if len(col_types) == 1 else col_types}
+    if value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         for field, keyword in (("min_value", "minimum"), ("max_value", "maximum")):
             if isinstance(allowed[field], int | float) and not isinstance(allowed[field], bool):
                 col_schema[keyword] = float(cast(float, allowed[field]))
-        return col_schema
-    if col_types == ["string"]:
-        col_schema = {"type": "string"}
-        if value_type == ValueType.DATETIME:
-            lengths = series.astype(str).str.len()
+    elif value_type == ValueType.DATETIME:
+        lengths = series.dropna().astype(str).str.len()
+        if not lengths.empty:
             col_schema["minLength"] = round(int(lengths.min()) / STRING_LENGTH_MULTIPLE)
             col_schema["maxLength"] = round(STRING_LENGTH_MULTIPLE * int(lengths.max()))
-            return col_schema
+    elif value_type == ValueType.TEXT:
         for field, keyword in (("min_str_length", "minLength"), ("max_str_length", "maxLength")):
             if allowed[field] is not None:
                 col_schema[keyword] = int(cast(int, allowed[field]))
-        return col_schema
-    return {"type": col_types}
+    return col_schema
 
 
 def computed_allowed_values(values: pd.Series, column: ColumnProfile) -> dict[str, object]:

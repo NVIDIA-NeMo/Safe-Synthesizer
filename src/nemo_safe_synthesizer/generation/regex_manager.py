@@ -268,13 +268,11 @@ def _type_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> 
             # Here we need to make the choice to exclude generating an object
             # if the specification of the object is not give, even though a JSON
             # object that contains an object here would be valid under the specification.
-            # TODO: it appears a list of types can still have additional
-            # constraints like minimum or minLength, but make_json_schema
-            # doesn't emit those right now, would be nice to emit those, but
-            # then the handling here needs to change, alternately we use the
-            # anyOf keyword as at
-            # https://cswr.github.io/JsonSchema/spec/multiple_types/
-            regexes = [_build_regex({"type": t}, whitespace_pattern) for t in instance_type if t != "object"]
+            # Each type keeps the list's other keywords, such as a nullable column's
+            # minimum or maxLength; a keyword constrains only the type it applies to.
+            regexes = [
+                _build_regex({**instance, "type": t}, whitespace_pattern) for t in instance_type if t != "object"
+            ]
             return rf"({'|'.join(regexes)})"
         case x if x in dispatch:
             return dispatch[x](**kwargs)  # ty: ignore[invalid-argument-type] -- kwargs values are correct per-key; ty can't narrow the union through dict unpacking

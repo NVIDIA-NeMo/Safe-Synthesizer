@@ -94,3 +94,20 @@ def test_make_json_schema_takes_bounds_from_numbers_written_as_text():
     schema = make_json_schema(pd.DataFrame({"x": [str(n) for n in [2, 10, 3, 4, 5, 6, 7, 8, 9, 11, 12, 30]]}))
 
     assert schema["properties"]["x"] == {"type": "integer", "minimum": 2.0, "maximum": 30.0}
+
+
+def test_columns_with_blanks_keep_their_bounds_and_allow_null():
+    from nemo_safe_synthesizer.config.columns import ColumnSettings
+
+    df = pd.DataFrame({"age": pd.array([30, 31, None], dtype="Int64"), "code": ["ab", None, "abc"]})
+    settings = {
+        "age": ColumnSettings(categorical=False, max_value=120),
+        "code": ColumnSettings(categorical=False, max_str_length=5),
+    }
+
+    schema = make_json_schema(df, settings=settings)
+
+    assert schema["properties"]["age"] == {"type": ["integer", "null"], "minimum": 30.0, "maximum": 120.0}
+    assert schema["properties"]["code"]["type"] == ["string", "null"]
+    assert schema["properties"]["code"]["maxLength"] == 5
+    assert schema["required"] == []
