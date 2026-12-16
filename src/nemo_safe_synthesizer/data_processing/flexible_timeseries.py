@@ -11,7 +11,8 @@ from ..config.parameters import SafeSynthesizerParameters
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..llm.metadata import FlexibleTimeseriesMetadata
 from .actions.dates import strptime_pattern
-from .timeseries_utils import stable_sort_within_groups, unused_column_name, write_timestamps
+from .dataset_profile import format_datetimes
+from .timeseries_utils import stable_sort_within_groups, unused_column_name
 from .validation import (
     check_column_has_no_nulls,
     check_column_present,
@@ -136,7 +137,7 @@ def prepare_flexible_timeseries_data(
     if timestamps_are_datetimes:
         # Training writes the source timestamps as text, as the input wrote them.
         timestamp_column = data_config.timestamp_column
-        working[timestamp_column] = write_timestamps(working[timestamp_column], source_timestamp_format)
+        working[timestamp_column] = format_datetimes(working[timestamp_column], source_timestamp_format)
 
     _assign_sequence_controls(working, group_column, metadata)
 

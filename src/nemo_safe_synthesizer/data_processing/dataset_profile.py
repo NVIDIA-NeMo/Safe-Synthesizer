@@ -114,7 +114,7 @@ from .number_patterns import (
     detect_number_pattern,
     format_numbers,
 )
-from .record_utils import DATETIME_MAX, DATETIME_MIN, INT64_MAX, INT64_MIN
+from .record_utils import DATETIME_MAX, DATETIME_MIN, INT64_MAX, INT64_MIN, PLACEHOLDER_DATE
 
 __all__ = [
     "DEFAULT_MISSING_TEXT",
@@ -964,10 +964,6 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile, locale: str 
     return result
 
 
-# The date pandas and ``strptime`` give a time of day read without one.
-_PLACEHOLDER_DATE = datetime.date(1900, 1, 1)
-
-
 def _holds_times(values: pd.Series) -> bool:
     """Return whether ``values`` is a column of Python ``time`` values, with missing values allowed."""
     if values.dtype != object:
@@ -980,7 +976,7 @@ def _times_to_datetimes(values: pd.Series) -> pd.Series:
     """Return Python ``time`` values as datetimes on the placeholder date; missing values become ``NaT``."""
     return pd.Series(
         [
-            datetime.datetime.combine(_PLACEHOLDER_DATE, value) if isinstance(value, datetime.time) else pd.NaT
+            datetime.datetime.combine(PLACEHOLDER_DATE, value) if isinstance(value, datetime.time) else pd.NaT
             for value in values
         ],
         index=values.index,
