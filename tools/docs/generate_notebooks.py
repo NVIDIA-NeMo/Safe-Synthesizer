@@ -63,9 +63,15 @@ def main() -> int:
         for path in stale:
             path.write_text(expected[path], encoding="utf-8")
     elif stale:
-        print("Missing or stale notebooks. Regenerate with mise run notebooks:convert.", file=sys.stderr)
+        print("Missing or stale notebooks.", file=sys.stderr)
         for path in stale:
             print(f"  {path.relative_to(ROOT)}", file=sys.stderr)
+        print(
+            "The Jupytext .py files in docs/notebook_source/ are the source of truth.\n"
+            "Move any notebook edits to the corresponding .py file first.\n"
+            "Then run mise run notebooks:convert. It overwrites the generated .ipynb files in docs/tutorials/.",
+            file=sys.stderr,
+        )
     return int(bool(orphaned or (args.check and stale)))
 
 
