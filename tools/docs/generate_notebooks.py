@@ -36,7 +36,7 @@ def render_notebook(source: Path) -> str:
         # Keep IDs unique when identical cells or a hash collision share a digest.
         cell.id = digest if occurrence == 1 else f"{digest}-{occurrence}"
         cell.metadata.pop("lines_to_next_cell", None)
-    return nbformat.writes(notebook)
+    return nbformat.writes(notebook) + "\n"
 
 
 def main() -> int:
