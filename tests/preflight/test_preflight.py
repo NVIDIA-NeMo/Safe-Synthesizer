@@ -1026,6 +1026,16 @@ class TestTimeSeriesDataShapeCheck:
         assert check.enabled(make_ctx(config=self._make_config(), data=df)) is False
         assert check.enabled(make_ctx(config=self._make_config("%Y-%m-%d"), data=df)) is True
 
+    def test_waits_for_a_datetime_timestamp_columns_pattern(self):
+        """A timestamp column set to value_type datetime alone gets its pattern when columns are resolved."""
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
+        datetime_only = self._make_config().model_copy(deep=True)
+        datetime_only.data.columns["ts"] = ColumnSettings(value_type=ValueType.DATETIME)
+        check = TimeSeriesDataShapeCheck()
+
+        assert check.enabled(make_ctx(config=datetime_only, data=df)) is False
+        assert check.enabled(make_ctx(config=self._make_config("elapsed_seconds"), data=df)) is True
+
     def test_missing_timestamp_prerequisite_omits_shape_from_full_preflight(self):
         df = pd.DataFrame({"grp": ["A", "A"], "value": [1, 2]})
         config = self._make_config()
