@@ -78,7 +78,10 @@ command line or through the SDK is resolved against the working directory.
 In the SDK, `with_data(columns=...)` changes only the fields it sets: the
 fields and columns it leaves out keep their current settings, which after
 `plan_columns()` are the ones it resolved. Planning again then uses the
-edited settings as they are.
+edited settings as they are. Changing a column's `value_type` sets its
+`pattern` and allowed values back to `auto`, and changing its `pattern` sets
+its allowed values back, unless the same call sets them; they are then
+inferred again for the new type.
 
 The [Review the PII Replacement Plan](../tutorials/pii-replacement-review.ipynb)
 tutorial walks through this end to end.
