@@ -63,7 +63,11 @@ def naive_train_test_split(
 
 
 def grouped_train_test_split(
-    input_df: pd.DataFrame, test_size: float, group_by: str, random_state: int | None = None
+    input_df: pd.DataFrame,
+    test_size: float,
+    group_by: str,
+    random_state: int | None = None,
+    setting: str = "data.holdout",
 ) -> DataFrameOptionalTuple:
     """Split the input dataframe so that all rows sharing a group stay in the same fold.
 
@@ -76,6 +80,7 @@ def grouped_train_test_split(
         test_size: Fraction of groups to hold out, in ``(0, 1)``.
         group_by: Column name whose values define the groups.
         random_state: Seed for reproducibility.
+        setting: Config setting that ``test_size`` comes from, named in error messages.
 
     Returns:
         Tuple of ``(training_df, test_df)``, or ``(input_df, None)`` if no valid
@@ -88,14 +93,14 @@ def grouped_train_test_split(
         DataError: If the ``group_by`` column contains missing values.
     """
     if not 0 < test_size < 1:
-        raise ParameterError(f"Grouped test_size must be a fraction in (0, 1), got {test_size}.")
+        raise ParameterError(f"{setting} must be a fraction in (0, 1) to split grouped data, got {test_size}.")
     check_groupby_column(input_df, group_by)
     n_groups = input_df[group_by].nunique()
     # GroupShuffleSplit rounds the test groups up and trains on the rest.
     if n_groups - math.ceil(test_size * n_groups) < 1:
         raise ParameterError(
-            f"Holding out {test_size:g} of {n_groups} groups leaves no group for training. "
-            "Use a smaller fraction or data with more groups."
+            f"{setting} of {test_size:g} holds out all {n_groups} groups, which leaves no group for training. "
+            f"Use a smaller {setting} or data with more groups."
         )
 
     splitter = GroupShuffleSplit(test_size=test_size, n_splits=20, random_state=random_state)

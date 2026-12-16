@@ -991,7 +991,7 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
     def _apply_grouped_train_test_split(self, dataset: Dataset) -> None:
         """Split datasets along group boundaries when grouping is enabled.
 
-        With only 1 group, all records go to train and validation is None.
+        With a ``test_size`` of 0 or None, all records go to train and validation is None.
         """
         if len(dataset) == 0:
             self.training_dataset = _maybe_add_row_indices(dataset, self._ROW_INDEX_COLUMN)
@@ -1012,6 +1012,7 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
             group_by=group_column,
             test_size=self.test_size,
             random_state=self.seed,
+            setting="training.validation_ratio",
         )
 
         train_indices = training_df["__record_idx__"].tolist()
@@ -1307,6 +1308,7 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
                 group_by=self.group_by[0],
                 test_size=test_size,
                 random_state=seed,
+                setting="training.validation_ratio",
             )
             train_raw = Dataset.from_pandas(train_raw)
             if isinstance(test_raw, pd.DataFrame):

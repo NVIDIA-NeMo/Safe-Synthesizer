@@ -141,6 +141,14 @@ def test_grouped_train_test_split_rejects_a_fraction_that_leaves_no_training_gro
         grouped_train_test_split(data, test_size=test_size, group_by="group")
 
 
+def test_grouped_train_test_split_names_the_setting_in_errors():
+    data = pd.DataFrame({"group": np.zeros(20), "value": np.arange(20)})
+    with pytest.raises(ParameterError, match=r"^data\.holdout of 0\.05 holds out all 1 groups"):
+        grouped_train_test_split(data, test_size=0.05, group_by="group")
+    with pytest.raises(ParameterError, match=r"^training\.validation_ratio of 0\.1 holds out all 1 groups"):
+        grouped_train_test_split(data, test_size=0.1, group_by="group", setting="training.validation_ratio")
+
+
 def test_raises_on_group_by_holdout_with_bad_column(df):
     holdout = Holdout(SafeSynthesizerParameters.from_params(group_training_examples_by="dne"))
     with pytest.raises(ParameterError, match="Group by column 'dne' not found"):
