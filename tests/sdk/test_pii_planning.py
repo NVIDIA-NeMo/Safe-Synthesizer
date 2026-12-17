@@ -156,11 +156,9 @@ def test_plan_columns_writes_concrete_column_settings_and_a_config_naming_them(t
     assert list(written) == ["email", "sex", "age"]
     for name, fields in written.items():
         assert list(fields) == list(SETTING_FIELDS)
-        # Only a replaced column's allowed values stay auto: real values must not set them.
+        # The allowed values stay auto: a run measures them on its training split, never on the holdout.
         auto = {field for field, value in fields.items() if value == AUTO_STR}
-        assert auto == (set(ALLOWED_VALUE_FIELDS) if fields["replace"] else set()), name
-    assert written["sex"]["enum_values"] == ["F", "M"]
-    assert (written["age"]["min_value"], written["age"]["max_value"]) == (20, 39)
+        assert auto == set(ALLOWED_VALUE_FIELDS), name
 
     config_text = output_path.read_text()
     assert config_text.startswith("schema_version: 4\n")
@@ -228,18 +226,17 @@ def test_with_data_columns_after_planning_changes_only_the_fields_it_sets(tmp_pa
     assert second["age"].model_copy(update={"evaluate_quality": first["age"].evaluate_quality}) == first["age"]
 
 
-def test_changing_only_the_value_type_after_planning_infers_the_columns_bounds_again(tmp_path: Path) -> None:
+def test_changing_only_the_value_type_after_planning_sets_the_columns_bounds_back_to_auto(tmp_path: Path) -> None:
     dataframe = pd.DataFrame({"code": [str(1000 + i) for i in range(20)], "age": range(20, 40)})
-    nss = SafeSynthesizer(config=_config({"code": {"value_type": "text"}}), save_path=tmp_path)
+    nss = SafeSynthesizer(config=_config({"code": {"value_type": "text", "max_str_length": 6}}), save_path=tmp_path)
     first = nss.with_data_source(dataframe).plan_columns()
     assert (first["code"].value_type, first["code"].max_str_length) == (ValueType.TEXT, 6)
 
-    # The planned text lengths would bound an integer column; the merge sets them back to auto.
+    # A text length would bound an integer column; the merge sets it back to auto.
     second = nss.with_data(columns={"code": {"value_type": "integer"}}).plan_columns()
 
     assert second["code"].value_type == ValueType.INTEGER
-    assert (second["code"].min_str_length, second["code"].max_str_length) == (None, None)
-    assert (second["code"].min_value, second["code"].max_value) == (1000, 1019)
+    assert second["code"].max_str_length == AUTO_STR
     assert second["code"].entity_type == first["code"].entity_type
 
 

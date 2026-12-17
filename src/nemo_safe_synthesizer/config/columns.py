@@ -10,8 +10,9 @@ wins. So a user lists a column to change one field and writes only that field, f
 ``doctor: {replace: false}`` to keep real doctor names while the column's value type, entity type
 and flags are still inferred.
 
-After a run resolves the settings, every field holds a concrete value, never ``auto``, and the
-resolved settings are written to ``column_settings.yaml`` next to the saved configuration.
+After a full run resolves the settings, every field holds a concrete value, never ``auto``, and the
+resolved settings are written to ``column_settings.yaml`` next to the saved configuration. A
+``--plan-only`` run leaves the allowed values ``auto``: each run measures them on its training split.
 
 Example:
     data:

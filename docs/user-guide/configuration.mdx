@@ -457,7 +457,7 @@ warning, such as `doctor (full_name) is kept, not replaced`.
 on the full input without replacing, training or generating, and writes them to
 `column_settings.yaml` next to a configuration whose `data.columns` names that
 file. Every column is listed with every field written out, so a run of that
-configuration infers nothing and starts no LLM. Edit the file and rerun:
+configuration classifies nothing again and starts no LLM. Edit the file and rerun:
 
 ```bash
 safe-synthesizer run replace-pii --plan-only --data-source patients.csv
@@ -465,11 +465,13 @@ safe-synthesizer run replace-pii --plan-only --data-source patients.csv
 safe-synthesizer run --config safe-synthesizer-artifacts/.../safe-synthesizer-config.yaml --data-source patients.csv
 ```
 
-The allowed values of a replaced column stay `auto` in this file: only the
-fake values replacement writes may set them, and a full run measures them after
-replacement. A full run writes the same two files to its run directory, with
-every field measured. The allowed values and `sampler_values` hold values from
-the data, so keep the file as private as the data.
+The allowed values (`enum_values`, `min_value`, `max_value` and the string
+lengths) stay `auto` in this file unless you set them. A run measures them on
+its training split after replacement, so a value found only in the holdout
+never limits what generation writes. A full run writes the same two files to
+its run directory, with the allowed values it measured. The allowed values and
+`sampler_values` hold values from the data, so keep the file as private as the
+data.
 
 ### `replace_pii: null`
 
