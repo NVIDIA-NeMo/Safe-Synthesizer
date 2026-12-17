@@ -31,4 +31,4 @@ Sean T. Yang, Nina Xu, Marjan Emadi, Alexa Haushalter, Aaron Gonzales, Matthew K
 
 SoftBank Corp.
 
-[Press release, March 2026] [[Link](https://www.softbank.jp/en/corp/news/press/sbkk/2026/20260317_01/)]
+[SoftBank press release, March 2026](https://www.softbank.jp/en/corp/news/press/sbkk/2026/20260317_01/)
