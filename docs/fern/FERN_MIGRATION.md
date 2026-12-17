@@ -16,7 +16,7 @@ for how to run and use Fern.
 5. PR to generate API reference pages and include them in the docs.
    Include [SDGR-110](https://linear.app/nvidia/issue/SDGR-110/replace-sphinx-roles-in-docstrings-when-docs-move-to-fern)
    to replace Sphinx roles in docstrings or convert them to links in the API generator.
-6. PR to improve notebook handling and rendering.
+6. DONE in [notebook authoring (#862)](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/862) and [Fern notebook rendering (#863)](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/863) - Improve and consolidate notebook rendering.
 7. PR to configure production publishing and release versioning.
 8. Make Fern docs public by requesting publication in `cdd-fern`.
 9. Update links to the approved `nvidia.docs` location, including repository
