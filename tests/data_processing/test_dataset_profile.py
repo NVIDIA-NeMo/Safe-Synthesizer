@@ -131,6 +131,21 @@ class TestValueTypeRules:
         assert _read_one(["13/02/2024", "01/03/2024"])[1:] == (ValueType.DATETIME, "%d/%m/%Y")
 
     @pytest.mark.parametrize(
+        ("values", "pattern"),
+        [
+            (["11:25:00", "23:05:00", "07:45:00"], "%H:%M:%S"),
+            (["9:05", "13:45"], "%-H:%M"),
+            (["9:05 AM", "1:45 PM"], "%-I:%M %p"),
+            (["11:25:00.123456", "01:00:00.000000"], "%H:%M:%S.%f"),
+            (["12:34", "75:20"], None),  # minutes past 59 hours: not a time of day
+            (["11:25:00", "2024-01-02"], None),
+        ],
+    )
+    def test_times_without_a_date_get_a_time_only_pattern(self, values: list[str], pattern: str | None) -> None:
+        value_type = ValueType.TEXT if pattern is None else ValueType.DATETIME
+        assert _read_one(values)[1:] == (value_type, pattern)
+
+    @pytest.mark.parametrize(
         ("values", "locale", "value_type", "pattern"),
         [
             (["1/2/1980", "12/25/1980", "3/14/1975"], None, ValueType.DATETIME, "%-m/%-d/%Y"),
@@ -382,6 +397,16 @@ class TestRoundTrips:
         text = pd.DataFrame({"day": ["1/2/1980", "12/25/1980", ""], "at": ["1/2/1980 9:05", "3/14/1975 13:45", ""]})
         df, types = read_columns(text, from_text=True)
         assert types["day"].pattern == "%-m/%-d/%Y"
+        assert format_for_output(df, types).to_csv(index=False) == text.to_csv(index=False)
+
+    def test_times_are_given_to_users_as_times_and_written_as_the_input_wrote_them(self) -> None:
+        text = pd.DataFrame({"t": ["9:05", "13:45", ""], "day": ["2024-01-02", "2024-01-03", ""]})
+        df, types = read_columns(text, from_text=True)
+        assert types["t"].is_time_only() and not types["day"].is_time_only()
+        restored = restore_input_dtypes(df, types)
+        assert restored["t"].tolist() == [datetime.time(9, 5), datetime.time(13, 45), None]
+        assert restored["day"].tolist()[0] == pd.Timestamp("2024-01-02")
+        assert format_for_output(restored, types).to_csv(index=False) == text.to_csv(index=False)
         assert format_for_output(df, types).to_csv(index=False) == text.to_csv(index=False)
 
     def test_a_set_unpadded_pattern_reads_and_writes_values(self) -> None:

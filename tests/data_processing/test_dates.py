@@ -10,6 +10,7 @@ import pytest
 
 from nemo_safe_synthesizer.data_processing.actions.dates import (
     fit_and_transform_dates,
+    pattern_has_date,
     strftime_extra,
     strptime_extra,
     strptime_pattern,
@@ -29,6 +30,21 @@ from nemo_safe_synthesizer.data_processing.actions.dates import (
 def test_unpadded_directives_write_numbers_without_a_leading_zero(value: datetime, fmt: str, text: str) -> None:
     assert strftime_extra(value, fmt) == text
     assert strptime_extra(text, fmt) == value
+
+
+@pytest.mark.parametrize(
+    ("fmt", "has_date"),
+    [
+        ("%H:%M:%S", False),
+        ("%-I:%M %p", False),
+        ("%%d %H:%M", False),  # "%%" is a literal "%"
+        ("%Y-%m-%d", True),
+        ("%-m/%-d %H:%M", True),
+        ("%b %e", True),
+    ],
+)
+def test_pattern_has_date(fmt: str, has_date: bool) -> None:
+    assert pattern_has_date(fmt) is has_date
 
 
 def test_strptime_pattern_reads_unpadded_directives_and_iso_offsets_with_standard_ones() -> None:
