@@ -21,7 +21,7 @@ class ColumnClassificationParameters(Parameters):
     depends on, and how dependency values map to the PII sampler's values. It runs whether PII
     replacement is on or off, because the entity types also decide which columns are categorical and
     which the quality metrics score. It doesn't run when ``use_llm`` is false, when every column it
-    could classify (any but decimal, nested, empty and time-of-day columns) has its entity type set
+    could classify (any but decimal, JSON, empty and time-of-day columns) has its entity type set
     in ``data.columns``, or in a ``--validate`` run.
 
     Without an endpoint, NSS runs the model in a managed local vLLM server. An OpenAI-compatible

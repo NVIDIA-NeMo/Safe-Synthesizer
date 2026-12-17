@@ -463,7 +463,7 @@ class InferenceModelCheck(ConfigCheck):
     ``--plan-only`` writes does. Setting every ``entity_type`` isn't enough: the LLM can still propose
     the pattern of a replaced column, select its dependencies or map sampler values for fields left
     ``auto`` (``ColumnSettings.may_start_llm``). The check runs even when every column left ``auto``
-    is one LLM classification skips (decimal, nested, empty or time-of-day), because it reads the
+    is one LLM classification skips (decimal, JSON, empty or time-of-day), because it reads the
     settings, not the data; ``use_llm: false`` skips it for such data.
     """
 

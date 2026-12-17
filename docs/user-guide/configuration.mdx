@@ -544,7 +544,7 @@ For an ID or free-text column whose `replace` is `auto`, it also decides
 whether its values may contain personal information, and only those columns
 are replaced, so an order number or a column of category labels is kept. A log line
 names the columns it keeps. It skips columns that can only be `other`, which
-are decimal, nested and empty columns and columns of times of day, such as
+are decimal, JSON and empty columns and columns of times of day, such as
 `11:25:00`. It picks only an entity type the column's value type allows: a CSV
 column of numbers can be a phone number, because NSS reads it as text again,
 but an integer column of a DataFrame can't. LLM classification doesn't run when `use_llm` is false, when every
