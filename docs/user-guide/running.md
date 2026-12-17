@@ -530,7 +530,8 @@ Spaces around a number or date, as in a file written with `, ` between fields, a
 
 A date such as `01/02/2024` can be read day first or month first. If every value fits both,
 the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first). *Changes in #861.* The locale's short date format in the Unicode CLDR data decides which. If
+`de_DE` (day first), or the column's `pattern` in `data.columns`, such as `pattern: '%d/%m/%Y'`.
+The locale's short date format in the Unicode CLDR data decides which. If
 that format starts with the year, as `y-MM-dd` does for `en_CA` and `sv_SE`, the locale's longer
 date formats decide instead: `en_CA` is month first and `sv_SE` day first. A locale whose every
 date format starts with the year, such as `ja_JP`, can't tell, and the column stays text. A
