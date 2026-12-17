@@ -415,12 +415,12 @@ column_classification:
 |-------|--------------|--------|
 | `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime` or `empty`; a ZIP code with a leading zero stays `text` |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](/user-guide/customize-pii-replacement#entity-types) |
-| `pattern` | Detected for dates and numbers; proposed by the LLM for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
+| `pattern` | Detected for dates and numbers; inferred for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
 | `categorical` | From the entity type and the counts of distinct values | `true` makes generation keep to `enum_values` and evaluation compare each value's share |
-| `replace` | From the entity type: names, contact details, IDs and free text are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
-| `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates | Whether the quality metrics score the column; `true` on a `datetime` or `nested` column that isn't categorical is an error, because no metric scores those yet |
+| `replace` | From the entity type: names and contact details are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
+| `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` or `nested` column that isn't categorical is an error, because no metric scores those yet |
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
-| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest | On a column others depend on: the PII sampler's values each dataset value stands for |
+| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest of a text column's values | On a column others depend on: the PII sampler's values each dataset value stands for |
 | `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
 | `min_value`, `max_value` | The training range | Bounds of an `integer`, `decimal` or `datetime` column; a date is written in the column's pattern or as ISO 8601, a column of times of day, such as `11:25:00`, takes times, and a two-digit year, as in `23.10.55`, reads 00 to 68 as 2000 to 2068, so a date bound on such a column must fall in 1969 to 2068 |
 | `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value | Length bounds of a `text` column |
@@ -520,13 +520,13 @@ changed field's new place or what replaced it:
 
 `column_classification` sets how Safe Synthesizer decides each column's entity
 type. Rule-based classification always runs; LLM classification then decides
-every column whose `entity_type` is `auto`. It runs whether PII replacement is
-on or off, because entity types also decide which columns are categorical and
-which are scored.
+every column whose `entity_type` is `auto`. *Changes in #865.* It runs whether
+PII replacement is on or off, because entity types also decide which columns
+are categorical and which are scored.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | The rules find few kinds of PII so far; with `false`, set the `entity_type` of PII columns in `data.columns` |
+| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | With `false`, set the `entity_type` of any PII column the rules miss in `data.columns` |
 | `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 

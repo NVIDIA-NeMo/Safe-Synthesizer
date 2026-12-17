@@ -54,7 +54,7 @@ Each column's type is decided once, before the data is split. Generation and eva
 
 - Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced. Otherwise, replaced columns, unique identifiers, free text, and empty columns never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - Numeric: other whole-number and decimal columns. The metrics compare histograms.
-- Free text: text columns that the PII replacement plan marks as free text, or whose values average more than two spaces. The text metrics score them. *Changes in #867.*
+- Free text: text columns whose entity type is `free_text`. The text metrics score them. *Changes in #867.*
 
 By default, the quality metrics don't score:
 
@@ -63,7 +63,7 @@ By default, the quality metrics don't score:
 - other text columns, such as names, codes, and short labels with too many distinct values to be categorical; *Changes in #867.*
 - date and time columns that aren't categorical.
 
-The privacy metrics still use these columns. Without PII replacement, no column is marked as an identifier, so a column of numeric IDs is scored as numeric. *Changes in #865.*
+The privacy metrics still use these columns.
 
 ### Column Correlation Stability
 
