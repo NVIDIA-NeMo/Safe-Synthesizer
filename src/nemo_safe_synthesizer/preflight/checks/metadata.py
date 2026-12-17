@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing_extensions import override
 
-from ...config.columns import ValueType
 from ...data_processing.timeseries_utils import timestamps_as_text
 from ..base import IssueCollector, MetadataCheck
 from ..types import MetadataView
@@ -64,17 +63,7 @@ class TokenBudgetCheck(MetadataCheck):
         if max_new_tokens is None:
             return
 
-        # NESTED columns hold JSON text; training writes them as JSON arrays and objects.
-        profile = ctx.dataset_profile
-        json_columns = [] if profile is None else [c.name for c in profile.columns if c.value_type == ValueType.NESTED]
-        check_sampled_record_budget(
-            collector,
-            data,
-            metadata,
-            max_new_tokens,
-            sample_size_limit=self.token_sample_size,
-            json_columns=json_columns,
-        )
+        check_sampled_record_budget(collector, data, metadata, max_new_tokens, sample_size_limit=self.token_sample_size)
 
         # Only run the per-group budget when group-by is configured AND the
         # column is actually present (GroupbyColumnCheck may have flagged
@@ -93,5 +82,4 @@ class TokenBudgetCheck(MetadataCheck):
                 metadata,
                 max_new_tokens,
                 top_n=self.top_groups_to_check,
-                json_columns=json_columns,
             )

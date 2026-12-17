@@ -21,7 +21,6 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     extract_records_from_jsonl_string,
     is_safe_for_float_conversion,
     records_to_dataframe,
-    records_to_jsonl,
 )
 from nemo_safe_synthesizer.data_processing.records.json_record import flatten
 from nemo_safe_synthesizer.data_processing.records.json_types import is_json_object, is_json_value
@@ -591,13 +590,3 @@ def test_extract_and_validate_timeseries_records_missing_timestamp():
     assert len(result.invalid_records) == 1
     assert len(result.errors) == 1
     assert "Missing 'timestamp'" in result.errors[0][0]
-
-
-@pytest.mark.unit
-def test_records_to_jsonl_writes_json_columns_as_arrays_and_objects():
-    records = pd.DataFrame({"tags": ['["a",1]', '{"k":"v"}', None], "n": [1, 2, 3]})
-    assert records_to_jsonl(records, json_columns=["tags"]).splitlines() == [
-        '{"tags":["a",1],"n":1}',
-        '{"tags":{"k":"v"},"n":2}',
-        '{"tags":null,"n":3}',
-    ]

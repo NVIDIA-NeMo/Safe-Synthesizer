@@ -9,7 +9,6 @@ handling) and deriving JSON schemas used for validating generated records.
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from contextlib import suppress
 
 import numpy as np
@@ -109,11 +108,7 @@ def check_enum_type(
     return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]} if is_enum else None
 
 
-def make_json_schema(
-    df: pd.DataFrame,
-    string_length_multiple: float = STRING_LENGTH_MULTIPLE,
-    nested_columns: Collection[str] = (),
-) -> dict:
+def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LENGTH_MULTIPLE) -> dict:
     """Generate a JSON schema from the given DataFrame.
 
     Inspects each column to determine its JSON type, numeric range, string
@@ -125,8 +120,6 @@ def make_json_schema(
         string_length_multiple: Multiplier applied to observed string lengths
             to set ``minLength`` (divided) and ``maxLength`` (multiplied)
             bounds in the schema.
-        nested_columns: NESTED columns, holding lists and dicts. They get only their JSON
-            types, array or object, with no enum or other bounds.
 
     Returns:
         A dictionary representing the JSON schema with ``type``, ``properties``,
@@ -136,7 +129,7 @@ def make_json_schema(
 
     for col in df.columns:
         series = df[col]
-        col_schema = {} if col in nested_columns else (check_enum_type(series) or {})
+        col_schema = check_enum_type(series) or {}
 
         if not col_schema:
             # Missing values are typed as "null" below; nullable columns would otherwise report pd.NA as a string.

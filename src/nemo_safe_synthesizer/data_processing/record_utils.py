@@ -14,7 +14,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -605,15 +605,11 @@ def _valid_utf8(value: object) -> object:
     return value.encode("utf-8", errors="ignore").decode("utf-8") if isinstance(value, str) else value
 
 
-def records_to_jsonl(
-    records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping, json_columns: Collection[str] = ()
-) -> str:
+def records_to_jsonl(records: pd.DataFrame | list[RawRecordMapping] | RawRecordMapping) -> str:
     """Convert list of records to a JSONL string.
 
     Args:
         records: DataFrame, list of records, or dict.
-        json_columns: Columns holding JSON text, such as NESTED columns; their values are written as
-            the JSON arrays and objects the text holds.
 
     Returns:
         The JSONL string.
@@ -626,17 +622,6 @@ def records_to_jsonl(
         frame = pd.DataFrame(records, dtype=object)
     else:
         raise ValueError(f"Unsupported type: {type(records)}")
-    for name in json_columns:
-        if name in frame.columns:
-            frame = frame.assign(
-                **{
-                    name: pd.Series(
-                        [json.loads(value) if isinstance(value, str) else value for value in frame[name]],
-                        index=frame.index,
-                        dtype=object,
-                    )
-                }
-            )
     plain = _plain_jsonl(frame.astype(object))
     return plain if plain is not None else frame.to_json(orient="records", lines=True, force_ascii=False)
 

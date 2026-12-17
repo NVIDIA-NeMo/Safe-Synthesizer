@@ -191,35 +191,50 @@ class TestValueTypeRules:
 
 @pytest.mark.unit
 @pytest.mark.unit
-class TestNested:
-    def test_lists_and_dicts_are_stored_as_json_text(self) -> None:
+class TestJsonText:
+    """Lists and dicts, and JSON text in a CSV, are TEXT holding JSON; ``holds_json`` marks them."""
+
+    def test_lists_and_dicts_are_text_holding_json(self) -> None:
         df = pd.DataFrame({"tags": pd.Series([["a", 1], {"k": "v"}, None, np.array([1, 2])], dtype=object)})
         converted, profile = read_columns(df, from_text=False)
-        assert profile["tags"].value_type == ValueType.NESTED
+        assert profile["tags"].value_type == ValueType.TEXT
+        assert profile["tags"].holds_json
         assert converted["tags"].tolist()[:2] == ['["a",1]', '{"k":"v"}']
         assert converted["tags"].iloc[3] == "[1,2]"
         assert pd.isna(converted["tags"].iloc[2])
 
+    def test_a_jsonl_list_column_is_text_holding_json(self, tmp_path: Path) -> None:
+        path = tmp_path / "people.jsonl"
+        path.write_text('{"tags": ["a", "b"], "n": 1}\n{"tags": {"k": 1}, "n": 2}\n')
+        converted, profile = read_columns(pd.read_json(path, lines=True), from_text=False)
+        assert profile["tags"].value_type == ValueType.TEXT
+        assert profile["tags"].holds_json
+        assert converted["tags"].tolist() == ['["a","b"]', '{"k":1}']
+
+    def test_json_text_in_a_csv_is_text_holding_json(self) -> None:
+        converted, profile = read_columns(pd.DataFrame({"c": ['["a"]', ' {"k": 1}', ""]}), from_text=True)
+        assert profile["c"].value_type == ValueType.TEXT
+        assert profile["c"].holds_json
+        assert converted["c"].tolist()[:2] == ['["a"]', ' {"k": 1}']
+
+    @pytest.mark.parametrize("values", [['["a"]', "plain"], ['["a"]', '"quoted"'], ['["a"]', "[broken"]])
+    def test_json_next_to_other_text_does_not_hold_json(self, values: list[str]) -> None:
+        _, profile = read_columns(pd.DataFrame({"c": values}), from_text=True)
+        assert profile["c"].value_type == ValueType.TEXT
+        assert not profile["c"].holds_json
+
     def test_lists_next_to_other_values_are_text(self) -> None:
         _, profile = read_columns(pd.DataFrame({"m": pd.Series([[1], "x", None], dtype=object)}), from_text=False)
         assert profile["m"].value_type == ValueType.TEXT
+        assert not profile["m"].holds_json
 
-    def test_json_text_in_a_csv_stays_text(self) -> None:
-        assert _read_one(['["a"]', '{"k": 1}'])[1] == ValueType.TEXT
-
-    def test_generated_values_come_back_as_lists_and_dicts(self) -> None:
+    def test_generated_json_text_stays_text(self) -> None:
         df = pd.DataFrame({"tags": pd.Series([["a"], {"k": "v"}], dtype=object)})
         _, profile = read_columns(df, from_text=False)
-        generated = pd.DataFrame({"tags": [[3, "b"], {"z": None}, None]}, dtype=object)
-        typed = apply_value_types(generated, profile)
-        assert typed["tags"].tolist()[:2] == ['[3,"b"]', '{"z":null}']
-        assert restore_input_dtypes(typed, profile)["tags"].tolist()[:2] == [[3, "b"], {"z": None}]
-
-    def test_the_synthetic_csv_writes_lists_and_dicts_as_json(self) -> None:
-        df = pd.DataFrame({"tags": pd.Series([["a"], {"k": "v"}], dtype=object)})
-        _, profile = read_columns(df, from_text=False)
-        restored = restore_input_dtypes(apply_value_types(df, profile), profile)
-        assert format_for_output(restored, profile)["tags"].tolist() == ['["a"]', '{"k":"v"}']
+        generated = pd.DataFrame({"tags": ['[3,"b"]', '{"z":null}', None]}, dtype=object)
+        restored = restore_input_dtypes(apply_value_types(generated, profile), profile)
+        assert restored["tags"].tolist()[:2] == ['[3,"b"]', '{"z":null}']
+        assert format_for_output(restored, profile)["tags"].tolist()[:2] == ['[3,"b"]', '{"z":null}']
 
 
 @pytest.mark.unit
@@ -527,7 +542,11 @@ class TestProfileShape:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
         changed = profile.model_copy(
             update={
-                "columns": [profile["c"].model_copy(update={"entity_type": EntityType.GENDER, "categorical": True})]
+                "columns": [
+                    profile["c"].model_copy(
+                        update={"entity_type": EntityType.GENDER, "categorical": True, "holds_json": True}
+                    )
+                ]
             }
         )
         (stored,) = changed.stored_form().values()
@@ -845,11 +864,3 @@ def test_decimals_below_float_range_stay_text() -> None:
     converted, profile = read_columns(pd.DataFrame({"x": [tiny, "0.5"]}), from_text=True)
     assert profile["x"].value_type != ValueType.DECIMAL
     assert converted["x"].tolist()[0] == tiny
-
-
-def test_nested_columns_get_only_their_json_types_in_the_schema() -> None:
-    """200 identical lists would look like an enum; a NESTED column gets only its type."""
-    df = pd.DataFrame({"tags": [["a", "b"]] * 200, "meta": [{"a": 1}] * 199 + [None]})
-    schema = make_json_schema(df, nested_columns=["tags", "meta"])
-    assert schema["properties"]["tags"] == {"type": ["array"]}
-    assert sorted(schema["properties"]["meta"]["type"]) == ["null", "object"]

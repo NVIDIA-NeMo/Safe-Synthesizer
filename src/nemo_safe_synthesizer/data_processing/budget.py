@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -66,7 +66,6 @@ def tokenize_records(
     tokenizer: PreTrainedTokenizerBase,
     *,
     exclude_columns: Sequence[str] = (),
-    json_columns: Collection[str] = (),
 ) -> list[list[int]]:
     """Tokenize multiple records using shared JSONL serialization.
 
@@ -77,8 +76,6 @@ def tokenize_records(
         df: DataFrame whose rows represent records to tokenize.
         tokenizer: HuggingFace tokenizer instance.
         exclude_columns: Column names to omit from serialized records.
-        json_columns: Columns holding JSON text, such as NESTED columns, written as the arrays and
-            objects it holds, as the assembler writes them.
 
     Returns:
         List of token-id lists, one per input row.
@@ -90,7 +87,7 @@ def tokenize_records(
     if columns_to_exclude:
         df = df.drop(columns=columns_to_exclude)
 
-    jsonl = records_to_jsonl(df.to_dict(orient="list"), json_columns=json_columns)
+    jsonl = records_to_jsonl(df.to_dict(orient="list"))
     record_texts = [t + "\n" for t in extract_records_from_jsonl_string(jsonl)]
 
     if callable(tokenizer):
