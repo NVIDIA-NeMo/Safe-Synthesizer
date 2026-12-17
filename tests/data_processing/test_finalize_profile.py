@@ -180,6 +180,28 @@ class TestEvaluateQuality:
 
 
 @pytest.mark.unit
+class TestJsonColumns:
+    def test_json_columns_with_few_values_are_categorical_and_scored(self):
+        df = pd.DataFrame({"tags": [["a"], ["b", "c"]] * 50, "meta": [{"k": 1}, {"k": 2}] * 50})
+        _, profile = read_columns(df, from_text=False)
+        finalized = finalize_profile(profile)
+        for name in ("tags", "meta"):
+            assert finalized[name].holds_json
+            assert finalized[name].categorical
+            assert finalized[name].evaluate_quality
+
+    def test_json_columns_that_arent_categorical_arent_scored(self):
+        """These objects average more than 2 spaces, so they are free text, which would otherwise be scored."""
+        df = pd.DataFrame({"meta": [f'{{"id": {i}, "note": "a b c"}}' for i in range(100)]})
+        _, profile = read_columns(df, from_text=True)
+        finalized = finalize_profile(profile)
+        assert finalized["meta"].holds_json
+        assert finalized["meta"].entity_type == EntityType.FREE_TEXT
+        assert not finalized["meta"].categorical
+        assert not finalized["meta"].evaluate_quality
+
+
+@pytest.mark.unit
 class TestEntityTypes:
     def test_without_a_plan_long_text_is_free_text_and_the_rest_other(self):
         profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
