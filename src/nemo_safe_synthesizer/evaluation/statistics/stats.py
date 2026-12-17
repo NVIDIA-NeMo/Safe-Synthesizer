@@ -33,6 +33,8 @@ from dython.nominal import correlation_ratio, theils_u  # noqa
 _DEFAULT_JOB_COUNT = 4
 _DEFAULT_REPLACE_VALUE = 0.0
 UNIQUENESS_THRESHOLD = 0.1
+BLANK_LABEL = "(blank)"
+"""The value every missing value counts as in column distributions, whether it's ``None``, ``NaN`` or ``pd.NA``."""
 
 
 def count_memorized_lines(training_df: pd.DataFrame, synthetic_df: pd.DataFrame) -> int:
@@ -64,6 +66,8 @@ def count_memorized_lines(training_df: pd.DataFrame, synthetic_df: pd.DataFrame)
 def get_categorical_field_distribution(field: pd.Series) -> DistributionDict:
     """Compute the normalized value-count distribution of a categorical column.
 
+    Every missing value counts as ``BLANK_LABEL``, so the share of blanks is compared too.
+
     Args:
         field: Column series to analyze.
 
@@ -72,8 +76,9 @@ def get_categorical_field_distribution(field: pd.Series) -> DistributionDict:
     """
     distribution = {}
     if len(field) > 0:
-        for v in field:
-            distribution[str(v)] = distribution.get(str(v), 0) + 1
+        for v, missing in zip(field, field.isna()):
+            label = BLANK_LABEL if missing else str(v)
+            distribution[label] = distribution.get(label, 0) + 1
         series_len = float(len(field))
         for k in distribution.keys():
             distribution[k] = distribution[k] * 100 / series_len
@@ -125,6 +130,9 @@ def get_numeric_distribution_bins(training: pd.Series, synthetic: pd.Series) -> 
 def get_numeric_field_distribution(field: pd.Series, bins: np.ndarray | pd.IntervalIndex | int) -> DistributionDict:
     """Compute the normalized distribution of a numeric column cut into bins.
 
+    Missing values count in a bin of their own, ``BLANK_LABEL``, as they do in categorical
+    distributions, so the share of blanks is compared too.
+
     Args:
         field: Numeric column series.
         bins: Bin edges (typically from ``get_numeric_distribution_bins``).
@@ -134,6 +142,9 @@ def get_numeric_field_distribution(field: pd.Series, bins: np.ndarray | pd.Inter
     """
     binned_data = pd.cut(field, bins, include_lowest=True)  # ty: ignore[no-matching-overload]
     distribution = {}
+    blanks = int(field.isna().sum())
+    if blanks:
+        distribution[BLANK_LABEL] = blanks
     for d in binned_data:
         if str(d) != "nan":
             distribution[str(d)] = distribution.get(str(d), 0) + 1

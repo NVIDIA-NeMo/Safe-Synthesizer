@@ -94,7 +94,7 @@ We compare the distributional distance between principal components from the tra
 
 ### Column Distribution Stability
 
-This score measures how closely each synthetic column's value distribution matches the corresponding training column using Jensen-Shannon Distance. Lower average JS Distance across columns yields a higher score.
+This score measures how closely each synthetic column's value distribution matches the corresponding training column using Jensen-Shannon Distance. Lower average JS Distance across columns yields a higher score. Blanks count as a value of their own, so a different share of blanks lowers the score. A synthetic column left entirely blank is scored too: it scores close to a training column that is almost all blank, and far from a full one.
 
 ### Text Structure Similarity
 
