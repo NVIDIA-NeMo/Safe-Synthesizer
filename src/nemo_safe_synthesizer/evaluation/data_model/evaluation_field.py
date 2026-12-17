@@ -183,8 +183,10 @@ class EvaluationField(BaseModel):
         Returns:
             A fully populated ``EvaluationField`` with computed distributions
             and stability score. NUMERIC columns compare histograms and CATEGORICAL columns
-            compare each value's share; other columns, and NUMERIC columns whose synthetic copy
-            holds non-numbers, get no distribution.
+            compare each value's share, with blanks as a value of their own, so a synthetic copy
+            that is all blank scores by how full the training copy is. Other columns, NUMERIC
+            columns whose synthetic copy holds non-numbers, and columns with no training values get
+            no distribution.
         """
         training_field_features = describe_values(name, training, field_type)
         synthetic_field_features = describe_values(name, synthetic, field_type)
@@ -192,7 +194,7 @@ class EvaluationField(BaseModel):
         synthetic_distribution = None
         distribution_distance = None
         distribution_stability = None
-        has_values = training_field_features.count > 0 and synthetic_field_features.count > 0
+        has_values = training_field_features.count > 0
         # Generated values that aren't numbers, possible only in DataFrames passed in directly, can't be binned.
         both_numeric = is_numeric_dtype(training) and is_numeric_dtype(synthetic)
 
