@@ -511,9 +511,9 @@ When it loads the data, Safe Synthesizer gives each column one of these value ty
 | ---------- | ------ |
 | empty | Every value is missing. |
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
-| decimal | Plain decimal numbers with at most 15 significant digits. Values are written back with the column's most decimal places. For example, `12.5` in a column with `12.50` is written back as `12.50`. |
-| datetime | Dates, date-times or times of day in one format, such as `2024-01-15`, `1/2/1980` or `11:25:00`. Each value must be written back exactly as it appeared. |
-| text | Anything else, such as names, free text and ZIP codes like `02054`. Lists and dicts from JSONL or Parquet become JSON text, such as `["a","b"]`. The synthetic data has them as text. |
+| decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
+| datetime | Dates, date-times or times of day that one format reads and writes back exactly, such as `2024-01-15`, `1/2/1980` or `11:25:00`. NSS never guesses all-digit values such as `20240115` as dates; setting the column's `pattern` in `data.columns`, such as `pattern: '%Y%m%d'`, reads them as dates. |
+| text | Anything else, such as ZIP codes like `02054`, names and free text. Lists and dicts, as JSONL and Parquet inputs hold them, become JSON text, such as `["a","b"]`, as a CSV column of JSON text is; the synthetic data has that text. |
 
 Values from a CSV are written back as they appeared. For example, `02054` stays `02054`, and
 an integer column with blanks is not written as `12345.0`. Empty cells count as missing. So do
