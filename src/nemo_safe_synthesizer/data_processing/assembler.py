@@ -8,7 +8,7 @@ import os
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Collection, Generator, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -271,6 +271,7 @@ class TrainingExampleAssembler(ABC):
         test_size: int | None = None,
         cache_file_path: str | Path | None = None,
         seed: int | None = None,  # TODO: probably should include with metadata!
+        json_columns: Collection[str] = (),
         *args,
         **kwargs,
     ):
@@ -294,6 +295,8 @@ class TrainingExampleAssembler(ABC):
         self.test_size = test_size
         self.keep_columns = keep_columns or []
         self.seed = seed
+        # NESTED columns hold JSON text; records hold the JSON arrays and objects it stands for.
+        self.json_columns = tuple(json_columns)
         self._window_rng = None
 
         self.schema_prompt = utils.create_schema_prompt(
@@ -432,6 +435,7 @@ class TrainingExampleAssembler(ABC):
     def _convert_records_to_jsonl(
         records: dict[str, list],
         exclude_columns: Sequence[str] | None = None,
+        json_columns: Collection[str] = (),
     ) -> dict[str, list[str]]:
         """Convert columnar records to JSONL and return newline-terminated strings.
 
@@ -439,6 +443,7 @@ class TrainingExampleAssembler(ABC):
             records: Dictionary of column names to list of values.
             exclude_columns: Column names to exclude from JSONL output (e.g.,
                 internal columns like the pseudo-group column).
+            json_columns: Columns holding JSON text, written as the arrays and objects it holds.
 
         Returns:
             Dictionary with a single ``text`` key mapping to a list of
@@ -446,7 +451,7 @@ class TrainingExampleAssembler(ABC):
         """
         if exclude_columns:
             records = {k: v for k, v in records.items() if k not in exclude_columns}
-        jsonl = records_to_jsonl(records)
+        jsonl = records_to_jsonl(records, json_columns=json_columns)
         return {"text": [f"{r}\n" for r in extract_records_from_jsonl_string(jsonl)]}
 
     def _apply_train_test_split(self, dataset: Dataset) -> None:
@@ -483,6 +488,7 @@ class TrainingExampleAssembler(ABC):
         record_jsonl = self._convert_records_to_jsonl(
             dict(records),
             exclude_columns=DEFAULT_EXCLUDE_COLUMNS,
+            json_columns=self.json_columns,
         )
         tokenized = self.tokenizer(record_jsonl["text"], add_special_tokens=False)
 

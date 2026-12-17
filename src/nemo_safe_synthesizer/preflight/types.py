@@ -238,3 +238,5 @@ class MetadataView:
     config: SafeSynthesizerParameters
     data: pd.DataFrame
     metadata: ModelMetadata
+    dataset_profile: DatasetProfile | None = None
+    """The dataset profile made at load, as in ``PreflightContext.dataset_profile``."""
