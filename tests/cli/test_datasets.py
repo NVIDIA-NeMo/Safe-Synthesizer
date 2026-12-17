@@ -13,6 +13,7 @@ import pytest
 
 from nemo_safe_synthesizer.cli import datasets as datasets_module
 from nemo_safe_synthesizer.cli.datasets import DatasetInfo, DatasetRegistry, file_extension
+from nemo_safe_synthesizer.errors import ParameterError
 
 
 class TestDatasetInfo:
@@ -239,19 +240,14 @@ class TestDatasetInfo:
         assert len(result) == 2
 
     def test_fetch_csv_source_text_keeps_cells_as_written(self, tmp_path: Path):
-        """Test the text read keeps zero padding, blanks, and placeholders while the typed read applies load_args."""
+        """Test the text read keeps zero padding, blanks, and placeholders, with the parsing load_args applied."""
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("zip;count;note\n02054;7;N/A\n10001;;None\n")
 
-        info = DatasetInfo(
-            name="test",
-            url=str(csv_file),
-            load_args={"sep": ";", "dtype": {"zip": int}, "na_values": ["N/A"]},
-        )
+        info = DatasetInfo(name="test", url=str(csv_file), load_args={"sep": ";", "na_values": ["N/A"]})
         source = info.fetch_csv_source()
 
         assert source is not None
-        assert source.read()["zip"].tolist() == [2054, 10001]
         assert source.read_text().to_dict("list") == {
             "zip": ["02054", "10001"],
             "count": ["7", ""],
@@ -259,7 +255,7 @@ class TestDatasetInfo:
         }
 
     def test_fetch_csv_source_reads_the_file_once(self, tmp_path: Path):
-        """Test the typed and text reads parse the bytes read by fetch_csv_source, not the file's later content."""
+        """Test the text read parses the bytes read by fetch_csv_source, not the file's later content."""
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("zip\n02054\n")
 
@@ -267,8 +263,17 @@ class TestDatasetInfo:
         csv_file.write_text("zip\n99999\n")
 
         assert source is not None
-        assert source.read()["zip"].tolist() == [2054]
         assert source.read_text()["zip"].tolist() == ["02054"]
+
+    def test_fetch_csv_source_rejects_load_args_that_type_values(self, tmp_path: Path):
+        """Test a dataset's load_args can't make pandas type the file; data.columns sets types."""
+        csv_file = tmp_path / "test.csv"
+        csv_file.write_text("zip\n02054\n")
+
+        info = DatasetInfo(name="test", url=str(csv_file), load_args={"dtype": {"zip": int}})
+
+        with pytest.raises(ParameterError, match="value_type in data.columns"):
+            info.fetch_csv_source()
 
     def test_fetch_csv_source_skips_typed_formats(self, tmp_path: Path):
         """Test fetch_csv_source returns None for formats that keep their own types."""

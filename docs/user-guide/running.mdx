@@ -586,7 +586,7 @@ dtype's range, such as `700` in an `int8` column, or with a blank in an `int64` 
 or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and
 `False` while Safe Synthesizer works with them, and booleans again in the synthetic data. Its date columns are written as
 `2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
-text. Fractions of a second are kept to the microsecond; nanoseconds are dropped. To have every column typed by these rules, load it with `pd.read_csv(path, dtype=str)`.
+text. Fractions of a second are kept to the microsecond; nanoseconds are dropped. To have every column typed by these rules, pass the CSV file's path instead of a DataFrame, and set a column's type with `value_type` in `data.columns`.
 A pandas `category` column
 is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
 it as `category` again.

@@ -167,17 +167,18 @@ class DatasetInfo(BaseModel):
             raise
 
     def fetch_csv_source(self) -> CsvSource | None:
-        """Read a CSV or TXT dataset's bytes once, so its typed and text forms parse the same content.
+        """Read a CSV or TXT dataset's bytes once, to be parsed as text.
 
-        ``fetch`` infers column types, which changes how some cells are written back out:
-        ``"02054"`` becomes the integer ``2054``, an integer column with blanks becomes float so
-        ``"7"`` is written as ``"7.0"``, and ``"N/A"`` becomes an empty cell. Callers that write
-        unchanged cells back out use ``CsvSource.read_text`` to keep them exactly as they appeared,
-        parsed from the same bytes as ``CsvSource.read`` even if the file changes later.
+        ``CsvSource.read_text`` keeps every cell as the file wrote it, such as ``"02054"`` and
+        ``"N/A"``, where ``fetch`` would type the columns; value type detection types each column
+        from that text, and unchanged cells are written back out exactly as they appeared.
 
         Returns:
             The file's bytes with this dataset's ``load_args``, or ``None`` for formats other
             than CSV and TXT.
+
+        Raises:
+            ParameterError: If ``load_args`` has an option that makes pandas type values; see ``CsvSource.load``.
         """
         url = self.get_url()
         if file_extension(url) not in {"csv", "txt"}:

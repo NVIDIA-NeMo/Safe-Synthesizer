@@ -10,21 +10,51 @@ import httpx
 import pytest
 
 from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
-from nemo_safe_synthesizer.errors import DataError
+from nemo_safe_synthesizer.errors import DataError, ParameterError
 
 _CSV = "zip,note\n02054,N/A\n10001,\n"
 
 
 @pytest.mark.unit
 class TestCsvSource:
-    def test_typed_and_text_reads_parse_the_same_bytes(self, tmp_path: Path) -> None:
+    def test_text_read_parses_the_bytes_read_at_load(self, tmp_path: Path) -> None:
         path = tmp_path / "input.csv"
         path.write_text(_CSV)
 
         source = CsvSource.load(str(path))
         path.write_text("zip,note\n1,changed\n")
 
-        assert source.read()["zip"].tolist() == [2054, 10001]
+        assert source.read_text().to_dict("list") == {"zip": ["02054", "10001"], "note": ["N/A", ""]}
+
+    @pytest.mark.parametrize(
+        ("option", "value", "replacement"),
+        [
+            ("dtype", {"zip": int}, "value_type in data.columns"),
+            ("converters", {"zip": int}, "value_type in data.columns"),
+            ("parse_dates", ["visit"], "value_type: datetime, and its pattern"),
+            ("true_values", ["yes"], "value_type in data.columns"),
+            ("false_values", ["no"], "value_type in data.columns"),
+            ("decimal", ",", "data.locale"),
+            ("thousands", ".", "data.locale"),
+        ],
+    )
+    def test_options_that_type_values_are_rejected(
+        self, tmp_path: Path, option: str, value: object, replacement: str
+    ) -> None:
+        path = tmp_path / "input.csv"
+        path.write_text(_CSV)
+
+        with pytest.raises(ParameterError, match=rf"\['{option}'\] aren't supported") as error:
+            CsvSource.load(str(path), {option: value})
+
+        assert f"{option}: Set " in str(error.value) and replacement in str(error.value)
+
+    def test_missing_value_and_parsing_options_are_kept(self, tmp_path: Path) -> None:
+        path = tmp_path / "input.csv"
+        path.write_text(_CSV.replace(",", ";"))
+
+        source = CsvSource.load(str(path), {"sep": ";", "na_values": ["N/A"], "keep_default_na": False})
+
         assert source.read_text().to_dict("list") == {"zip": ["02054", "10001"], "note": ["N/A", ""]}
 
     def test_memory_map_is_ignored_when_parsing_retained_bytes(self, tmp_path: Path) -> None:
@@ -33,7 +63,6 @@ class TestCsvSource:
 
         source = CsvSource.load(str(path), {"memory_map": True})
 
-        assert source.read()["zip"].tolist() == [2054, 10001]
         assert source.read_text()["zip"].tolist() == ["02054", "10001"]
 
     def test_compression_is_inferred_from_the_file_name(self, tmp_path: Path) -> None:
@@ -66,7 +95,6 @@ class TestCsvSource:
             "https://example.test/data/input.csv.gz?version=2", {"storage_options": {"Authorization": "token"}}
         )
 
-        assert source.read()["zip"].tolist() == [2054, 10001]
         assert source.read_text()["zip"].tolist() == ["02054", "10001"]
         assert [request.headers["Authorization"] for request in requests] == ["token"]
 
