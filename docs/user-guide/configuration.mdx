@@ -190,7 +190,7 @@ using LoRA (Low-Rank Adaptation).
 | `training.rope_scaling_factor` | `"auto"` | Scale the base model's context window via RoPE (`"auto"` or int) | Leave at `"auto"` |
 | `training.validation_ratio` | `0.0` | Fraction of training data held out for validation loss monitoring | Leave at 0.0 unless you specifically want to monitor validation loss |
 | `training.max_vram_fraction` | `0.8` | Fraction of total GPU VRAM to allocate for training. Must be in [0, 1] | Lower if other GPU consumers are active on the same device |
-| `training.use_shuffled_order` | `false` | Train with each record's columns in a random order so the model can fill in a record from any columns | Set to `true` when you plan to run conditional generation with this model. See [Shuffled column order](#shuffled-column-order) |
+| `training.use_shuffled_order` | `false` | Train with each record's columns in a random order, redrawn for every pass over the data | Leave at `false`. See [Shuffled column order](#shuffled-column-order) |
 
 <Note title="validation_ratio vs holdout">
 `training.validation_ratio` splits the training data to monitor
@@ -252,11 +252,9 @@ non-BNB schemes.
 
 ### Shuffled column order
 
-Set `training.use_shuffled_order: true` when you plan to run conditional
-generation with the trained model. Training then writes each record's columns
-in a random order, and every pass over the data draws new orders. The model
-learns to fill in a record from whichever columns you provide at generation
-time. The orders are seeded by `data.random_state`.
+Set `training.use_shuffled_order: true` to train with each record's columns
+in a random order. Every pass over the training data draws new orders, seeded
+by `data.random_state`. The default, `false`, keeps the dataset's column order.
 
 ```yaml
 training:
@@ -267,14 +265,8 @@ data:
 
 Time-series training keeps the group and timestamp columns at the start of
 every record. In flexible time-series mode, the end-of-sequence marker column
-stays at the end of every record.
-
-The trained model records whether it was trained with shuffled column order
-in `model_metadata.json`, next to the adapter. Generation reads this record
-from the trained model, so changing `training.use_shuffled_order` in a later
-generation-only run has no effect. Models trained before this setting existed,
-or trained with it set to `false`, need retraining before conditional
-generation. Ordinary generation works with all of these models.
+stays at the end of every record. Generation works the same way for models
+trained with either setting.
 
 ---
 

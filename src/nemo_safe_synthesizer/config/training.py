@@ -398,9 +398,8 @@ class TrainingHyperparams(Parameters):
         Field(
             title="use_shuffled_order",
             description=(
-                "Set to true when you plan to run conditional generation with this model. Training then "
-                "writes each record's columns in a random order, so the model learns to fill in a record "
-                "from whichever columns you provide at generation time."
+                "Train with each record's columns in a random order, drawn again for every pass over the "
+                "data and seeded by ``data.random_state``. When false, records keep the dataset's column order."
             ),
         ),
     ] = False
