@@ -443,7 +443,7 @@ type that doesn't fit the value type is handled as the table says.
 | `evaluate_quality: true` on a `datetime` column that isn't categorical | No quality metric scores these columns yet; metrics for dates are planned |
 | `enum_values` with `replace: true` | The listed values would be real data in the generation schema |
 | `enum_values` with `categorical: false` | `enum_values` makes a column categorical |
-| An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth and dates may be `datetime` if the values have a date, not only a time of day. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |
+| An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth may be `datetime` if the values have a date, not only a time of day. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |
 | `replace: true` with an entity type replacement can't generate, such as `gender` or `other` | Set the entity type to what the column holds |
 | `pattern` on a `text` column whose entity type takes none | Set an entity type that does, such as `unique_identifier` for an ID mask |
 | `depends_on` or `sampler_values` on an entity type that doesn't use them | Only names and emails depend on other columns; only gender, ethnicity, names and organizations condition them |

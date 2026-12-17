@@ -115,8 +115,8 @@ def columns_to_read_as_text(
 
     Only a column whose value type was read from the text of the cells (``from_text``) and left
     ``auto`` qualifies, such as a CSV column of phone numbers read as INTEGER, or a column of times
-    of day, such as ``11:25:00``, classified as ``date``. Classification never
-    turns text into a number or a date. A typed DataFrame or Parquet column, or a ``value_type`` the
+    of day, such as ``11:25:00``, classified as ``date_of_birth``. Classification never turns text
+    into a number or a date. A typed DataFrame or Parquet column, or a ``value_type`` the
     user set, stays as it is, and ``resolve_column_settings`` reports the conflict.
 
     Pass the columns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
@@ -134,13 +134,10 @@ def columns_to_read_as_text(
 
 
 def _fits(column: ColumnProfile, entity_type: EntityType) -> bool:
-    """Return whether a column's value type can hold ``entity_type``; a time of day is never a date."""
+    """Return whether a column's value type can hold ``entity_type``; a time of day is never a date of birth."""
     if column.value_type not in ENTITY_VALUE_TYPES[entity_type]:
         return False
-    return not (column.is_time_only() and entity_type in _DATE_ENTITY_TYPES)
-
-
-_DATE_ENTITY_TYPES = frozenset({EntityType.DATE_OF_BIRTH, EntityType.DATE})
+    return not (column.is_time_only() and entity_type == EntityType.DATE_OF_BIRTH)
 
 
 def _entity_type(column: ColumnProfile, user: ColumnSettings, classification: Classification) -> EntityType:
