@@ -570,8 +570,8 @@ def finalize_profile(
 
     The decisions read only the profile, which holds no data values.
 
-    ``evaluate_quality`` is false for EMPTY columns, identifier-like columns (see
-    ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
+    ``evaluate_quality`` is false for EMPTY columns, JSON columns (``holds_json``) that aren't
+    categorical, identifier-like columns (see ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are neither categorical nor free text, and
     DATETIME columns that aren't categorical; true otherwise. Replacement plays no part.
     The TEXT rule changes in #867.
 
@@ -698,6 +698,8 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
 def _evaluate_quality(column: ColumnProfile) -> bool:
     """Return whether the quality metrics score a column; see ``finalize_profile`` for the rules."""
     if column.value_type == ValueType.EMPTY or column.entity_type in IDENTIFIER_ENTITY_TYPES:
+        return False
+    if column.holds_json and not column.categorical:
         return False
     if column.value_type == ValueType.TEXT:
         return column.categorical or column.entity_type == EntityType.FREE_TEXT
