@@ -284,8 +284,8 @@ ENTITIES: tuple[Entity, ...] = (
         action=EntityAction.REPLACE,
         can_condition=False,
         description=(
-            "An identifier that refers to a specific person or their records. "
-            "Identifiers of products, places, or events, and row numbers, are not this type."
+            "An identifier of a person or a record, such as a patient, account, order or transaction number. A "
+            "government-issued number is national_id instead. Row numbers are not this type."
         ),
         pattern_syntax=PatternSyntax.CHARACTER_MASK,
     ),
@@ -294,7 +294,10 @@ ENTITIES: tuple[Entity, ...] = (
         EntityType.FREE_TEXT,
         action=EntityAction.REPLACE_IN_TEXT,
         can_condition=False,
-        description="Free-form text, such as notes or comments, that may mention personal details.",
+        description=(
+            "Text of several words that no other entity type fits, such as notes, comments, reviews, titles or "
+            "product descriptions, with or without personal details. A column repeating a few labels is other."
+        ),
     ),
     # Identify-only and may condition replacements.
     Entity(
