@@ -528,10 +528,16 @@ an integer column with blanks is not written as `12345.0`. Empty cells count as 
 the strings `pd.read_csv` treats as missing, such as `N/A`, `NA`, `None` and `nan`. Spaces
 around a number or date are ignored, so a file written with `, ` between fields reads correctly.
 
-A date such as `01/02/2024` can be read day first or month first. If every value in a column
-could be either, the column stays text. To read it as dates, set `data.locale`: `en_US` reads
-month first and `de_DE` day first. *Changes in #861.* If a column's dates have different UTC
-offsets, it also stays text.
+A date such as `01/02/2024` can be read day first or month first. If every value fits both,
+the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
+`de_DE` (day first), or the column's `pattern` in `data.columns`, such as `pattern: '%d/%m/%Y'`.
+The locale's short date format in the Unicode CLDR data decides which. If
+that format starts with the year, as `y-MM-dd` does for `en_CA` and `sv_SE`, the locale's longer
+date formats decide instead: `en_CA` is month first and `sv_SE` day first. A locale whose every
+date format starts with the year, such as `ja_JP`, can't tell, and the column stays text. A
+column whose dates have different UTC offsets is kept as text. In a column with one offset, a
+generated date with another offset is written with the column's, so `09:00Z` becomes
+`14:00+05:00`.
 
 PII replacement never changes a column's type. A date column stays a date column, written in
 its own format. A replaced integer ID's `pattern` must be a mask of digits, such as `######`;
