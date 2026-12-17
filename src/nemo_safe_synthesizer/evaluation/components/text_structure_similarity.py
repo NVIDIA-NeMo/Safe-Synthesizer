@@ -171,7 +171,14 @@ class TextStructureSimilarity(Component):
 
     @staticmethod
     def _count_duplicate_lines(training: pd.Series, synthetic: pd.Series) -> int:
-        return len(pd.merge(pd.DataFrame(training), pd.DataFrame(synthetic), how="inner"))
+        """Count the (training, synthetic) pairs of equal values, as an inner join of the two would.
+
+        Counting from each value's frequency avoids building the pairs: a name that appears 20,000
+        times in each copy makes 400 million of them.
+        """
+        training_counts = training.value_counts()
+        synthetic_counts = synthetic.value_counts().reindex(training_counts.index, fill_value=0)
+        return int((training_counts * synthetic_counts).sum())
 
     @staticmethod
     def _get_text_statistics(text: pd.Series) -> TextDataSetStatistics:
