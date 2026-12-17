@@ -183,7 +183,9 @@ class EvaluationField(BaseModel):
         Returns:
             A fully populated ``EvaluationField`` with computed distributions
             and stability score. NUMERIC columns compare histograms and CATEGORICAL columns
-            compare each value's share; other columns get no distribution.
+            compare each value's share, with blanks as a value of their own, so a synthetic copy
+            that is all blank scores by how full the training copy is. Other columns, and columns
+            with no training values, get no distribution.
         """
         training_field_features = describe_values(name, training, field_type)
         synthetic_field_features = describe_values(name, synthetic, field_type)
@@ -191,7 +193,7 @@ class EvaluationField(BaseModel):
         synthetic_distribution = None
         distribution_distance = None
         distribution_stability = None
-        has_values = training_field_features.count > 0 and synthetic_field_features.count > 0
+        has_values = training_field_features.count > 0
 
         # TODO Synthesizer only, but not making conditional until more new config/control is baked up.
         if field_type == FieldType.NUMERIC and has_values:

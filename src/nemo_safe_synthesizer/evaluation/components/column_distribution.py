@@ -56,19 +56,13 @@ class ColumnDistribution(Component):
     ) -> ColumnDistribution:
         """Compute column distribution stability from the evaluation dataset."""
         tabular_columns = set(evaluation_datasets.get_tabular_columns())
-        # A column with no values in either copy, such as one the generated records always left
-        # blank, gets no distance, so it is neither scored nor averaged.
-        scored_fields = [
-            f
-            for f in evaluation_datasets.evaluation_fields
-            if f.name in tabular_columns and f.distribution_distance is not None
-        ]
-        if scored_fields:
-            average_divergence = EvaluationField.get_average_divergence(scored_fields)
+        tabular_fields = [f for f in evaluation_datasets.evaluation_fields if f.name in tabular_columns]
+        if tabular_fields:
+            average_divergence = EvaluationField.get_average_divergence(tabular_fields)
             score = EvaluationField.get_field_distribution_stability(average_divergence)
             return ColumnDistribution(
                 score=score,
-                scored_columns=[str(f.name) for f in scored_fields],
+                scored_columns=[str(f.name) for f in tabular_fields],
                 column_statistics=evaluation_datasets.column_statistics,
                 evaluation_fields=evaluation_datasets.evaluation_fields,
             )
