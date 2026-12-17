@@ -56,7 +56,7 @@ Each column gets one type. Generation and evaluation both use it, so a column's 
 
 - Categorical: the column has few distinct values for its size. With n non-blank values, it has at most √n distinct values. At most ∛n of them appear only once. A replaced column is never categorical. A column stored as pandas `category` in the input always is. Otherwise, unique identifiers, free text, and empty columns never are. Gender, ethnic background, state, and country columns always are. Generation uses only values seen in training. The metrics compare how often each value appears.
 - Numeric: other whole-number and decimal columns. The metrics compare histograms.
-- Free text: text columns that hold sentences or longer text, or that the PII replacement plan marks as free text. The text metrics score them. *Changes in #867.*
+- Free text: text columns whose entity type is `free_text`. The text metrics score them. *Changes in #867.*
 
 By default, the quality metrics don't score:
 
@@ -65,7 +65,7 @@ By default, the quality metrics don't score:
 - other text columns that aren't categorical, like names and codes; *Changes in #867.*
 - date and time columns that aren't categorical.
 
-The privacy metrics still use these columns. Identifier columns are found only when PII replacement runs. Without it, a column of numeric IDs is scored as numeric. *Changes in #865.*
+The privacy metrics still use these columns.
 
 ### Column Correlation Stability
 
