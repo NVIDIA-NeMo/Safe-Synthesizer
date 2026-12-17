@@ -500,8 +500,14 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`; a CSV is read with every cell as text
+- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`; a CSV is read with every cell as text, and a JSON file without type guessing, so a ZIP code such as `"02054"` stays text in both
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
+
+Load options that would make pandas guess column types are rejected, because they change other
+columns too: `dtype`, `converters`, `parse_dates`, `true_values`, `false_values`, `decimal` and
+`thousands` for a CSV, and `dtype`, `dtype_backend`, `convert_dates`, `keep_default_dates` and
+`date_unit` for JSON. Set a column's type with `value_type`, and its date format with `pattern`, in
+`data.columns`, and number separators with `data.locale`.
 
 ### Column types
 
