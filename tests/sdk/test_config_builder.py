@@ -266,6 +266,8 @@ def test_typed_file_paths_are_read_with_their_own_reader(tmp_path, file_name, wr
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["visits"].tolist() == [3, 4]
+    # JSON is read without type guessing too, so the ZIP code keeps its leading zero in every format.
+    assert builder._data_source["zip"].tolist() == ["02054", "10001"]
     assert builder._data_source_csv is None
 
 
