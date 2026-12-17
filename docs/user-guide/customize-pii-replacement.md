@@ -468,7 +468,7 @@ replacement is on or off, and its settings are in the top-level
 `column_classification` section. Classification doesn't run when
 `column_classification.use_llm` is false, when every column it could
 classify has its entity type set in `data.columns` (it can't classify decimal,
-nested, empty and time-of-day columns), or in a `--validate` run. With PII
+JSON, empty and time-of-day columns), or in a `--validate` run. With PII
 replacement on, value mapping can still start the LLM when every such column is
 set: for example, when a replaced column depends on a `gender` column whose
 `sampler_values` is `auto` and which holds a value the sampler doesn't know,

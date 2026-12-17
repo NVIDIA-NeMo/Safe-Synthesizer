@@ -435,6 +435,25 @@ class TestResolveColumns:
             assert resolved.settings[name].entity_type is EntityType.OTHER
         assert resolved.settings["birth_time"].value_type == ValueType.DATETIME
 
+    def test_a_json_column_is_not_sent_to_the_llm_and_stays_other(self) -> None:
+        # JSON text has spaces, so without the skip the LLM could call it free_text.
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "name": ["Ada", "Grace", "Alan"],
+                    "tags": ['["admin", "staff"]', '["guest"]', '{"role": "staff"}'],
+                }
+            ),
+            from_text=True,
+        )
+        classifier = ScriptedClassifier({"name": EntityType.FIRST_NAME, "tags": EntityType.FREE_TEXT})
+
+        resolved = resolve_columns(dataframe, profile, _config(), enhancer=classifier)
+
+        assert profile["tags"].holds_json
+        assert classifier.inputs[0].classify == {"name"}
+        assert resolved.settings["tags"].entity_type is EntityType.OTHER
+
     def test_a_debug_log_names_who_decided_each_entity_type(self, caplog: pytest.LogCaptureFixture) -> None:
         dataframe = pd.DataFrame(
             {
