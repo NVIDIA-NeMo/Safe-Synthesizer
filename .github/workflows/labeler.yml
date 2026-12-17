@@ -14,9 +14,8 @@
 
 # ---------------------------------------------------------------------------
 # Auto-applies area:* labels to PRs based on the files changed, using the
-# rules in .github/labeler.yml. Runs on pull_request_target so it can write
-# labels on PRs opened from forks; it only reads PR metadata (no checkout of
-# untrusted PR code).
+# rules in .github/labeler.yml. Skips fork and Dependabot PRs, whose token
+# cannot write labels.
 #
 # sync-labels is false: labels are additive only. Maintainers can add,
 # remove, or override area:* labels manually without the action undoing
@@ -26,7 +25,7 @@
 name: PR labeler
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -40,6 +39,9 @@ concurrency:
 jobs:
   label:
     name: Apply area labels
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0

@@ -226,15 +226,15 @@ PR titles must follow [Conventional Commits](https://www.conventionalcommits.org
 - `revert:` - Reverts
 - `cp:` - Cherry-picks
 
-### DCO Assistant
+### DCO
 
-Contributors must sign the Developer Certificate of Origin. Sign by adding to commit messages:
+The [DCO GitHub App](https://github.com/apps/dco) checks that every commit in a PR carries a Developer Certificate of Origin sign-off:
 
 ```text
 Signed-off-by: Your Name <your.email@example.com>
 ```
 
-Or comment on the PR: `I have read the DCO Document and I hereby sign the DCO`
+Add it with `git commit --signoff`. The sign-off email must match the commit author's email. To fix commits already pushed, see [Re-signing existing commits](../../CONTRIBUTING.md#re-signing-existing-commits).
 
 ### Secrets Detector
 

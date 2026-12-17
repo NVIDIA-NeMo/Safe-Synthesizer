@@ -405,6 +405,38 @@ class TestInitializeModelRef:
         assert mock_vllm.call_args.kwargs["hf_overrides"] is None
         assert mock_vllm.call_args.kwargs["trust_remote_code"] is True
 
+    @pytest.mark.parametrize(("configured_seed", "expected_engine_seed"), [(None, 0), (42, 42)])
+    def test_initialize_passes_engine_seed_to_vllm(
+        self,
+        base_params,
+        mock_model_metadata,
+        mock_schema,
+        mock_workdir,
+        fixture_cached_nvidia_snapshot,
+        configured_seed,
+        expected_engine_seed,
+    ):
+        """Engine RNG seed is passed once at vLLM init (defaulting to 0 when unset)."""
+        cache_root, _ = fixture_cached_nvidia_snapshot
+        base_params.training.pretrained_model = "nvidia/Nemotron-Mini-4B-Instruct"
+        base_params.generation.seed = configured_seed
+        backend = create_backend(base_params, mock_model_metadata, mock_schema, mock_workdir)
+        mock_llm = MagicMock()
+        mock_llm.get_tokenizer.return_value = MagicMock()
+
+        with (
+            patch(
+                "nemo_safe_synthesizer.generation.vllm_backend.ModelRef._default_hf_cache_root",
+                return_value=cache_root,
+            ),
+            patch("nemo_safe_synthesizer.generation.vllm_backend.vLLM", return_value=mock_llm) as mock_vllm,
+            patch("nemo_safe_synthesizer.generation.vllm_backend.get_max_vram", return_value={0: 0.8}),
+            patch("nemo_safe_synthesizer.generation.vllm_backend.create_processor", return_value=MagicMock()),
+        ):
+            backend.initialize()
+
+        assert mock_vllm.call_args.kwargs["seed"] == expected_engine_seed
+
     def test_initialize_passes_rope_hf_overrides_for_extended_context(
         self,
         base_params,
