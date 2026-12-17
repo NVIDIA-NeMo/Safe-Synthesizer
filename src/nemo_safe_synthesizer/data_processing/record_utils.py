@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from ..observability import get_logger
-from .actions.dates import strptime_pattern
+from .actions.dates import pattern_has_date, strptime_pattern
 from .records.json_types import JsonSchema, JsonValue, is_json_object
 
 RECORD_REGEX_PATTERN = r"{.+?}(?:\r?\n|$)"
@@ -316,9 +316,7 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
 
     # If the format includes date components, return epoch seconds.
     # Otherwise, return seconds since midnight (for time-only formats).
-    date_tokens = ("%Y", "%y", "%m", "%b", "%B", "%d", "%j", "%U", "%W", "%V", "%x", "%c")
-    has_date = any(tok in time_format for tok in date_tokens)
-    if has_date:
+    if pattern_has_date(time_format):
         # Honor timezone if present; otherwise treat naive datetime as UTC.
         if dt.tzinfo is not None:
             return int(dt.timestamp())
@@ -514,12 +512,7 @@ def extract_and_validate_timeseries_records(
 
     # Allow rollover only for time-only formats (no date components)
     # If time_format is "elapsed_seconds", treat as time-only (allow rollover)
-    date_tokens = ("%Y", "%y", "%m", "%b", "%B", "%d", "%j", "%U", "%W", "%V", "%x", "%c")
-    if time_format == "elapsed_seconds":
-        allow_rollover = True
-    else:
-        has_date = any(tok in time_format for tok in date_tokens)
-        allow_rollover = not has_date
+    allow_rollover = time_format == "elapsed_seconds" or not pattern_has_date(time_format)
 
     all_json_records = list(extract_records_from_jsonl_string(jsonl_string))
     cascade_error = ("Invalid due to previous record error", "TimeSeries")
