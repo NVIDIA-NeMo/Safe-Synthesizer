@@ -690,6 +690,13 @@ class TestReplacementGenerator:
         assert re.fullmatch(expected, replacement), replacement
         assert replacement != original
 
+    def test_birth_date_with_an_unpadded_pattern_is_written_unpadded(self) -> None:
+        replacement = birth_dates.shift_birth_date("1/2/1980", "%-m/%-d/%Y", Random(0), locale="en_US")
+
+        assert replacement is not None
+        assert re.fullmatch(r"[1-9]\d?/[1-9]\d?/19[78]\d", replacement), replacement
+        assert re.fullmatch(r"[1-9]\d?/[1-9]\d?/\d{4}", birth_dates.random_birth_date("%-m/%-d/%Y", Random(0)))
+
     @pytest.mark.parametrize("pattern", ["%Y-%m-%d %z", "%Y-%m-%dT%H:%M:%S%z", "%d %b %Y %Z"])
     def test_unparseable_birth_date_fallback_keeps_a_timezone_pattern(self, pattern: str) -> None:
         replacement = _faker_generator().generate(_request(EntityType.DATE_OF_BIRTH, "unknown", pattern=pattern))
