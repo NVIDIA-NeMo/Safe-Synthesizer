@@ -678,6 +678,13 @@ rejects a configuration mismatch. The CLI may need
 network access to resolve its configured version. Local validation does not
 prove that a hosted build will succeed or that every page renders correctly.
 
+Fern check, serve, and preview call `docs:fern:notebooks` before building the
+site. The task runs `tools/docs/export_fern_notebooks.py` with the `docs`
+dependency group and writes gitignored reading pages beside the checked-in
+`docs/tutorials/*.ipynb` files. The export includes Markdown and code cells.
+Use `mise run docs:fern:notebooks -- --check` to compare the existing pages
+against a fresh export in memory.
+
 For a hosted preview, authenticate with `fern login` or set `FERN_TOKEN`, then run:
 
 ```bash
