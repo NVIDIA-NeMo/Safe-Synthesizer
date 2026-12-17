@@ -44,12 +44,12 @@ The command writes two files to a new timestamped run directory under
   names that file, and which records the sampler and seed used. Pass it to a
   later run with `--config`.
 
-Because every field holds a value, a run of that configuration infers nothing
-and starts no LLM. A full pipeline run writes the same two files to its run
-directory. A replaced column's allowed values (`enum_values`, `min_value`,
-`max_value` and the string lengths) stay `auto` after `--plan-only`, because
-only the fake values replacement writes may set them; a full run measures them
-after replacement.
+Because every other field holds a value, a run of that configuration
+classifies nothing again and starts no LLM. The allowed values (`enum_values`,
+`min_value`, `max_value` and the string lengths) stay `auto` after
+`--plan-only` unless you set them: a full run measures them on its training
+split after replacement, so a value found only in the holdout never limits
+generation. A full pipeline run writes the same two files to its run directory.
 
 In the SDK, `plan_columns()` returns every column's settings. When you pass an
 output path, it writes the configuration there and `column_settings.yaml`

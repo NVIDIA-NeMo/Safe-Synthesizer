@@ -26,7 +26,7 @@ of a set and an inferred field that breaks a rule is a configuration error namin
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Set
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NoReturn, cast
@@ -468,27 +468,23 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
 
 
 def fill_allowed_values(
-    df: pd.DataFrame,
-    settings: Mapping[str, ColumnSettings],
-    profile: DatasetProfile,
-    *,
-    skip: Collection[str] = (),
+    df: pd.DataFrame, settings: Mapping[str, ColumnSettings], profile: DatasetProfile
 ) -> dict[str, ColumnSettings]:
     """Return ``settings`` with each allowed-value field the user left ``auto`` measured on ``df``.
 
-    A field the user set is kept. Columns in ``skip``, and columns ``df`` or ``profile`` lacks, keep ``auto``: a
-    ``--plan-only`` run skips the replaced columns, because only the fake values replacement writes
-    may set their allowed values, and those are measured when the data is replaced.
+    A field the user set is kept. Columns ``df`` or ``profile`` lacks keep ``auto``. Only the
+    replaced training split is measured, never the full input: a value found only in the holdout
+    must not constrain generation, and a replaced column's allowed values come from the fake
+    values replacement wrote.
 
     Args:
-        df: The data to measure, such as the replaced training split, in its profile's value types.
+        df: The replaced training split, in its profile's value types.
         settings: Resolved settings, by column name.
         profile: The resolved profile describing ``df``; it gives each column's value type, pattern and ``categorical``.
-        skip: Columns whose allowed values stay ``auto``.
     """
     filled: dict[str, ColumnSettings] = {}
     for name, column in settings.items():
-        if name in skip or name not in df.columns:
+        if name not in df.columns:
             filled[name] = column
             continue
         stored = profile.get(name)

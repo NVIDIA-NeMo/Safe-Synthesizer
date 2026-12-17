@@ -6,15 +6,13 @@
 from __future__ import annotations
 
 import json
-import textwrap
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
 
-from ...config.columns import ALLOWED_VALUE_FIELDS, SETTING_FIELDS
-from ...config.types import AUTO_STR
+from ...config.columns import SETTING_FIELDS
 
 if TYPE_CHECKING:
     from ...config.columns import ColumnSettings
@@ -26,29 +24,24 @@ __all__ = ["save_column_settings", "save_config"]
 _SETTINGS_DOCS_URL = (
     "https://nvidia-nemo.github.io/Safe-Synthesizer/latest/user-guide/configuration/#per-column-settings"
 )
-_COMMENT_WIDTH = 100
 _HEADER = f"""\
-# Column settings for this dataset, as Safe Synthesizer resolved them. Every field holds a value, so a run
-# that reads this file infers nothing and starts no LLM. Edit a field to change how a column is treated:
-# for example, set replace: false to keep a column's real values. A column with a PII entity type and
+# Column settings for this dataset, as Safe Synthesizer resolved them. A run that reads this file
+# classifies nothing again and starts no LLM. Edit a field to change how a column is treated: for
+# example, set replace: false to keep a column's real values. A column with a PII entity type and
 # replace: false gets a preflight warning.
 #
-# The allowed values (enum_values, min_value, max_value, and the string lengths) and sampler_values hold
-# values from the data. Keep this file as private as the data itself.
+# The allowed values (enum_values, min_value, max_value, and the string lengths) left auto are measured
+# by each run on its training split, after replacement. They and sampler_values hold values from the
+# data. Keep this file as private as the data itself.
 #
 # Settings: {_SETTINGS_DOCS_URL}
 """
-_AUTO_ALLOWED_VALUES_COMMENT = (
-    "Allowed values stay auto on a replaced column: only the fake values replacement writes may set "
-    "them, and they are measured when the data is replaced."
-)
 
 
 def save_column_settings(settings: Mapping[str, ColumnSettings], path: str | Path) -> Path:
     """Write resolved column settings as YAML, one entry per column with every field in a fixed order.
 
-    The file starts with a header for a person reviewing it. A column whose allowed values are still
-    ``auto``, such as a replaced column after ``--plan-only``, gets a comment saying why.
+    The file starts with a header for a person reviewing it.
 
     Args:
         settings: Settings by column name, as ``data.columns`` holds them.
@@ -61,8 +54,6 @@ def save_column_settings(settings: Mapping[str, ColumnSettings], path: str | Pat
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     chunks: list[str] = []
     for name, column in settings.items():
-        if any(getattr(column, field) == AUTO_STR for field in ALLOWED_VALUE_FIELDS):
-            chunks.extend(f"# {line}" for line in textwrap.wrap(_AUTO_ALLOWED_VALUES_COMMENT, _COMMENT_WIDTH - 2))
         chunks.append(yaml.safe_dump({name: _settings_document(column)}, sort_keys=False, allow_unicode=True).rstrip())
     settings_path.write_text(_HEADER + "\n" + ("\n".join(chunks) if chunks else "{}") + "\n")
     return settings_path

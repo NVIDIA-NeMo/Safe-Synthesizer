@@ -418,10 +418,6 @@ class TestAllowedValues:
         filled = fill_allowed_values(df, settings, profile)["ts"]
         assert (filled.min_value, filled.max_value) == ("2024-01-01T10:00:00+05:00", "2024-01-20T10:00:00+05:00")
 
-    def test_skipped_columns_stay_auto(self):
-        df, settings, profile = _resolve({"code": [f"c{i:03d}" for i in range(20)]})
-        assert fill_allowed_values(df, settings, profile, skip={"code"})["code"].max_str_length == "auto"
-
 
 class TestGenerationReadsAllowedValues:
     def test_set_bounds_and_enums_replace_the_computed_ones(self):
