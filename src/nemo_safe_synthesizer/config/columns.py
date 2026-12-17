@@ -201,8 +201,8 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Whether the quality metrics score the column. auto scores categorical, number and free_text "
-            "columns, and skips IDs, names, other short text and dates. true on a datetime or nested column "
-            "that isn't categorical is an error: no quality metric scores those columns yet. Changes in #867."
+            "columns, and skips IDs, names, other short text and dates. true on a datetime column that isn't "
+            "categorical is an error: no quality metric scores those columns yet. Changes in #867."
         ),
     )
     depends_on: AutoStrL | list[str] = Field(

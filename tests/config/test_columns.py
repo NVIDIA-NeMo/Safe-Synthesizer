@@ -61,7 +61,6 @@ def test_a_yaml_date_bound_is_kept_as_iso_text():
             {"value_type": "datetime", "categorical": False, "evaluate_quality": True},
             r"doesn't score these columns yet \(date metrics are planned, SDGR-150\)",
         ),
-        ({"value_type": "nested", "categorical": False, "evaluate_quality": True}, "on a nested column"),
     ],
 )
 def test_banned_combinations_set_by_the_user_are_config_errors(fields: dict[str, object], message: str):
