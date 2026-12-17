@@ -302,7 +302,9 @@ class MetadataCheck(PreflightCheck[MetadataView]):
 
     @override
     def _narrow(self, ctx: PreflightContext) -> MetadataView:
-        return MetadataView(config=ctx.config, data=ctx.data, metadata=ctx.metadata)
+        return MetadataView(
+            config=ctx.config, data=ctx.data, metadata=ctx.metadata, dataset_profile=ctx.dataset_profile
+        )
 
 
 class AdvisoryCheck(PreflightCheck[DataFrameView]):
