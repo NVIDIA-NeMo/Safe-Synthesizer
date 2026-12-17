@@ -171,6 +171,10 @@ another column's `depends_on`.
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
+`unique_identifier` covers any ID of a person or a record, such as a patient,
+account, order or transaction number. `free_text` covers all free-form text,
+such as notes and reviews, with or without PII.
+
 There is no entity type for dates: a date column has the `datetime` value type,
 and only `date_of_birth`, which is replaced, is an entity type.
 
