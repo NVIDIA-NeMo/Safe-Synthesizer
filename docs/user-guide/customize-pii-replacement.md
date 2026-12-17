@@ -168,8 +168,11 @@ another column's `depends_on`.
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
 | `free_text` | PII inside the text | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
-| `date`, `city`, `state`, `zipcode`, `country` | Kept | None |
+| `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
+
+There is no entity type for dates: a date column has the `datetime` value type,
+and only `date_of_birth`, which is replaced, is an entity type.
 
 `other` means a column has no known meaning. Phone numbers, national IDs, card
 numbers and ZIP codes are codes, not quantities, so their columns are `text`.

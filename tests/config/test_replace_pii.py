@@ -39,7 +39,7 @@ class TestEntityCatalog:
         assert is_columns_to_replace_type(EntityType.FIRST_NAME)
         assert is_columns_to_replace_type(EntityType.FREE_TEXT)
         assert not is_columns_to_replace_type(EntityType.GENDER)
-        assert not is_columns_to_replace_type(EntityType.DATE)
+        assert not is_columns_to_replace_type(EntityType.OTHER)
 
     def test_conditioners_match_can_condition_flag(self) -> None:
         assert can_condition(EntityType.FIRST_NAME)
