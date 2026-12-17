@@ -112,6 +112,7 @@ out is inferred.
       notes:
         entity_type: free_text         # free text the rules missed
       patient_id:
+        value_type: text               # the mask writes letters, so not integer
         pattern: "PT-######"           # fake IDs follow this mask
   ```
 
