@@ -132,7 +132,6 @@ ENTITY_VALUE_TYPES: Mapping[EntityType, frozenset[ValueType]] = {
     EntityType.IPV6: _TEXT,
     EntityType.UNIQUE_IDENTIFIER: _TEXT_OR_INTEGER,
     EntityType.FREE_TEXT: _TEXT,
-    EntityType.DATE: _TEXT_OR_DATETIME,
     EntityType.GENDER: _TEXT_OR_INTEGER,
     EntityType.ETHNIC_BACKGROUND: _TEXT_OR_INTEGER,
     EntityType.CITY: _TEXT,

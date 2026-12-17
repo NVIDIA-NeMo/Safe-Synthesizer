@@ -96,7 +96,6 @@ class EntityType(StrEnum):
 
     # Identify-only (and often original-value conditioners): discovery may classify
     # these so they are not mistaken for free text / replace targets.
-    DATE = "date"  # generic (non-birth) date
     GENDER = "gender"
     ETHNIC_BACKGROUND = "ethnic_background"
     CITY = "city"
@@ -273,13 +272,6 @@ ENTITIES: tuple[Entity, ...] = (
         action=EntityAction.REPLACE_IN_TEXT,
         can_condition=False,
         description="Free-form text, such as notes or comments, that may mention personal details.",
-    ),
-    # Identify-only.
-    Entity(
-        EntityType.DATE,
-        action=EntityAction.IDENTIFY_ONLY,
-        can_condition=False,
-        description="A date other than a date of birth.",
     ),
     # Identify-only and may condition replacements.
     Entity(
