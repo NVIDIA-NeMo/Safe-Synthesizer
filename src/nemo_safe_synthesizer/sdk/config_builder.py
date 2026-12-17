@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Self, TypeAlias, TypeVar
+from typing import Self, TypeAlias, TypeVar
 
 import pandas as pd
 
@@ -330,7 +330,7 @@ class ConfigBuilder:
         }
         self._nss_config = SafeSynthesizerParameters.model_validate(config_values)
 
-    def _resolve_datasource(self, **kwargs) -> None:
+    def _resolve_datasource(self) -> None:
         """Load the data source and give every column a value type (value type detection).
 
         A CSV path, URL or ``CsvSource`` is read with every cell as text, and each column is
@@ -346,9 +346,6 @@ class ConfigBuilder:
         ``value_type`` or ``pattern`` changed; then the input as given is converted again: a DataFrame
         or typed file from ``_input_frame``, a CSV from its bytes.
 
-        Args:
-            **kwargs: Forwarded to the pandas reader when loading from a path or URL.
-
         Raises:
             ValueError: If ``_data_source`` is not a DataFrame, string, or ``CsvSource``.
         """
@@ -360,7 +357,7 @@ class ConfigBuilder:
         )
         if self._dataset_profile is not None and read_with == self._read_with:
             return
-        frame, missing_values = self._load_input(**kwargs)
+        frame, missing_values = self._load_input()
         if not all(isinstance(column, str) for column in frame.columns):
             # Configurations and PII plans name columns as text, so a column named 0 would never match "0".
             frame = frame.rename(columns=str)
@@ -377,7 +374,7 @@ class ConfigBuilder:
         )
         self._read_with = read_with
 
-    def _load_input(self, **kwargs) -> tuple[pd.DataFrame, MissingText | None]:
+    def _load_input(self) -> tuple[pd.DataFrame, MissingText | None]:
         """Return the input as given, and a CSV's missing texts; see ``_resolve_datasource``.
 
         Raises:
@@ -389,10 +386,10 @@ class ConfigBuilder:
             return _read_csv_text(self._data_source_csv)
         source = self._data_source
         if isinstance(source, str) and file_extension(source) in _TYPED_FILE_EXTENSIONS:
-            source = DatasetInfo(name=source, url=source, load_args=kwargs or None).fetch()
+            source = DatasetInfo(name=source, url=source).fetch()
         elif isinstance(source, str):
             # A file of any other extension is read as CSV.
-            source = CsvSource.load(source, kwargs)
+            source = CsvSource.load(source)
         match source:
             case pd.DataFrame() as frame:
                 return frame, None
@@ -404,17 +401,12 @@ class ConfigBuilder:
 
 
 def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]:
-    """Read a CSV for value type detection: as text with the cells that count as missing, or typed if the user asked.
+    """Read a CSV for value type detection: as text, with the cells that count as missing.
 
-    A load option that tells pandas how to type or read values, such as ``dtype``,
-    ``parse_dates`` or ``decimal=","``, makes pandas type the columns, so the file is then read
-    with it and the result treated like a DataFrame input, with ``None`` for the missing values.
-    A text read would ignore ``decimal`` and ``thousands``, reading ``1,5`` as text. ``na_values``
-    and ``keep_default_na`` set which cells count as missing, and ``na_filter=False`` counts none,
-    as in pandas.
+    ``na_values`` and ``keep_default_na`` set which cells count as missing, and
+    ``na_filter=False`` counts none, as in pandas. ``CsvSource.load`` rejects the options that
+    would make pandas type values.
     """
-    if _asks_for_typed_read(source.load_args):
-        return source.read(), None
     if source.load_args.get("na_filter", True) is False:
         return source.read_text(), MissingText()
     missing_values = missing_text_values(
@@ -422,13 +414,3 @@ def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]
         keep_default_na=bool(source.load_args.get("keep_default_na", True)),
     )
     return source.read_text(), missing_values
-
-
-def _asks_for_typed_read(load_args: Mapping[str, Any]) -> bool:
-    """Return whether CSV load options set how pandas types or reads values, which a text read ignores.
-
-    Removed in #861: CSV load options that make pandas type values are rejected.
-    """
-    if any(option in load_args for option in ("dtype", "converters", "parse_dates", "true_values", "false_values")):
-        return True
-    return load_args.get("decimal", ".") != "." or load_args.get("thousands") is not None

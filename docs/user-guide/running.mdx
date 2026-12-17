@@ -549,34 +549,19 @@ Synthetic values keep the column's number of decimals. For example, `$5` in a co
 A number may have a currency sign or code before or after it, or `%` after it. It may also have
 one word after it, like a unit.
 
-These columns stay text:
-
-- codes like `Q1`, `Room 5` or `12B`
-- columns that mix units, like `5 lbs` and `2 kg`
-- numbers with more than 15 significant digits
-
-`data.locale` sets which characters separate thousands and decimals. Numbers are written back
-with the same characters.
-
-With no locale, `,` separates thousands and `.` starts the decimals. Some values mean different
-numbers in English and German. For example, `1,234` is 1234 in English but 1.234 in German. A
-column of such values stays text unless you set `data.locale`.
-
-With `data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5. Numbers with `.` decimals, like
-`1.5`, then stay text. Leave `data.locale` unset if your file writes numbers the English way, as
-pandas and database exports do.
-
-The locale doesn't affect Parquet number and date columns.
-
-PII replacement keeps a number column's format. The fake values look like the column's other
-values, for example `$4,321.50`.
-
-A DataFrame passed to `.with_data_source(df)` keeps its numeric, date and boolean columns. Only
-its text columns are read with the rules above. The synthetic data has the input's dtypes,
-including `category`. If a generated column has a blank or a value its dtype can't hold, it comes
-back as `Int64` or `Float64`. For example, an `int8` column that gets the value `700` comes back
-as `Int64`. To have every column typed by these rules, load it with
-`pd.read_csv(path, dtype=str)`. *Changes in #861.*
+A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
+only its text columns are read with the rules above. While Safe Synthesizer works with it, its
+numbers are held as pandas `Int64` and `Float64`, as a CSV's are, and the synthetic data has the
+input's dtypes again where they hold the generated values. A column with a value outside its input
+dtype's range, such as `700` in an `int8` column, or with a blank in an `int64` column, stays
+`Int64` or `Float64`. Booleans are labels: a CSV's `yes`/`no`
+or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and
+`False` while Safe Synthesizer works with them, and booleans again in the synthetic data. Its date columns are written as
+`2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
+text. Fractions of a second are kept to the microsecond; nanoseconds are dropped. To have every column typed by these rules, pass the CSV file's path instead of a DataFrame, and set a column's type with `value_type` in `data.columns`.
+A pandas `category` column
+is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
+it as `category` again.
 
 ### Grouping and Ordering
 
