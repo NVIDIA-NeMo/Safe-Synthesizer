@@ -142,9 +142,9 @@ The `ci-checks.yml` workflow runs on pushes to `main`, pull requests targeting `
 
 | Job | mise task | What it checks |
 | --- | --- | --- |
-| Format | `check:format`, `check:lint`, `check:license:headers` | `dprint check` for TOML + `ruff format --check` + `ruff check` + SPDX copyright headers |
+| Format | `check:format`, `check:lint`, `house:check` | TOML, Python and Markdown formatting and lint, shared baseline configuration, and SPDX copyright headers |
 | Format (lock) | `check:lock` | generated CUDA metadata matches `cuda_deps.toml` + `uv.lock` matches `pyproject.toml` |
-| Typecheck | `check:type` | `ty check` (excludes per `pyproject.toml [tool.ty.src]`) |
+| Typecheck | `check:type` | `ty check` (excludes per `ty.toml [src]`) |
 | Paired docs (Format job) | `check:docs:pairs` | Paired MkDocs/Fern pages change together relative to the target branch |
 | End-user Wheel Install | `test:installer`, `build-wheel`, `release:verify-wheel` | Installer dry runs and wheel installation in a clean container |
 | Unit Tests | `test:ci` | pytest with coverage (excludes slow, e2e, gpu, smoke) |

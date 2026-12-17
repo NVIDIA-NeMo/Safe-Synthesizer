@@ -161,7 +161,7 @@ assert_eq "$(printf '%s\n' "${argv[@]}")" "$(printf '%s\n' "${release_expected[@
 # NSS_PYTHON names the interpreter to install into, such as a notebook kernel's sys.executable.
 # It creates no venv and wins over UV_PROJECT_ENVIRONMENT.
 new_log nss-python
-kernel_python="${test_dir}/kernel prefix/bin/python3.12"; mkdir -p "${kernel_python%/*}"
+kernel_python="${test_dir}/kernel prefix/bin/python"; mkdir -p "${kernel_python%/*}"
 printf '#!/usr/bin/env bash\n' > "$kernel_python"; chmod +x "$kernel_python"
 PATH="${fake_bin}:$PATH" CUDA=cpu NSS_PYTHON="$kernel_python" UV_PROJECT_ENVIRONMENT="${test_dir}/unused env" PACKAGE_NAME=test-package CONSTRAINTS_URL=/constraints.txt "$with_overrides_installer" >/dev/null
 assert_eq "$(uv_call_count)" 1
