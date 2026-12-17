@@ -58,7 +58,7 @@ Each column's type is decided once, before the data is split. Generation and eva
 
 By default, the quality metrics don't score:
 
-- empty columns;
+- empty columns, and JSON columns that aren't categorical;
 - identifier-like columns: IDs, phone, national ID, and card numbers, API keys, IP addresses, and dates of birth;
 - other text columns, such as names, codes, and short labels with too many distinct values to be categorical; *Changes in #867.*
 - date and time columns that aren't categorical.
