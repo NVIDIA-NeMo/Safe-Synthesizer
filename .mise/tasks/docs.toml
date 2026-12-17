@@ -38,7 +38,7 @@ run = "fern docs dev"
 ["docs:fern:notebooks"]
 description = "Regenerate Fern tutorial reading pages from notebooks without executing cells."
 run = """
-uv run --frozen --group docs --inexact python tools/docs/export_fern_notebooks.py --notebook-dir docs/tutorials \
+uv run --frozen --group docs python tools/docs/export_fern_notebooks.py --notebook-dir docs/tutorials \
     --notebook-url-prefix https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/docs/tutorials \
     --intro 'Download the tutorial datasets from the same directory.'
 """
