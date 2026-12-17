@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.config import (
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.configurator.parameters import Parameters
+from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.sdk.config_builder import ConfigBuilder
 
@@ -301,16 +302,16 @@ def test_typed_file_extensions_ignore_letter_case(tmp_path):
     assert builder._data_source["zip"].tolist() == ["02054"]
 
 
-def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
+def test_csv_numbers_with_a_decimal_comma_read_through_the_locale(tmp_path):
     path = tmp_path / "prices.csv"
     path.write_text("price;qty\n1,5;1.000\n2,25;20\n")
-    builder = ConfigBuilder().with_data_source(str(path))
+    builder = ConfigBuilder().with_data_source(CsvSource.load(str(path), {"sep": ";"})).with_data(locale="de_DE")
 
-    builder._resolve_datasource(sep=";", decimal=",", thousands=".")
+    builder.resolve()
 
-    assert isinstance(builder._data_source, pd.DataFrame)
-    assert builder._data_source["price"].tolist() == [1.5, 2.25]
-    assert builder._data_source["qty"].tolist() == [1000, 20]
+    assert builder._data_source is not None
+    assert _converted(builder)["price"].tolist() == [1.5, 2.25]
+    assert _converted(builder)["qty"].tolist() == [1000, 20]
 
 
 def _converted(builder: ConfigBuilder) -> pd.DataFrame:
@@ -390,9 +391,9 @@ def test_resolved_column_settings_survive_a_config_rebuild(tmp_path):
 def test_csv_na_filter_false_keeps_empty_cells_as_values(tmp_path):
     path = tmp_path / "notes.csv"
     path.write_text("note,n\nhello,1\n,2\n")
-    builder = ConfigBuilder().with_data_source(str(path))
+    builder = ConfigBuilder().with_data_source(CsvSource.load(str(path), {"na_filter": False}))
 
-    builder._resolve_datasource(na_filter=False)
+    builder._resolve_datasource()
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["note"].tolist() == ["hello", ""]
