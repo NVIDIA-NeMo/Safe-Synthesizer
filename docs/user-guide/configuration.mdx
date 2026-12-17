@@ -389,6 +389,7 @@ data:
     amount_billed:
       pattern: "$#,##0.00"         # write generated amounts as $1,234.50
     patient_id:
+      value_type: text             # the mask writes letters, so not integer
       entity_type: unique_identifier
       pattern: "PT-######"         # fake IDs follow this mask
     full_name:
