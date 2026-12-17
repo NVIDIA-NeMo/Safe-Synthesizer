@@ -393,6 +393,18 @@ class TrainingHyperparams(Parameters):
         ),
     ] = "sdpa"
 
+    use_shuffled_order: Annotated[
+        bool,
+        Field(
+            title="use_shuffled_order",
+            description=(
+                "Set to true when you plan to run conditional generation with this model. Training then "
+                "writes each record's columns in a random order, so the model learns to fill in a record "
+                "from whichever columns you provide at generation time."
+            ),
+        ),
+    ] = False
+
     @property
     def effective_batch_size(self) -> int:
         """Effective batch size = ``batch_size * gradient_accumulation_steps``.

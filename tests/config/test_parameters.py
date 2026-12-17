@@ -160,6 +160,13 @@ def test_replace_pii_unknown_non_v2_field_uses_generic_error():
         SafeSynthesizerParameters.model_validate({"replace_pii": {"foo": 1}})
 
 
+def test_shuffled_training_order_is_opt_in():
+    assert SafeSynthesizerParameters().training.use_shuffled_order is False
+    assert SafeSynthesizerParameters.from_params(use_shuffled_order=True).training.use_shuffled_order is True
+    yaml_config = SafeSynthesizerParameters.from_yaml_str("training:\n  use_shuffled_order: true\n")
+    assert yaml_config.training.use_shuffled_order is True
+
+
 def test_quantization_scheme_8bit_uses_valid_bitsandbytes_kwargs() -> None:
     config = MagicMock()
 
