@@ -346,7 +346,7 @@ execute in order (`config` → `dataframe` → `metadata` → `advisory`).
 | Check name | Stage | What it validates |
 |-------|-------|-------------------|
 | `gpu.cuda` | config | PyTorch is importable and a CUDA GPU is visible |
-| `env.inference` | config | Validates the PII planning endpoint and hosted authentication, or that the local vLLM server can run, when the replacement plan is discovered automatically |
+| `env.inference` | config | Validates the PII planning endpoint and hosted authentication, or that the local vLLM server can run, when LLM classification will run |
 | `env.hf_model_availability` | config | The pretrained model reference is usable locally or can be fetched from Hugging Face; warns about a missing HF token only when online HF access may be needed |
 | `dataset.size` | dataframe | Training split meets the hard minimum row count |
 | `columns.groupby` | dataframe | `group_training_examples_by` column is present and has no nulls |
@@ -510,6 +510,8 @@ columns too: `dtype`, `converters`, `parse_dates`, `true_values`, `false_values`
 `data.columns`, and number separators with `data.locale`.
 
 ### Column types
+
+Settings in `data.columns`, such as `value_type` and `pattern`, override these rules.
 
 Safe Synthesizer decides once, when it loads the data, how each column's values are stored. This is the column's value type:
 
@@ -685,10 +687,10 @@ See [Configuration Reference -- Data](configuration.md#data) for the full parame
 
 ## PII Replacement
 
-During a normal run, Safe Synthesizer builds the PII replacement plan from the
+During a normal run, Safe Synthesizer resolves each column's settings from the
 full input and replaces PII only in the training split, so evaluation still
 sees the original data. To run replacement on its own, see
-[`run replace-pii`](#run-replace-pii). To review or customize the plan, see
+[`run replace-pii`](#run-replace-pii). To review or customize the column settings, see
 [Customizing PII Replacement](customize-pii-replacement.md).
 
 ---

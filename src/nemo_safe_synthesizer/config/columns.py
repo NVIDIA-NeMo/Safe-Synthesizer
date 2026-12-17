@@ -192,8 +192,8 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Whether PII replacement replaces the column, or rewrites the PII in a free_text column. auto "
-            "follows the entity type: names, contact details, IDs and free text are replaced; gender, city, "
-            "state and other context columns are kept. replace_pii: null skips replacement and leaves this "
+            "follows the entity type: names and contact details are replaced; gender, city, state and "
+            "other context columns are kept. replace_pii: null skips replacement and leaves this "
             "field as written."
         ),
     )
@@ -202,7 +202,7 @@ class ColumnSettings(NSSBaseModel):
         description=(
             "Whether the quality metrics score the column. auto scores categorical, number and free_text "
             "columns, and skips IDs, names, other short text and dates. true on a datetime or nested column "
-            "that isn't categorical is an error: no quality metric scores those columns yet."
+            "that isn't categorical is an error: no quality metric scores those columns yet. Changes in #867."
         ),
     )
     depends_on: AutoStrL | list[str] = Field(
