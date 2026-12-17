@@ -150,6 +150,46 @@ class TestDatasetInfo:
         assert str(result["n"].dtype) == "Int64"
         assert result["n"].tolist() == [1, pd.NA, 3]
 
+    @pytest.mark.parametrize(
+        ("name", "content"),
+        [
+            ("test.json", '[{"zip": "02054", "date": 1700000000000}, {"zip": "10001", "date": 1700000001000}]'),
+            ("test.jsonl", '{"zip": "02054", "date": 1700000000000}\n{"zip": "10001", "date": 1700000001000}\n'),
+        ],
+    )
+    def test_fetch_json_does_not_guess_types(self, tmp_path: Path, name: str, content: str):
+        """Test JSON strings stay strings and numbers stay numbers, even in a column named like a date."""
+        path = tmp_path / name
+        path.write_text(content)
+
+        result = DatasetInfo(name="test", url=str(path)).fetch()
+
+        assert result["zip"].tolist() == ["02054", "10001"]
+        assert result["date"].tolist() == [1700000000000, 1700000001000]
+
+    @pytest.mark.parametrize(
+        ("option", "value", "replacement"),
+        [
+            ("dtype", True, "value_type in data.columns"),
+            ("dtype_backend", "pyarrow", "value_type in data.columns"),
+            ("convert_dates", True, "value_type: datetime, and its pattern"),
+            ("keep_default_dates", True, "value_type: datetime, and its pattern"),
+            ("date_unit", "ms", "value_type: datetime, and its pattern"),
+        ],
+    )
+    def test_fetch_json_rejects_load_args_that_type_values(
+        self, tmp_path: Path, option: str, value: object, replacement: str
+    ):
+        """Test a JSON dataset's load_args can't make pandas type the file; data.columns sets types."""
+        path = tmp_path / "test.jsonl"
+        path.write_text('{"zip": "02054"}\n')
+
+        info = DatasetInfo(name="test", url=str(path), load_args={option: value})
+
+        with pytest.raises(ParameterError, match=rf"\['{option}'\] aren't supported") as error:
+            info.fetch()
+        assert f"{option}: Set " in str(error.value) and replacement in str(error.value)
+
     def test_fetch_parquet_file(self, tmp_path: Path):
         """Test fetch reads Parquet file correctly."""
         parquet_file = tmp_path / "test.parquet"
