@@ -1013,9 +1013,10 @@ def test_old_quantization_fields_point_to_quantization(field):
 
 
 @pytest.mark.parametrize("value", ["QLORA", "qlora"])
-def test_qlora_names_lora_with_4bit_quantization(value):
+def test_qlora_names_lora_and_quantization_from_the_old_switch(value):
     with pytest.raises(
-        (ParameterError, ValidationError), match=r"peft_implementation: lora with quantization: bnb-4bit"
+        (ParameterError, ValidationError),
+        match=r"set peft_implementation: lora\. .* none if quantize_model was false or unset",
     ):
         TrainingHyperparams(peft_implementation=value)
 

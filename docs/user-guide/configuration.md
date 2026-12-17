@@ -512,7 +512,7 @@ changed field's new place or what replaced it:
 | `time_series.start_timestamp`, `stop_timestamp` | The timestamp column's `min_value` and `max_value` in `data.columns` |
 | `privacy: null` | `privacy.dp_enabled: false` (the default) |
 | `training.quantize_model` and `training.quantization_scheme` | `training.quantization`: `none`, `bnb-4bit`, or `bnb-8bit` (`fp8`, `nvfp4`, and `mxfp4` could not train and were removed) |
-| `training.peft_implementation: QLORA` | `training.peft_implementation: lora` with `training.quantization: bnb-4bit` |
+| `training.peft_implementation: QLORA` | `training.peft_implementation: lora`. QLORA didn't quantize by itself: set `training.quantization` as for `quantize_model`, `none` if it was false or unset, else the old `quantization_scheme` (`bnb-8bit` if unset) |
 | `evaluation.mandatory_columns` | `evaluate_quality` on the column in `data.columns` |
 | `evaluation.pii_replay_columns`, `evaluation.pii_replay_entities` | The `entity_type` of each column in `data.columns`; PII replay checks those columns whether or not PII replacement is on |
 | `generation.enforce_timeseries_fidelity` | Nothing: time-series generation always checks record order, interval, and time range |

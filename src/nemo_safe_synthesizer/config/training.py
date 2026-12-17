@@ -140,7 +140,9 @@ class TrainingHyperparams(Parameters):
         if isinstance(value, str) and value.lower() == "qlora":
             raise ParameterError(
                 "training.peft_implementation 'QLORA' was removed in configuration schema_version 4: set "
-                "peft_implementation: lora with quantization: bnb-4bit for QLoRA."
+                "peft_implementation: lora. QLORA didn't quantize by itself, so set training.quantization "
+                "separately: none if quantize_model was false or unset, else the quantization_scheme it used "
+                "(bnb-8bit if unset)."
             )
         return value
 
