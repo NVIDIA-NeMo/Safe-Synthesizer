@@ -6,11 +6,10 @@
 from __future__ import annotations
 
 import io
-import json
 import logging
 import math
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from functools import partial
 from pathlib import Path
@@ -41,10 +40,9 @@ from transformers.utils.quantization_config import QuantizationConfigMixin
 from .. import utils
 from ..cli.artifact_structure import BoundDir
 from ..config.autoconfig import AutoConfigResolver
-from ..config.columns import ValueType
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
-from ..data_processing.dataset_profile import DatasetProfile, format_datetimes, read_saved_profile
+from ..data_processing.dataset_profile import format_datetimes, read_saved_profile
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
 from ..data_processing.parquet_io import dataset_to_pandas
 from ..data_processing.timeseries_utils import timestamps_as_text
@@ -125,7 +123,6 @@ class HuggingFaceBackend(TrainingBackend):
         self.trainer_type: type[Trainer] | partial[OpacusDPTrainer] = Trainer
         self.model_loader_type = AutoModelForCausalLM
         self.training_output_dir = Path(self.workdir.train.cache)
-        self._json_columns: list[str] = []
         self._datetime_patterns: dict[str, str] = {}
         self.model_ref = ModelRef.parse(self.params.training.pretrained_model)
         self.autoconfig = AutoConfig.from_pretrained(
@@ -693,7 +690,6 @@ class HuggingFaceBackend(TrainingBackend):
             cache_file_path=self.training_output_dir,
             is_timeseries=self.params.time_series.is_timeseries,
             timestamp_column=self.params.time_series.timestamp_column,
-            json_columns=self._json_columns,
             datetime_patterns=self._datetime_patterns,
         )
 
@@ -753,11 +749,7 @@ class HuggingFaceBackend(TrainingBackend):
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
         # The schema describes the records as the model reads them, with dates as text.
         schema_df = self._training_text(training_df).drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
-        # NESTED columns hold JSON text; the schema describes the arrays and objects the records hold.
-        self._json_columns = _nested_columns(profile, schema_df.columns)
-        for name in self._json_columns:
-            schema_df[name] = schema_df[name].map(json.loads, na_action="ignore")
-        self.dataset_schema = make_json_schema(schema_df, nested_columns=self._json_columns)
+        self.dataset_schema = make_json_schema(schema_df)
         self.training_df = training_df
         self.test_df = test_df
 
@@ -988,11 +980,3 @@ def compute_metrics(eval_preds: EvalPrediction) -> dict[str, float]:
         )
 
     return metrics
-
-
-def _nested_columns(profile: DatasetProfile | None, columns: Iterable[object]) -> list[str]:
-    """Return the NESTED columns among ``columns``, from the dataset profile saved with the training split."""
-    if profile is None:
-        return []
-    names = {str(name) for name in columns}
-    return [column.name for column in profile.columns if column.value_type == ValueType.NESTED and column.name in names]

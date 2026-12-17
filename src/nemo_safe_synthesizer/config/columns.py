@@ -28,9 +28,5 @@ class ValueType(StrEnum):
     pattern may use ``%-m``, ``%-d``, ``%-H`` and ``%-I`` for numbers with no leading zero, and may
     hold only a time of day, such as ``%H:%M:%S``; see ``ColumnProfile.is_time_only``."""
 
-    NESTED = "nested"
-    """Lists and dicts, as JSONL and Parquet inputs hold them. Stored as compact JSON text; training records
-    and the generation schema hold JSON arrays and objects, and output gives the lists and dicts back."""
-
     EMPTY = "empty"
     """Every value is missing."""

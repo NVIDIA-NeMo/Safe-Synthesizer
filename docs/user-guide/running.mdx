@@ -512,8 +512,7 @@ Safe Synthesizer decides once, when it loads the data, how each column's values 
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
 | decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
 | datetime | Dates, date-times or times of day that one format reads and writes back exactly, such as `2024-01-15`, `1/2/1980` or `11:25:00`. |
-| nested | Lists and dicts, as JSONL and Parquet inputs hold them. The model learns them as JSON arrays and objects, and the synthetic data has lists and dicts again. PII replacement can't replace them. A JSON string in a CSV is text. |
-| text | Anything else, such as ZIP codes like `02054`, names and free text. |
+| text | Anything else, such as ZIP codes like `02054`, names and free text. Lists and dicts, as JSONL and Parquet inputs hold them, become JSON text, such as `["a","b"]`, as a CSV column of JSON text is; the synthetic data has that text. |
 
 A CSV file is read with every cell as text, so values are written back as they appeared:
 `02054` stays `02054`, and an integer column with blanks is not written as `12345.0`. Empty

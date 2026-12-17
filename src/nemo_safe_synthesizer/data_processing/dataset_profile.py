@@ -45,10 +45,10 @@ DataFrame and Parquet inputs' numeric columns get the same dtypes as a CSV's, ``
 ``Float64``, and their datetime columns stay datetimes; ``restore_input_dtypes`` gives back the
 input dtypes on output. So the training and synthetic copies of a column hold the same dtype and
 the same missing value, ``<NA>``. An object column
-whose every value is a list or a dict, as in JSONL, is ``NESTED``: it is stored as compact JSON
-text, so the workdir's Parquet files and the training dataset hold plain strings, and training
-records hold the JSON arrays and objects. A JSON string in a CSV stays TEXT: detection doesn't
-parse JSON text.
+whose every value is a list or a dict, as in JSONL, is TEXT holding each value as compact JSON
+text, such as ``["a","b"]``, the same as a CSV column of JSON text. Training and the synthetic data
+see that text. ``ColumnProfile.holds_json`` marks a TEXT column whose every value is a JSON array
+or object, whichever way it came.
 
 Input columns already stored as pandas ``category`` (Parquet files and SDK DataFrames) are
 converted to their base type at load, and ``restore_input_dtypes`` turns them back on output.
@@ -153,7 +153,8 @@ _DECIMAL_KIND = "object[decimal]"
 _BOOL_KIND = "object[bool]"
 _BOOL_CATEGORY = "category[bool]"
 _BOOL_DTYPES = ("bool", "boolean", _BOOL_KIND, _BOOL_CATEGORY)
-_NESTED_TYPES = (list, tuple, dict, np.ndarray)
+# Values written as JSON arrays and objects: lists and dicts, and the tuples and arrays Parquet gives.
+_JSON_CONTAINER_TYPES = (list, tuple, dict, np.ndarray)
 
 
 class ColumnStats(BaseModel):
@@ -170,7 +171,7 @@ class ColumnProfile(BaseModel):
     """One column's profile. Holds no data values.
 
     Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
-    ``input_dtype`` and ``from_text``. Rule-based classification, LLM classification and column flags set
+    ``input_dtype``, ``from_text`` and ``holds_json``. Rule-based classification, LLM classification and column flags set
     ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``; until they run, those fields keep
     their defaults.
     """
@@ -228,6 +229,14 @@ class ColumnProfile(BaseModel):
     from_text: bool = Field(
         default=True,
         description="Whether the value type was decided from the text of the cells, rather than taken from the input.",
+    )
+    holds_json: bool = Field(
+        default=False,
+        description=(
+            "Whether the column is TEXT and every non-blank value is a JSON array or object, such as a JSONL "
+            "column of lists or a CSV column of JSON text. Set by value type detection and not saved with the "
+            "run, since only steps before the save read it: quality scoring and classification, in later PRs."
+        ),
     )
     stats: ColumnStats | None = Field(
         default=None,
@@ -542,7 +551,7 @@ def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     back as floats, such as ``12345.0``, becomes ``12345``. DATETIME columns read from text are
     parsed with their pattern into ``datetime64``; a value that doesn't match becomes ``NaT``.
     TEXT columns hold strings. In a column read from a CSV, a cell with a text the input counted
-    as missing, such as ``""`` or ``"N/A"``, becomes missing. NESTED columns become JSON text.
+    as missing, such as ``""`` or ``"N/A"``, becomes missing.
     Columns the profile lacks are left as they are, and so are columns whose input types were kept
     and still hold them, such as a datetime column of datetimes.
     """
@@ -649,16 +658,14 @@ def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
     if column.value_type == ValueType.DATETIME:
         # Generated values of a typed datetime column with a format arrive as text.
         return column.pattern is not None and not pd.api.types.is_datetime64_any_dtype(values)
-    # Generated values of a NESTED column arrive as lists and dicts.
-    return column.value_type == ValueType.NESTED
+    return False
 
 
 def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Write INTEGER, DECIMAL and DATETIME columns that have a pattern with it, for a text output such as CSV.
 
     ``12.5`` in a column whose pattern is ``0.00`` is written ``"12.50"``, and a datetime in a
-    column whose pattern is ``%m/%d/%Y`` is written ``"01/15/2024"``. NESTED columns are written as
-    JSON text, whether they hold lists and dicts or JSON text already. Other columns are returned
+    column whose pattern is ``%m/%d/%Y`` is written ``"01/15/2024"``. Other columns are returned
     unchanged: INTEGER columns are ``Int64`` and print with no ``.0``, and TEXT columns hold the
     text written in the input.
     """
@@ -671,8 +678,6 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
             and column.pattern is not None
         ):
             result[name] = _write_numbers(df[name], column, None)
-        elif column is not None and column.value_type == ValueType.NESTED:
-            result[name] = _to_nested_text(df[name])
     return result
 
 
@@ -749,8 +754,6 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: 
         series = _write_numbers(series, column, None)
     elif column.from_text and column.value_type == ValueType.DATETIME:
         series = column.format_datetimes(series)
-    elif column.value_type == ValueType.NESTED:
-        return series.map(json.loads, na_action="ignore").astype(object)
     if input_dtype == "category":
         return series.astype("category")
     if input_dtype in (_DATE_KIND, _DECIMAL_KIND):
@@ -820,7 +823,13 @@ def _read_text_column(
     present = text[~is_missing].astype(str)
     # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
     value_type, pattern = _classify_text(present.str.strip(), locale=locale)
-    column = ColumnProfile(name=name, value_type=value_type, pattern=pattern, stats=_empty_stats())
+    column = ColumnProfile(
+        name=name,
+        value_type=value_type,
+        pattern=pattern,
+        holds_json=value_type == ValueType.TEXT and _holds_json(present),
+        stats=_empty_stats(),
+    )
     source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
     values = _convert(source.where(~is_missing), column)
     if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
@@ -866,12 +875,18 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
                 name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
             )
             return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
-    elif _holds_only_nested(series):
-        values = _to_nested_text(series)
+    elif _holds_only_json_containers(series):
+        # Lists and dicts, as in JSONL, are TEXT holding JSON, as a CSV column of JSON text is.
+        values = _to_json_text(series)
         column = ColumnProfile(
-            name=name, value_type=ValueType.NESTED, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
+            name=name,
+            value_type=ValueType.TEXT,
+            input_dtype=input_dtype,
+            from_text=False,
+            holds_json=True,
+            stats=_empty_stats(),
         )
-        return values, column.model_copy(update={"stats": _stats(values, ValueType.NESTED)})
+        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
     elif _holds_only_strings(series):
         values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
         return values, column.model_copy(update={"input_dtype": input_dtype})
@@ -1018,15 +1033,15 @@ def _to_object_kind(text: pd.Series, kind: str) -> pd.Series:
     return text.map(convert, na_action="ignore").astype(object)
 
 
-def _holds_only_nested(series: pd.Series) -> bool:
+def _holds_only_json_containers(series: pd.Series) -> bool:
     """Return whether every non-missing value of an object column is a list or a dict."""
     if series.dtype != object:
         return False
     present = series.dropna()
-    return not present.empty and all(isinstance(value, _NESTED_TYPES) for value in present)
+    return not present.empty and all(isinstance(value, _JSON_CONTAINER_TYPES) for value in present)
 
 
-def _nested_json(value: object) -> str:
+def _json_text(value: object) -> str:
     """Return a list or dict as compact JSON text, with NumPy arrays and scalars as JSON arrays and numbers."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=_json_default)
 
@@ -1040,15 +1055,28 @@ def _json_default(value: object) -> object:
     return str(value)
 
 
-def _to_nested_text(values: pd.Series) -> pd.Series:
-    """Return a NESTED column as JSON text: lists and dicts are written, JSON text is kept, the rest is missing."""
+def _to_json_text(values: pd.Series) -> pd.Series:
+    """Return a column of lists and dicts as compact JSON text; missing values stay missing."""
+    return pd.Series(
+        [_json_text(value) if isinstance(value, _JSON_CONTAINER_TYPES) else np.nan for value in values],
+        index=values.index,
+        dtype=object,
+    )
 
-    def write(value: object) -> object:
-        if isinstance(value, str):
-            return value
-        return _nested_json(value) if isinstance(value, _NESTED_TYPES) else np.nan
 
-    return pd.Series([write(value) for value in values], index=values.index, dtype=object)
+def _holds_json(present: pd.Series) -> bool:
+    """Return whether every distinct value of a column's non-blank text is a JSON array or object."""
+    distinct = pd.Series(present.unique(), dtype=object).str.strip()
+    # A cheap look at the first character rules out most text before any value is parsed.
+    if distinct.empty or not distinct.str[:1].isin(["[", "{"]).all():
+        return False
+    for value in distinct:
+        try:
+            if not isinstance(json.loads(value), (list, dict)):
+                return False
+        except ValueError:
+            return False
+    return True
 
 
 def _holds_only_strings(series: pd.Series) -> bool:
@@ -1319,8 +1347,6 @@ def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
             return pd.to_numeric(values, errors="coerce").astype("Float64")
         case ValueType.DATETIME:
             return _to_datetimes(values, column)
-        case ValueType.NESTED:
-            return _to_nested_text(values)
         case ValueType.TEXT:
             # Through object first, so a pandas string column's <NA> becomes NaN like every other missing value.
             text = values.astype(object)
