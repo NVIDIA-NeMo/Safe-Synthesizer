@@ -53,6 +53,18 @@ logger = get_logger(__name__)
 
 GeneratorType = Generator[dict[str, list], None, None]
 
+_SOURCE_COLUMN_PREFIX = "__nss_source__"
+"""Prefix for copies of the source columns kept for shuffled passes.
+
+Shuffled passes re-serialize records from these copies. The separate names keep
+tokenizer output and internal columns such as ``input_ids``, ``text``, and
+``__row_idx`` from overwriting source columns with the same names."""
+
+
+def _source_column(column: str) -> str:
+    """The reserved name for the copy of source ``column`` kept for shuffled passes."""
+    return f"{_SOURCE_COLUMN_PREFIX}{column}"
+
 
 def record_fragments(records: Mapping[str, Sequence[object]], columns: Sequence[str]) -> dict[str, list[str]]:
     """The ``"name":value`` JSON fragment of every record for each column, formatted as ``records_to_jsonl`` does."""
@@ -347,7 +359,7 @@ class TrainingExampleAssembler(ABC):
         self.shuffle_column_order = shuffle_column_order
         self._column_order_seed = column_order_seed or 0
         self._data_columns: list[str] = []
-        self._reshuffle_only_columns: list[str] = []
+        self._source_value_columns: list[str] = []
         if test_size is not None and test_size > 0 and test_size > len(dataset) - TRAIN_SET_SIZE_BUFFER:
             msg = (
                 "The test set size is too large compared to the input dataset. You must "
@@ -579,17 +591,22 @@ class TrainingExampleAssembler(ABC):
                 raise GenerationError(msg)
             if pass_index == 0:
                 self.stats["tokens_per_record"].update(len(ids))
-        # Shuffled passes re-serialize from the kept source columns, so a data column named "text" must keep its values.
-        if not (self.shuffle_column_order and "text" in self._data_columns):
-            tokenized.update({"text": record_jsonl["text"]})
+        if self.shuffle_column_order and pass_index == 0:
+            tokenized.update({_source_column(column): records[column] for column in self._data_columns})
+        tokenized.update({"text": record_jsonl["text"]})
         return tokenized
 
     def _records_to_text(self, records: dict[str, list], pass_index: int = 0) -> dict[str, list[str]]:
-        """Serialize a batch of columnar records to newline-terminated JSONL strings."""
+        """Serialize a batch of columnar records to newline-terminated JSONL strings.
+
+        With ``shuffle_column_order``, pass 0 reads the source columns and later
+        passes read the copies that pass 0 stored under reserved names.
+        """
         if self.shuffle_column_order:
+            source = records if pass_index == 0 else {c: records[_source_column(c)] for c in self._data_columns}
             return {
                 "text": shuffled_records_jsonl(
-                    records,
+                    source,
                     self._data_columns,
                     seed=self._column_order_seed,
                     pass_index=pass_index,
@@ -624,10 +641,8 @@ class TrainingExampleAssembler(ABC):
         """
         keep_columns = keep_columns or []
         if self.shuffle_column_order:
-            # Later passes re-serialize the records in a new order, so the source columns stay.
             self._data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
-            self._reshuffle_only_columns = [c for c in self._data_columns if c not in keep_columns]
-            keep_columns = [*keep_columns, *self._reshuffle_only_columns]
+            self._source_value_columns = [_source_column(c) for c in self._data_columns]
         logger.info("Tokenizing records")
 
         # Ensure the cache directory exists, which apparently is required
@@ -1543,7 +1558,7 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         ):
             group_indices = group_data.index.to_list()
             group = dataset.select(group_indices).remove_columns(group_by).to_dict()
-            for column in self._reshuffle_only_columns:
+            for column in self._source_value_columns:
                 group.pop(column, None)
             num_records = len(group["input_ids"])
             group["input_ids"] = list(chain(*group["input_ids"]))

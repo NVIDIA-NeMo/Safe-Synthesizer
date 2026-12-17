@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import math
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -187,6 +188,12 @@ def test_tabular_data_assembler_shorter_context_with_test_split(
     assert examples.train.num_rows == 11
 
 
+@pytest.fixture
+def fixture_shuffle_metadata(fixture_llm_metadata: ModelMetadata) -> ModelMetadata:
+    """A copy of the session metadata with the default context length, which other tests change."""
+    return fixture_llm_metadata.model_copy(update={"base_max_seq_length": DEFAULT_MAX_SEQ_LENGTH})
+
+
 def test_record_fragments_rebuild_the_default_serialization():
     records = {
         "a": ["x/y", 'q"uote', None, "café 日本"],
@@ -243,13 +250,13 @@ def test_shuffled_records_keep_fixed_trailing_columns_last():
 def test_tabular_assembler_keeps_fixed_column_order_by_default(
     fixture_iris_dataset: Dataset,
     fixture_tokenizer: PreTrainedTokenizer,
-    fixture_llm_metadata: ModelMetadata,
+    fixture_shuffle_metadata: ModelMetadata,
     fixture_session_cache_dir,
 ):
     assembler = TabularDataExampleAssembler(
         dataset=fixture_iris_dataset,
         tokenizer=fixture_tokenizer,
-        metadata=fixture_llm_metadata,
+        metadata=fixture_shuffle_metadata,
         cache_file_path=fixture_session_cache_dir,
         seed=1,
     )
@@ -264,13 +271,13 @@ def test_tabular_assembler_keeps_fixed_column_order_by_default(
 def test_tabular_assembler_shuffles_column_order_per_pass(
     fixture_iris_dataset: Dataset,
     fixture_tokenizer: PreTrainedTokenizer,
-    fixture_llm_metadata: ModelMetadata,
+    fixture_shuffle_metadata: ModelMetadata,
     fixture_session_cache_dir,
 ):
     assembler = TabularDataExampleAssembler(
         dataset=fixture_iris_dataset,
         tokenizer=fixture_tokenizer,
-        metadata=fixture_llm_metadata,
+        metadata=fixture_shuffle_metadata,
         cache_file_path=fixture_session_cache_dir,
         seed=1,
         shuffle_column_order=True,
@@ -289,14 +296,14 @@ def test_tabular_assembler_shuffles_column_order_per_pass(
 
 def test_shuffled_passes_keep_a_data_column_named_text(
     fixture_tokenizer: PreTrainedTokenizer,
-    fixture_llm_metadata: ModelMetadata,
+    fixture_shuffle_metadata: ModelMetadata,
     fixture_session_cache_dir,
 ):
     rows = {"text": [f"sentence number {i} ." for i in range(100)], "label": [f"l{i % 5}" for i in range(100)]}
     assembler = TabularDataExampleAssembler(
         dataset=Dataset.from_dict(rows),
         tokenizer=fixture_tokenizer,
-        metadata=fixture_llm_metadata,
+        metadata=fixture_shuffle_metadata,
         cache_file_path=fixture_session_cache_dir,
         seed=1,
         shuffle_column_order=True,
@@ -314,13 +321,13 @@ def test_shuffled_passes_keep_a_data_column_named_text(
 def test_shuffled_passes_do_not_double_count_record_tokens(
     fixture_iris_dataset: Dataset,
     fixture_tokenizer: PreTrainedTokenizer,
-    fixture_llm_metadata: ModelMetadata,
+    fixture_shuffle_metadata: ModelMetadata,
     fixture_session_cache_dir,
 ):
     assembler = TabularDataExampleAssembler(
         dataset=fixture_iris_dataset,
         tokenizer=fixture_tokenizer,
-        metadata=fixture_llm_metadata,
+        metadata=fixture_shuffle_metadata,
         cache_file_path=fixture_session_cache_dir,
         seed=1,
         shuffle_column_order=True,
@@ -335,7 +342,7 @@ def test_from_data_passes_the_shuffle_option_to_the_tabular_assembler(
     enabled: bool,
     fixture_iris_dataset: Dataset,
     fixture_tokenizer: PreTrainedTokenizer,
-    fixture_llm_metadata: ModelMetadata,
+    fixture_shuffle_metadata: ModelMetadata,
     fixture_session_cache_dir,
     fixture_assembler_config: SafeSynthesizerParameters,
 ):
@@ -346,7 +353,7 @@ def test_from_data_passes_the_shuffle_option_to_the_tabular_assembler(
     assembler = TrainingExampleAssembler.from_data(
         dataset=fixture_iris_dataset,
         tokenizer=fixture_tokenizer,
-        metadata=fixture_llm_metadata,
+        metadata=fixture_shuffle_metadata,
         config=config,
         cache_file_path=fixture_session_cache_dir,
     )
@@ -472,13 +479,133 @@ def test_grouped_assembler_reshuffles_records_per_pass(
         return [cast(str, fixture_tokenizer.decode(ids)) for ids in dataset["input_ids"]]
 
     assert set(first.column_names) == set(second.column_names)
-    assert not set(assembler._reshuffle_only_columns) & set(first.column_names)
+    assert not set(assembler._source_value_columns) & set(first.column_names)
     assert first["num_records"] == second["num_records"]
     assert sum(a != b for a, b in zip(decoded(first), decoded(second), strict=True)) > num_groups // 2
     assert assembler.stats["records_per_group"].count == num_groups
     examples = assembler.assemble_training_examples(data_fraction=2.0)
     assert examples.train.num_rows >= 1
     assert assembler.stats["records_per_group"].count == num_groups
+
+
+@pytest.mark.parametrize("column", ["input_ids", "attention_mask"])
+def test_shuffled_passes_keep_source_columns_named_like_tokenizer_fields(
+    column: str,
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_shuffle_metadata: ModelMetadata,
+    fixture_session_cache_dir,
+):
+    rows = {column: [i % 7 for i in range(60)], "city": [f"c{i % 3}" for i in range(60)]}
+    tabular = TabularDataExampleAssembler(
+        dataset=Dataset.from_dict(rows),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_shuffle_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=3,
+    )
+    for pass_index in range(3):
+        records = tabular._dataset_for_pass(tabular.training_dataset, pass_index)
+        decoded = [json.loads(cast(str, fixture_tokenizer.decode(ids))) for ids in records["input_ids"]]
+        assert sorted(r[column] for r in decoded) == sorted(rows[column])
+
+    grouped_rows = {**rows, "acct": [f"a{i // 6}" for i in range(60)]}
+    grouped = GroupedDataExampleAssembler(
+        group_training_examples_by="acct",
+        order_training_examples_by=None,
+        dataset=Dataset.from_dict(grouped_rows),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_shuffle_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=3,
+    )
+    groups = grouped._dataset_for_pass(grouped.training_dataset, 1)
+    decoded = [
+        json.loads(line)
+        for ids in groups["input_ids"]
+        for line in cast(str, fixture_tokenizer.decode(ids)).splitlines()
+        if line.strip()
+    ]
+    assert sorted(r[column] for r in decoded) == sorted(rows[column])
+    assert grouped.assemble_training_examples(data_fraction=2.0).train.num_rows >= 1
+
+
+def test_shuffled_passes_keep_internal_row_positions_for_a_source_row_idx_column(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_session_cache_dir: str,
+    fixture_sequential_metadata: ModelMetadata,
+):
+    num_rows = 30
+    rows = {
+        PSEUDO_GROUP_COLUMN: [0] * num_rows,
+        "step": list(range(num_rows)),
+        "__row_idx": [7] * num_rows,
+        "value": [float(i) for i in range(num_rows)],
+    }
+    assembler = SequentialExampleAssembler(
+        dataset=Dataset.from_dict(rows),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_sequential_metadata,
+        group_training_examples_by=PSEUDO_GROUP_COLUMN,
+        order_training_examples_by="step",
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=5,
+    )
+    training_dataset = assembler.training_dataset
+    assert training_dataset is not None
+
+    assert training_dataset["__row_idx"] == list(range(num_rows))
+    for pass_index in (0, 1):
+        texts = assembler._dataset_for_pass(training_dataset, pass_index)["text"]
+        assert all(json.loads(text)["__row_idx"] == 7 for text in texts)
+
+
+def test_shuffled_fractional_pass_uses_its_own_column_orders(
+    fixture_iris_dataset: Dataset,
+    fixture_chickweight_dataset: Dataset,
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_shuffle_metadata: ModelMetadata,
+    fixture_sequential_metadata: ModelMetadata,
+    fixture_session_cache_dir,
+):
+    def records_seen(examples) -> int:
+        stats = examples.stats["records_per_example"]
+        return round(stats.mean * stats.count)
+
+    tabular = TabularDataExampleAssembler(
+        dataset=fixture_iris_dataset,
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_shuffle_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=7,
+    )
+    num_tabular = len(fixture_iris_dataset)
+    assert records_seen(tabular.assemble_training_examples(data_fraction=2.5)) == 2 * num_tabular + math.ceil(
+        0.5 * num_tabular
+    )
+
+    sequential = SequentialExampleAssembler(
+        dataset=fixture_chickweight_dataset,
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_sequential_metadata,
+        group_training_examples_by="Chick",
+        order_training_examples_by="Time",
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=5,
+    )
+    num_sequential = len(fixture_chickweight_dataset)
+    assert records_seen(sequential.assemble_training_examples(data_fraction=2.5)) == 2 * num_sequential + math.ceil(
+        0.5 * num_sequential
+    )
 
 
 def test_from_data_passes_the_shuffle_option_to_sequence_assemblers(
@@ -510,14 +637,14 @@ def test_from_data_passes_the_shuffle_option_to_sequence_assemblers(
 def test_run_example_generation_passes_a_fresh_fingerprint(
     fixture_iris_dataset: Dataset,
     fixture_tokenizer: PreTrainedTokenizer,
-    fixture_llm_metadata: ModelMetadata,
+    fixture_shuffle_metadata: ModelMetadata,
     fixture_session_cache_dir,
 ):
     """An explicit fingerprint keeps datasets from hashing the assembler and its tokenizer on every call."""
     assembler = TabularDataExampleAssembler(
         dataset=fixture_iris_dataset,
         tokenizer=fixture_tokenizer,
-        metadata=fixture_llm_metadata,
+        metadata=fixture_shuffle_metadata,
         cache_file_path=fixture_session_cache_dir,
         seed=1,
     )
