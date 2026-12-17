@@ -461,7 +461,7 @@ class InferenceModelCheck(ConfigCheck):
     Skipped when LLM classification won't run: ``column_classification.use_llm`` is false, or
     ``data.columns`` sets ``entity_type`` on every column of the input, as the file ``--plan-only``
     writes does. Otherwise the check runs, even when every column left ``auto`` is one LLM
-    classification skips (decimal, nested, empty or time-of-day), because the check sees only the
+    classification skips (decimal, JSON, empty or time-of-day), because the check sees only the
     column names; ``use_llm: false`` skips it for such data.
     """
 
