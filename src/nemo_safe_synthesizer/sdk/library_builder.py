@@ -465,13 +465,13 @@ class SafeSynthesizer(ConfigBuilder):
         """Resolve every column's settings from the full input, without splitting or replacing it.
 
         Runs value type detection, rule-based and LLM classification, and the column flags, as a full
-        run does before holdout, and measures the allowed values of the columns that are not replaced
-        on the full input. A replaced column's allowed values stay ``auto``: only the fake values
-        replacement writes may set them. Training, generation and evaluation don't run.
+        run does before holdout. The allowed values the user left ``auto`` stay ``auto``: a run
+        measures them on its training split, so values found only in the holdout never constrain
+        generation. Training, generation and evaluation don't run.
 
         When ``output_path`` is given, the complete NSS configuration is written there, and its
         ``data.columns``, the part to review, to ``column_settings.yaml`` in the same directory; the
-        configuration names that file. Rerunning that configuration infers nothing and starts no LLM.
+        configuration names that file. Rerunning that configuration classifies nothing again and starts no LLM.
 
         Args:
             output_path: Optional destination for the reusable NSS configuration YAML.
@@ -498,11 +498,7 @@ class SafeSynthesizer(ConfigBuilder):
         if self._nss_config is None or not isinstance(self._data_source, pd.DataFrame):
             raise ParameterError("Column planning requires a configured dataframe data source")
         self._resolve_columns()
-        assert self._nss_config is not None and self._dataset_profile is not None
-        replaced = {name for name, column in self._nss_config.data.columns.items() if column.replace is True}
-        self._set_column_settings(
-            fill_allowed_values(self._data_source, self._nss_config.data.columns, self._dataset_profile, skip=replaced)
-        )
+        assert self._nss_config is not None
         if output_path is not None:
             from ..pii_replacer.planning.io import save_config
 

@@ -71,17 +71,8 @@ class TestColumnSettingsFile:
 
         assert text.startswith("# Column settings for this dataset")
         assert "Keep this file as private as the data itself." in text
+        assert "are measured\n# by each run on its training split" in text
         assert "/user-guide/configuration/#per-column-settings" in text
-
-    def test_only_columns_with_auto_allowed_values_get_the_comment(self, tmp_path: Path) -> None:
-        text = save_column_settings(
-            {"sex": _resolved(), "Full Name": _replaced_name()}, tmp_path / "column_settings.yaml"
-        ).read_text()
-
-        lines = text.splitlines()
-        name_line = lines.index("Full Name:")
-        assert lines[name_line - 1].startswith("# ") and "measured when the data is replaced" in lines[name_line - 1]
-        assert not lines[lines.index("sex:") - 1].startswith("# Allowed values")
 
     def test_empty_settings_load_back_empty(self, tmp_path: Path) -> None:
         path = save_column_settings({}, tmp_path / "column_settings.yaml")

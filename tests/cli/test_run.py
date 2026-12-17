@@ -20,6 +20,7 @@ from nemo_safe_synthesizer.cli.run import run
 from nemo_safe_synthesizer.cli.settings import CLISettings
 from nemo_safe_synthesizer.cli.utils import merge_overrides
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.config.columns import ALLOWED_VALUE_FIELDS, SETTING_FIELDS
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.telemetry import DeploymentTypeEnum, TaskStatusEnum
 from nemo_safe_synthesizer.tooling import PreflightRenderContext
@@ -837,7 +838,8 @@ class TestRunReplacePii:
         assert serialized["col2"]["replace"] is False
         resolved_config = SafeSynthesizerParameters.from_yaml(resolved_config_path)
         assert resolved_config.data.columns["col1"].entity_type is EntityType.UNIQUE_IDENTIFIER
-        assert resolved_config.data.columns["col2"].is_resolved()
+        # Every field is set except the allowed values, which a run measures on its training split.
+        assert resolved_config.data.columns["col2"].user_set() == set(SETTING_FIELDS) - set(ALLOWED_VALUE_FIELDS)
 
     @pytest.mark.parametrize(
         ("extra_args", "expected_model"),
