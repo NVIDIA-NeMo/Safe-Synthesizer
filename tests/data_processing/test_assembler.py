@@ -565,6 +565,41 @@ def test_shuffled_passes_keep_internal_row_positions_for_a_source_row_idx_column
         assert all(json.loads(text)["__row_idx"] == 7 for text in texts)
 
 
+def test_shuffled_source_copies_avoid_columns_that_start_with_the_default_prefix(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_shuffle_metadata: ModelMetadata,
+    fixture_session_cache_dir,
+):
+    num_rows = 40
+    rows = {
+        "x": [0] * num_rows,
+        "__nss_source__x": ["A"] * 20 + ["B"] * 20,
+        "t": list(reversed(range(num_rows))),
+        "__nss_source__t": list(range(num_rows)),
+    }
+    assembler = GroupedDataExampleAssembler(
+        group_training_examples_by="__nss_source__x",
+        order_training_examples_by="__nss_source__t",
+        dataset=Dataset.from_dict(rows),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_shuffle_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        shuffle_column_order=True,
+        column_order_seed=3,
+    )
+
+    assert assembler.num_groups_train == 2
+    for groups in (assembler.training_dataset, assembler._dataset_for_pass(assembler.training_dataset, 1)):
+        for ids in groups["input_ids"]:
+            records = [
+                json.loads(line) for line in cast(str, fixture_tokenizer.decode(ids)).splitlines() if line.strip()
+            ]
+            steps = [record["__nss_source__t"] for record in records]
+            assert steps == sorted(steps)
+            assert {record["x"] for record in records} == {0}
+
+
 def test_shuffled_fractional_pass_uses_its_own_column_orders(
     fixture_iris_dataset: Dataset,
     fixture_chickweight_dataset: Dataset,

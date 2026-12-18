@@ -54,16 +54,23 @@ logger = get_logger(__name__)
 GeneratorType = Generator[dict[str, list], None, None]
 
 _SOURCE_COLUMN_PREFIX = "__nss_source__"
-"""Prefix for copies of the source columns kept for shuffled passes.
+"""Default prefix for copies of the source columns kept for shuffled passes.
 
 Shuffled passes re-serialize records from these copies. The separate names keep
 tokenizer output and internal columns such as ``input_ids``, ``text``, and
 ``__row_idx`` from overwriting source columns with the same names."""
 
 
-def _source_column(column: str) -> str:
-    """The reserved name for the copy of source ``column`` kept for shuffled passes."""
-    return f"{_SOURCE_COLUMN_PREFIX}{column}"
+def _source_prefix_for(columns: Sequence[str]) -> str:
+    """A prefix for source-value copies that no column in ``columns`` starts with.
+
+    A copy can then never overwrite a source column, including a group or order
+    column whose name happens to start with the default prefix.
+    """
+    prefix = _SOURCE_COLUMN_PREFIX
+    while any(column.startswith(prefix) for column in columns):
+        prefix = f"_{prefix}"
+    return prefix
 
 
 def record_fragments(records: Mapping[str, Sequence[object]], columns: Sequence[str]) -> dict[str, list[str]]:
@@ -359,6 +366,7 @@ class TrainingExampleAssembler(ABC):
         self.shuffle_column_order = shuffle_column_order
         self._column_order_seed = column_order_seed or 0
         self._data_columns: list[str] = []
+        self._source_prefix = _SOURCE_COLUMN_PREFIX
         self._source_value_columns: list[str] = []
         if test_size is not None and test_size > 0 and test_size > len(dataset) - TRAIN_SET_SIZE_BUFFER:
             msg = (
@@ -592,7 +600,7 @@ class TrainingExampleAssembler(ABC):
             if pass_index == 0:
                 self.stats["tokens_per_record"].update(len(ids))
         if self.shuffle_column_order and pass_index == 0:
-            tokenized.update({_source_column(column): records[column] for column in self._data_columns})
+            tokenized.update({self._source_column(column): records[column] for column in self._data_columns})
         tokenized.update({"text": record_jsonl["text"]})
         return tokenized
 
@@ -603,7 +611,7 @@ class TrainingExampleAssembler(ABC):
         passes read the copies that pass 0 stored under reserved names.
         """
         if self.shuffle_column_order:
-            source = records if pass_index == 0 else {c: records[_source_column(c)] for c in self._data_columns}
+            source = records if pass_index == 0 else {c: records[self._source_column(c)] for c in self._data_columns}
             return {
                 "text": shuffled_records_jsonl(
                     source,
@@ -616,6 +624,10 @@ class TrainingExampleAssembler(ABC):
             }
         # Exclude pseudo-group column from JSONL so the model never sees it
         return self._convert_records_to_jsonl(records, exclude_columns=DEFAULT_EXCLUDE_COLUMNS)
+
+    def _source_column(self, column: str) -> str:
+        """The name of the copy of source ``column`` kept for shuffled passes."""
+        return f"{self._source_prefix}{column}"
 
     def _retokenize_for_pass(self, dataset: Dataset, pass_index: int) -> Dataset:
         """Tokenize the records of ``dataset`` again with the column orders of training pass ``pass_index``."""
@@ -642,7 +654,8 @@ class TrainingExampleAssembler(ABC):
         keep_columns = keep_columns or []
         if self.shuffle_column_order:
             self._data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
-            self._source_value_columns = [_source_column(c) for c in self._data_columns]
+            self._source_prefix = _source_prefix_for(dataset.column_names)
+            self._source_value_columns = [self._source_column(c) for c in self._data_columns]
         logger.info("Tokenizing records")
 
         # Ensure the cache directory exists, which apparently is required
