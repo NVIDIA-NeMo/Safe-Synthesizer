@@ -194,9 +194,6 @@ class ResolvedColumns:
     profile: DatasetProfile
     """The dataset profile with each column's entity type, pattern and flags."""
 
-    plan: PiiReplacementPlan
-    """The replacement engine's plan: the columns whose ``replace`` is true, with the value mapping."""
-
     replace_pii: ReplacePiiConfig | None
     """``replace_pii`` with its sampler and seed resolved, or None when replacement is off."""
 
@@ -234,10 +231,14 @@ def resolve_columns(
        ``auto``. The settings take the patterns and dependencies the plan ends with.
     4. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
-       for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
-       gets built-in entries for common spellings and, with the LLM, entries for the rest. With
-       replacement off, no dependencies are selected and no mapping is asked for: ``depends_on`` of
-       replaced columns and ``sampler_values`` left ``auto`` stay ``auto`` for a later run that replaces.
+       for the locale is missing), and each conditioning column's ``sampler_values`` gets
+       built-in entries for common spellings, keeping any entry the user set for the same value,
+       and, when left ``auto``, entries the LLM maps for the rest. With replacement off, no
+       dependencies are selected and no mapping is asked for: ``depends_on`` of replaced columns
+       and ``sampler_values`` left ``auto`` stay ``auto`` for a later run that replaces.
+
+    The settings are the only source of the plan: ``replacement_plan(settings)`` gives the plan
+    replacement runs.
 
     The LLM starts at most once, the first time a step needs it, and stops before this returns.
 
@@ -329,9 +330,7 @@ def resolve_columns(
                 settings = _with_plan_dependencies(settings, plan)
         replace_pii = config.replace_pii
         if replace_pii is None:
-            return ResolvedColumns(
-                settings=settings, profile=decided, plan=plan, replace_pii=None, used_llm=used_llm, df=df
-            )
+            return ResolvedColumns(settings=settings, profile=decided, replace_pii=None, used_llm=used_llm, df=df)
 
         validate_plan(
             df,
@@ -371,19 +370,13 @@ def resolve_columns(
             "sampler_values on each such column in data.columns, listing the sampler values each dataset value "
             "may match, or list every sampler value to allow any match"
         )
-    mappings = {
-        column: values
-        for column, values in _merged_value_mappings(built_in, discovered).items()
-        if column in auto_mapping
-    }
-    settings = with_sampler_values(settings, mappings)
+    # The built-in spellings go into the settings too, so the plan they give is the plan that runs.
+    settings = with_sampler_values(settings, resolved_plan.data_to_sampler_value_mapping)
     if replace_pii.seed is None:
         # A fixed default seed would let anyone holding replaced data test guesses for the originals.
         # The drawn seed is saved with the resolved configuration, so the run can be reproduced.
         replace_pii = replace_pii.model_copy(update={"seed": secrets.randbits(63)})
-    return ResolvedColumns(
-        settings=settings, profile=decided, plan=resolved_plan, replace_pii=replace_pii, used_llm=used_llm, df=df
-    )
+    return ResolvedColumns(settings=settings, profile=decided, replace_pii=replace_pii, used_llm=used_llm, df=df)
 
 
 def _plan_completion(

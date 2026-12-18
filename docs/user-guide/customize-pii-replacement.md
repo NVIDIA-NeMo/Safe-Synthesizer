@@ -297,7 +297,10 @@ data:
         Black or African American: [black]
 ```
 
-Each list allows any of the sampler values it names. Gender values are `female`
+Each list allows any of the sampler values it names. The saved settings add
+the common spellings the run mapped to the entries you set, so they list every
+mapping replacement used; an entry you set wins over a common spelling for the
+same value. Gender values are `female`
 and `male` for every sampler; Nemotron-Personas also accepts its locale's own
 words, such as `femme` in `fr_FR`. Ethnicity values exist only in
 Nemotron-Personas, for locales whose dataset has them, such as `en_US`.

@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.planning import ResolvedColumns, resolve_columns
@@ -130,7 +131,7 @@ class TestDependencyMappings:
 
         resolved = _resolve(dataframe)
 
-        assert resolved.plan.data_to_sampler_value_mapping == {}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {}
         assert resolved.settings["sex"].sampler_values == {}
 
     def test_unmatched_values_are_rejected(self) -> None:
@@ -147,14 +148,14 @@ class TestDependencyMappings:
 
         resolved = _resolve(dataframe)
 
-        assert resolved.plan.data_to_sampler_value_mapping == {}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {}
 
     def test_set_sampler_values_are_kept_and_reach_the_plan(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada"], "sex": ["Woman"], "race": ["White"]})
 
         resolved = _resolve(dataframe, sex_values={"Woman": ["female"]})
 
-        assert resolved.plan.data_to_sampler_value_mapping == {"sex": {"Woman": ["female"]}}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {"sex": {"Woman": ["female"]}}
         assert resolved.settings["sex"].sampler_values == {"Woman": ["female"]}
 
     def test_set_sampler_values_the_sampler_cannot_use_are_rejected(self) -> None:
@@ -182,9 +183,12 @@ class TestDependencyMappings:
         with caplog.at_level(logging.WARNING):
             resolved = _resolve(dataframe, sex_values={"value 0": ["female"]})
 
-        assert [dependency.column_name for dependency in resolved.plan.columns_to_replace[0].depends_on] == ["race"]
+        assert [
+            dependency.column_name
+            for dependency in replacement_plan(resolved.settings).columns_to_replace[0].depends_on
+        ] == ["race"]
         assert resolved.settings["first_name"].depends_on == ["race"]
-        assert resolved.plan.data_to_sampler_value_mapping == {}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {}
         assert "Ignoring the dependency on column 'sex': has more than 1000 distinct values" in caplog.text
 
     def test_built_in_variants_resolve_without_an_llm_or_set_entries(self) -> None:
@@ -195,7 +199,7 @@ class TestDependencyMappings:
         resolved = _resolve(dataframe)
 
         expected = {"F": ["female"], "Woman": ["female"], "M": ["male"]}
-        assert resolved.plan.data_to_sampler_value_mapping == {"sex": expected}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {"sex": expected}
         assert resolved.settings["sex"].sampler_values == expected
 
     def test_built_in_variants_map_to_female_and_male_for_a_localized_persona_catalog(self) -> None:
@@ -212,15 +216,19 @@ class TestDependencyMappings:
             catalog={EntityType.GENDER: ("female", "femme", "homme", "male"), EntityType.ETHNIC_BACKGROUND: ("white",)},
         )
 
-        assert resolved.plan.data_to_sampler_value_mapping == {"sex": {"F": ["female"], "Man": ["male"]}}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {
+            "sex": {"F": ["female"], "Man": ["male"]}
+        }
 
     def test_set_entries_take_precedence_over_built_in_variants(self) -> None:
+        """The built-in spellings join the entries the user set, in the settings that give the plan."""
         dataframe = pd.DataFrame({"first_name": ["Ada", "Alan"], "sex": ["F", "M"], "race": ["White"] * 2})
 
         resolved = _resolve(dataframe, sex_values={"f": ["female", "male"]})
 
-        assert resolved.plan.data_to_sampler_value_mapping == {"sex": {"M": ["male"], "f": ["female", "male"]}}
-        assert resolved.settings["sex"].sampler_values == {"f": ["female", "male"]}
+        expected = {"M": ["male"], "f": ["female", "male"]}
+        assert resolved.settings["sex"].sampler_values == expected
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {"sex": expected}
 
     def test_mapping_inputs_reject_high_cardinality_dependency_columns(self) -> None:
         dataframe = pd.DataFrame(

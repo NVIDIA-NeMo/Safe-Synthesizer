@@ -55,7 +55,6 @@ from .config_builder import ConfigBuilder
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
-    from ..config.replace_pii import PiiReplacementPlan
     from ..evaluation.evaluator import Evaluator
     from ..generation.backend import GeneratorBackend
     from ..llm.metadata import ModelMetadata
@@ -167,10 +166,8 @@ def _build_telemetry_event(
     pii_planning_llm_model = "undefined"
     if replace_pii_config is not None and cfg is not None:
         pii_sampler_backend = replace_pii_config.sampler.backend.value
-        if ss._replacement_plan is not None:
-            pii_columns_bucket = bucket_columns(len(ss._replacement_plan.columns_to_replace))
-        elif cfg.data.columns and all(column.replace != AUTO_STR for column in cfg.data.columns.values()):
-            # A saved configuration, as a resumed run loads it, holds the resolved settings of every column.
+        if cfg.data.columns and all(column.replace != AUTO_STR for column in cfg.data.columns.values()):
+            # Resolved settings, as column resolution or a saved configuration holds them, give every column's.
             pii_columns_bucket = bucket_columns(sum(column.replace is True for column in cfg.data.columns.values()))
         pii_locale = sanitize_locale_for_telemetry(cfg.data.replacement_locale)
         # A config loaded from a save path was already resolved by an earlier run, so its source is unknown.
@@ -330,7 +327,6 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_replay_skipped_reason: str | None = None
         self._pii_plan_source: str | None = None
         # The replacement plan built from the resolved data.columns; None until columns are resolved.
-        self._replacement_plan: PiiReplacementPlan | None = None
         # The stage in progress, reported as failedStage when a run errors or is canceled.
         self._stage: RunStageEnum | None = None
         self._llm_metadata: ModelMetadata | None = None
@@ -590,12 +586,7 @@ class SafeSynthesizer(ConfigBuilder):
         self.plan_columns(output_path=config_output_path)
         config = self._nss_config
         dataframe = self._data_source
-        if (
-            config is None
-            or config.replace_pii is None
-            or not isinstance(dataframe, pd.DataFrame)
-            or self._replacement_plan is None
-        ):
+        if config is None or config.replace_pii is None or not isinstance(dataframe, pd.DataFrame):
             # replace_pii is resolved from the configuration checked above.
             raise InternalError("Column planning finished without a dataframe data source or replace_pii")
         from ..pii_replacer import TabularPiiReplacer
@@ -603,7 +594,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._stage = RunStageEnum.PII_REPLACEMENT
         result = TabularPiiReplacer(
             config.replace_pii,
-            plan=self._replacement_plan,
+            plan=replacement_plan(config.data.columns),
             dataset_profile=self._profile,
             data_config=config.data,
         ).replace(dataframe)
@@ -703,7 +694,6 @@ class SafeSynthesizer(ConfigBuilder):
         )
         self._data_source = resolved.df
         self._dataset_profile = resolved.profile
-        self._replacement_plan = resolved.plan
         self._pii_plan_source = "auto_discovery" if resolved.used_llm else "provided"
         self._set_column_settings(resolved.settings)
         if resolved.replace_pii is not None:
@@ -841,11 +831,10 @@ class SafeSynthesizer(ConfigBuilder):
         if not check_only and self._nss_config.replace_pii is not None:
             from ..pii_replacer import TabularPiiReplacer
 
-            assert self._replacement_plan is not None
             self._stage = RunStageEnum.PII_REPLACEMENT
             replacement_result = TabularPiiReplacer(
                 self._nss_config.replace_pii,
-                plan=self._replacement_plan,
+                plan=replacement_plan(self._nss_config.data.columns),
                 dataset_profile=self._profile,
                 data_config=self._nss_config.data,
             ).replace(original_training_df)

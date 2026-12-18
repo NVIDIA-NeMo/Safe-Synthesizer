@@ -388,14 +388,17 @@ def _shown(value: object) -> str:
 def with_sampler_values(
     settings: Mapping[str, ColumnSettings], mappings: Mapping[str, Mapping[str, list[str]]]
 ) -> dict[str, ColumnSettings]:
-    """Return ``settings`` with every ``auto`` ``sampler_values`` set from ``mappings``, or to ``{}``.
+    """Return ``settings`` with each column in ``mappings`` holding its mapping, and every other ``auto`` one ``{}``.
 
-    ``mappings`` holds the resolved data-to-sampler value mapping, by conditioning column.
+    ``mappings`` holds the resolved data-to-sampler value mapping, by conditioning column: the
+    entries the user set, the built-in ones for common spellings, and the LLM's.
     """
     return {
-        name: column
-        if column.sampler_values != AUTO_STR
-        else column.model_copy(update={"sampler_values": {k: list(v) for k, v in mappings.get(name, {}).items()}})
+        name: column.model_copy(update={"sampler_values": {k: list(v) for k, v in mappings[name].items()}})
+        if name in mappings
+        else column.model_copy(update={"sampler_values": {}})
+        if column.sampler_values == AUTO_STR
+        else column
         for name, column in settings.items()
     }
 

@@ -16,8 +16,6 @@ from nemo_safe_synthesizer.config.evaluation_report_data import EvaluationReport
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
-    PiiColumnPlan,
-    PiiReplacementPlan,
     PiiSamplerBackend,
     PiiSamplerConfig,
     ReplacePiiConfig,
@@ -412,18 +410,16 @@ class TestTelemetryEmission:
         assert event.model_dump(by_alias=True, mode="json")["piiSamplerBackend"] == expected_backend
 
     @pytest.mark.parametrize(
-        ("use_llm", "plan", "expected_source", "expected_columns_bucket"),
+        ("use_llm", "columns", "expected_source", "expected_columns_bucket"),
         [
-            (True, None, "auto_discovery", "undefined"),
-            (False, PiiReplacementPlan(), "provided", "0"),
+            (True, {}, "auto_discovery", "undefined"),
+            (False, {"x": ColumnSettings(entity_type=EntityType.OTHER, replace=False)}, "provided", "0"),
             (
                 False,
-                PiiReplacementPlan(
-                    columns_to_replace=[
-                        PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL),
-                        PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT),
-                    ]
-                ),
+                {
+                    "email": ColumnSettings(entity_type=EntityType.EMAIL, replace=True),
+                    "notes": ColumnSettings(entity_type=EntityType.FREE_TEXT, replace=True),
+                },
                 "provided",
                 "1-5",
             ),
@@ -431,15 +427,15 @@ class TestTelemetryEmission:
         ids=["llm-before-resolution", "rules-only-empty", "rules-only-with-free-text"],
     )
     def test_build_telemetry_event_reports_pii_plan_source_and_column_bucket(
-        self, use_llm: bool, plan: PiiReplacementPlan | None, expected_source: str, expected_columns_bucket: str
+        self, use_llm: bool, columns: dict[str, ColumnSettings], expected_source: str, expected_columns_bucket: str
     ):
         builder = _builder_for_telemetry()
         builder._nss_config = SafeSynthesizerParameters(
             emit_telemetry=True,
+            data=DataParameters(columns=columns),
             column_classification=ColumnClassificationParameters(use_llm=use_llm),
             replace_pii=ReplacePiiConfig(),
         )
-        builder._replacement_plan = plan
 
         event = _build_checked_telemetry_event(builder, TaskStatusEnum.COMPLETED)
 
@@ -449,9 +445,10 @@ class TestTelemetryEmission:
     def test_build_telemetry_event_prefers_plan_source_recorded_at_resolution(self):
         # Every entity type was set in data.columns, so LLM classification never ran although use_llm is on.
         builder = _builder_for_telemetry()
-        builder._nss_config = SafeSynthesizerParameters(emit_telemetry=True, replace_pii=ReplacePiiConfig())
-        builder._replacement_plan = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)]
+        builder._nss_config = SafeSynthesizerParameters(
+            emit_telemetry=True,
+            data=DataParameters(columns={"email": ColumnSettings(entity_type=EntityType.EMAIL, replace=True)}),
+            replace_pii=ReplacePiiConfig(),
         )
         builder._pii_plan_source = "provided"
 
