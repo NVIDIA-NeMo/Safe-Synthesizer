@@ -56,11 +56,9 @@ __all__ = [
     "PiiSamplerBackend",
     "PiiSamplerConfig",
     "ReplacePiiConfig",
-    "can_condition",
     "check_sampler_values",
     "is_columns_to_replace_type",
     "validate_dependency_relationship",
-    "validate_pattern_eligibility",
 ]
 
 DEFAULT_GLINER2_MODEL_ID = "fastino/gliner2-privacy-filter-PII-multi"
@@ -451,41 +449,12 @@ def is_columns_to_replace_type(entity_type: EntityType) -> bool:
     return ENTITY_BY_TYPE[entity_type].action is not EntityAction.IDENTIFY_ONLY
 
 
-def can_condition(entity_type: EntityType) -> bool:
-    """Whether ``entity_type`` may appear on a ``depends_on`` entry."""
-    return ENTITY_BY_TYPE[entity_type].can_condition
-
-
-def validate_pattern_eligibility(entity_type: EntityType | None, pattern: str | None) -> None:
-    """Validate context-free eligibility of a classification or plan pattern."""
-    if pattern is None:
-        return
-    if not pattern.strip():
-        raise ParameterError("pattern must be non-empty when provided")
-    if entity_type is None:
-        raise ParameterError("unclassified columns cannot include a pattern")
-    if ENTITY_BY_TYPE[entity_type].pattern_syntax is None:
-        raise ParameterError(f"entity_type {entity_type.value!r} does not allow pattern")
-
-
 def validate_dependency_relationship(
-    target_entity_type: EntityType,
-    source_entity_type: EntityType | None,
-    *,
-    target_column: str,
+    target_entity_type: EntityType, source_entity_type: EntityType, *, target_column: str
 ) -> None:
-    """Validate one dependency edge against the entity relationship catalog.
-
-    A missing source type is deferred until ``PiiReplacementPlan`` can infer it
-    from the complete replacement graph; the target must still support
-    dependencies at this earlier validation seam.
-    """
+    """Raise if the entity relationship catalog (``ALLOWED_DEPENDS_ON``) doesn't let the target depend on the source."""
     allowed = ALLOWED_DEPENDS_ON.get(target_entity_type, frozenset())
-    if not allowed:
-        raise ParameterError(
-            f"column {target_column!r}: entity_type {target_entity_type.value!r} does not allow depends_on"
-        )
-    if source_entity_type is None or source_entity_type in allowed:
+    if source_entity_type in allowed:
         return
     raise ParameterError(
         f"column {target_column!r}: depends_on entity_type "
@@ -505,23 +474,14 @@ class ConditioningColumn(NSSBaseModel):
     column_name: str = Field(description="Existing dataframe column that supplies the conditioning value.")
     entity_type: EntityType = Field(description="Entity this conditioning column holds.")
 
-    @model_validator(mode="after")
-    def _require_can_condition(self) -> Self:
-        if not can_condition(self.entity_type):
-            raise ParameterError(
-                f"entity_type {self.entity_type.value!r} cannot be used in depends_on "
-                f"(allowed: {sorted(e.entity_type.value for e in ENTITIES if e.can_condition)})"
-            )
-        return self
-
 
 class PiiColumnPlan(NSSBaseModel):
     """Replacement spec for one named column.
 
-    ``entity_type`` must have action ``REPLACE`` or ``REPLACE_IN_TEXT``, not
-    ``IDENTIFY_ONLY``.
-    Identify-only types (``date``, ``gender``, ``city``, …) are invalid here.
-    ``depends_on`` is allowed only for types in ``ALLOWED_DEPENDS_ON``.
+    ``replacement_plan`` lists only columns whose entity type has action ``REPLACE`` or
+    ``REPLACE_IN_TEXT``, never ``IDENTIFY_ONLY`` (``date``, ``gender``, ``city``, …), and the
+    banned combinations in ``config.columns`` keep a pattern off entity types without a pattern
+    syntax. ``PiiReplacementPlan`` checks ``depends_on`` against ``ALLOWED_DEPENDS_ON``.
     """
 
     column_name: str = Field(description="Name of the dataframe column to replace or scan.")
@@ -543,32 +503,10 @@ class PiiColumnPlan(NSSBaseModel):
         default_factory=list,
         exclude_if=lambda dependencies: not dependencies,
         description=(
-            "Columns that condition the replacement of this column. "
-            "Only entity types in ALLOWED_DEPENDS_ON may set this. Can omit "
-            "ConditioningColumn.entity_type when the plan also replaces the conditioner. "
-            "Matrix checks for explicit entity_type run here; omitted types and "
-            "exclusive-group checks are resolved on PiiReplacementPlan."
+            "Columns that condition the replacement of this column, each with its entity type. "
+            "PiiReplacementPlan checks them against ALLOWED_DEPENDS_ON and the exclusive groups."
         ),
     )
-
-    @model_validator(mode="after")
-    def _validate_entity_and_depends_on(self) -> Self:
-        entity = ENTITY_BY_TYPE[self.entity_type]
-        if entity.action is EntityAction.IDENTIFY_ONLY:
-            raise ParameterError(
-                f"column {self.column_name!r}: entity_type {self.entity_type.value!r} is "
-                "identify-only, so it is never replaced"
-            )
-        validate_pattern_eligibility(self.entity_type, self.pattern)
-        for dependency in self.depends_on:
-            if dependency.column_name == self.column_name:
-                raise ParameterError(f"column {self.column_name!r} cannot depend on itself")
-            validate_dependency_relationship(
-                self.entity_type,
-                dependency.entity_type,
-                target_column=self.column_name,
-            )
-        return self
 
 
 class PiiSamplerBackend(StrEnum):
@@ -610,8 +548,10 @@ class PiiReplacementPlan(Parameters):
     from the resolved ``data.columns``: one entry per column whose ``replace`` is true, with its
     entity type, pattern and ``depends_on``, and each conditioning column's ``sampler_values``
     as ``data_to_sampler_value_mapping``. ``columns_to_replace`` is a flat list whose
-    cross-column relationships are ``depends_on`` edges (a DAG). Context-free dependency and
-    graph checks are enforced here; plan-vs-dataframe checks live in
+    cross-column relationships are ``depends_on`` edges (a DAG). The dependency rules a user's
+    ``depends_on`` can break are checked here: the entity catalog's relationships, a replaceable
+    source that isn't replaced, a source entity type twice, and exclusive source groups.
+    ``replacement_order`` rejects a cycle. Plan-vs-dataframe checks live in
     ``pii_replacer.planning.validation``.
     """
 
@@ -635,33 +575,12 @@ class PiiReplacementPlan(Parameters):
     )
 
     @model_validator(mode="after")
-    def _validate_data_to_sampler_value_mapping(self) -> Self:
-        for column_name, mappings in self.data_to_sampler_value_mapping.items():
-            if not column_name.strip():
-                raise ParameterError("data_to_sampler_value_mapping column names must be non-empty")
-            check_sampler_values(mappings, f"data_to_sampler_value_mapping for column {column_name!r}")
-        return self
-
-    @model_validator(mode="after")
-    def _reject_duplicate_replace_columns(self) -> Self:
-        seen: set[str] = set()
-        duplicates: list[str] = []
-        for spec in self.columns_to_replace:
-            if spec.column_name in seen:
-                duplicates.append(spec.column_name)
-            seen.add(spec.column_name)
-        if duplicates:
-            raise ParameterError(
-                "columns_to_replace has duplicate column_name values: " + ", ".join(repr(name) for name in duplicates)
-            )
-        return self
-
-    @model_validator(mode="after")
     def _check_depends_on(self) -> Self:
         """Reject a dependency the target's entity type can't have, or on a PII column the plan doesn't replace."""
         targets = {spec.column_name for spec in self.columns_to_replace}
         for spec in self.columns_to_replace:
             for dep in spec.depends_on:
+                validate_dependency_relationship(spec.entity_type, dep.entity_type, target_column=spec.column_name)
                 if dep.column_name not in targets and is_columns_to_replace_type(dep.entity_type):
                     raise ParameterError(
                         f"column {spec.column_name!r}: depends_on column "
@@ -669,7 +588,6 @@ class PiiReplacementPlan(Parameters):
                         "one PII replacement replaces; set replace: true on that column in data.columns, "
                         "or leave it out of depends_on"
                     )
-                validate_dependency_relationship(spec.entity_type, dep.entity_type, target_column=spec.column_name)
         return self
 
     @model_validator(mode="after")
@@ -706,12 +624,6 @@ class PiiReplacementPlan(Parameters):
                 raise ParameterError(
                     f"column {spec.column_name!r}: depends_on mixes mutually exclusive conditioner groups: {formatted}"
                 )
-        return self
-
-    @model_validator(mode="after")
-    def _reject_dependency_cycles(self) -> Self:
-        """Reject cycles defensively even though the current catalog is acyclic."""
-        self.replacement_order()
         return self
 
     def replacement_order(self) -> tuple[PiiColumnPlan, ...]:

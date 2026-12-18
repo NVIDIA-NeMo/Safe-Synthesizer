@@ -437,8 +437,6 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
             pattern = column.pattern if value_type in (ValueType.TEXT, ValueType.DATETIME) else None
             if _is_integer_mask_column(value_type, entity_types[name]) and _is_digit_mask(column.pattern or ""):
                 pattern = column.pattern  # an integer ID's digits-only mask, such as ######
-            if pattern is not None and ENTITY_BY_TYPE[entity_types[name]].pattern_syntax is None:
-                pattern = None  # a DATETIME column's own date format, for an entity type that takes none
             depends_on = column.depends_on if isinstance(column.depends_on, list) else []
             specs.append(
                 PiiColumnPlan(

@@ -23,10 +23,10 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiReplacementPlan,
     PiiSamplerBackend,
     ReplacePiiConfig,
-    can_condition,
     is_columns_to_replace_type,
 )
 from nemo_safe_synthesizer.defaults import NSS_NEMOTRON_PERSONAS_PATH_ENV, default_nemotron_personas_path
+from nemo_safe_synthesizer.errors import ParameterError
 
 
 @pytest.mark.unit
@@ -42,69 +42,24 @@ class TestEntityCatalog:
         assert not is_columns_to_replace_type(EntityType.OTHER)
 
     def test_conditioners_match_can_condition_flag(self) -> None:
-        assert can_condition(EntityType.FIRST_NAME)
-        assert can_condition(EntityType.GENDER)
-        assert not can_condition(EntityType.EMAIL)
-        assert not can_condition(EntityType.FREE_TEXT)
+        assert ENTITY_BY_TYPE[EntityType.FIRST_NAME].can_condition
+        assert ENTITY_BY_TYPE[EntityType.GENDER].can_condition
+        assert not ENTITY_BY_TYPE[EntityType.EMAIL].can_condition
+        assert not ENTITY_BY_TYPE[EntityType.FREE_TEXT].can_condition
 
     def test_depends_on_matrix_only_lists_conditionable_types(self) -> None:
         for sources in ALLOWED_DEPENDS_ON.values():
             for source in sources:
-                assert can_condition(source)
+                assert ENTITY_BY_TYPE[source].can_condition
 
 
 @pytest.mark.unit
 class TestPiiColumnPlan:
-    def test_identify_only_entity_type_is_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="identify-only"):
-            PiiColumnPlan(column_name="sex", entity_type=EntityType.GENDER)
-
-    def test_pattern_rejected_when_entity_has_no_pattern_syntax(self) -> None:
-        with pytest.raises(ValidationError, match="does not allow pattern"):
-            PiiColumnPlan(column_name="ssn", entity_type=EntityType.NATIONAL_ID, pattern="###-##-####")
-        with pytest.raises(ValidationError, match="does not allow pattern"):
-            PiiColumnPlan(column_name="addr", entity_type=EntityType.STREET_ADDRESS, pattern="#### Main St")
-        with pytest.raises(ValidationError, match="does not allow pattern"):
-            PiiColumnPlan(column_name="notes", entity_type=EntityType.FREE_TEXT, pattern="{First}")
-
-    @pytest.mark.parametrize("pattern", ["", "  "])
-    def test_empty_pattern_is_rejected(self, pattern: str) -> None:
-        with pytest.raises(ValidationError, match="pattern must be non-empty when provided"):
-            PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern=pattern)
-
     def test_strftime_and_name_parts_patterns_are_accepted(self) -> None:
         dob = PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%d.%m.%y")
         name = PiiColumnPlan(column_name="first", entity_type=EntityType.FIRST_NAME, pattern="{First}")
         assert dob.pattern == "%d.%m.%y"
         assert name.pattern == "{First}"
-
-    def test_depends_on_rejected_for_entities_not_in_matrix(self) -> None:
-        with pytest.raises(ValidationError, match="does not allow depends_on"):
-            PiiColumnPlan(
-                column_name="phone",
-                entity_type=EntityType.PHONE_NUMBER,
-                depends_on=[ConditioningColumn(column_name="gender", entity_type=EntityType.GENDER)],
-            )
-
-    def test_depends_on_rejected_when_type_not_in_allowlist(self) -> None:
-        with pytest.raises(ValidationError, match="is not allowed for entity_type 'last_name'"):
-            PiiColumnPlan(
-                column_name="last",
-                entity_type=EntityType.LAST_NAME,
-                depends_on=[ConditioningColumn(column_name="gender", entity_type=EntityType.GENDER)],
-            )
-
-    def test_email_cannot_be_a_conditioner(self) -> None:
-        with pytest.raises(ValidationError, match="cannot be used in depends_on"):
-            ConditioningColumn(column_name="email", entity_type=EntityType.EMAIL)
-
-    def test_self_dependency_is_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="cannot depend on itself"):
-            PiiColumnPlan(
-                column_name="name",
-                entity_type=EntityType.FULL_NAME,
-                depends_on=[ConditioningColumn(column_name="name", entity_type=EntityType.FULL_NAME)],
-            )
 
 
 @pytest.mark.unit
@@ -227,8 +182,28 @@ class TestPiiReplacementPlan:
                 }
             )
 
+    @pytest.mark.parametrize(
+        ("target", "source"),
+        [
+            pytest.param(EntityType.PHONE_NUMBER, EntityType.GENDER, id="target-takes-no-dependencies"),
+            pytest.param(EntityType.LAST_NAME, EntityType.GENDER, id="source-not-in-allowlist"),
+            pytest.param(EntityType.FIRST_NAME, EntityType.EMAIL, id="email-conditions-nothing"),
+        ],
+    )
+    def test_dependencies_outside_the_catalog_are_rejected(self, target: EntityType, source: EntityType) -> None:
+        with pytest.raises(ValidationError, match=f"is not allowed for entity_type '{target.value}'"):
+            PiiReplacementPlan(
+                columns_to_replace=[
+                    PiiColumnPlan(
+                        column_name="target",
+                        entity_type=target,
+                        depends_on=[ConditioningColumn(column_name="source", entity_type=source)],
+                    )
+                ]
+            )
+
     def test_a_replaced_conditioner_must_be_conditionable(self) -> None:
-        with pytest.raises(ValidationError, match="cannot be used in depends_on"):
+        with pytest.raises(ValidationError, match="is not allowed for entity_type 'email'"):
             PiiReplacementPlan.model_validate(
                 {
                     "columns_to_replace": [
@@ -242,23 +217,12 @@ class TestPiiReplacementPlan:
                 }
             )
 
-    def test_duplicate_replace_columns_are_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="duplicate column_name"):
-            PiiReplacementPlan.model_validate(
-                {
-                    "columns_to_replace": [
-                        {"column_name": "name", "entity_type": "first_name"},
-                        {"column_name": "name", "entity_type": "last_name"},
-                    ]
-                }
-            )
-
-    def test_dependency_cycles_are_rejected_defensively(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_replacement_order_rejects_dependency_cycles(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # The current catalog is acyclic. Temporarily allow the reverse edge to
-        # verify that the plan model still protects future catalog changes.
+        # verify that ordering still protects future catalog changes.
         monkeypatch.setitem(ALLOWED_DEPENDS_ON, EntityType.FULL_NAME, frozenset({EntityType.FIRST_NAME}))
 
-        with pytest.raises(ValidationError, match="dependencies contain a cycle"):
+        with pytest.raises(ParameterError, match="dependencies contain a cycle"):
             PiiReplacementPlan.model_validate(
                 {
                     "columns_to_replace": [
@@ -274,11 +238,11 @@ class TestPiiReplacementPlan:
                         },
                     ]
                 }
-            )
+            ).replacement_order()
 
     def test_street_address_takes_no_locality_dependencies(self) -> None:
         # Only the street is replaced; the original locality text stays as written.
-        with pytest.raises(ValidationError, match="cannot be used in depends_on"):
+        with pytest.raises(ValidationError, match="is not allowed for entity_type 'street_address'"):
             PiiReplacementPlan.model_validate(
                 {
                     "columns_to_replace": [
@@ -557,25 +521,6 @@ class TestReplacePiiConfig:
     def test_plan_rejects_null_sampler_values(self) -> None:
         with pytest.raises(ValidationError, match="list_type"):
             PiiReplacementPlan.model_validate({"data_to_sampler_value_mapping": {"sex": {"Non-binary": None}}})
-
-    @pytest.mark.parametrize(
-        ("mappings", "error"),
-        [
-            ({"": {"work": ["personal"]}}, "column names must be non-empty"),
-            ({"sex": {"": ["female"]}}, "dataset values must be non-empty"),
-            ({"sex": {"Woman": []}}, "must list non-empty sampler values"),
-            ({"sex": {"Woman": [" "]}}, "must list non-empty sampler values"),
-            ({"sex": {"Woman": ["female"], "woman": ["female"]}}, "dataset value 'woman' twice, ignoring case"),
-            ({"sex": {"Woman": ["female", "FEMALE"]}}, "lists a sampler value twice, ignoring case"),
-        ],
-    )
-    def test_plan_rejects_invalid_data_to_sampler_value_mapping(
-        self,
-        mappings: object,
-        error: str,
-    ) -> None:
-        with pytest.raises(ValidationError, match=error):
-            PiiReplacementPlan.model_validate({"data_to_sampler_value_mapping": mappings})
 
     def test_default_nemotron_personas_path_uses_env_then_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
