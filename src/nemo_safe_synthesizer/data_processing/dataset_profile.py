@@ -122,7 +122,6 @@ __all__ = [
     "read_columns",
     "read_saved_profile",
     "restore_input_dtypes",
-    "write_numbers",
 ]
 
 logger = get_logger(__name__)
@@ -328,6 +327,13 @@ class DatasetProfile(BaseModel):
             "as missing too. Empty for DataFrame and Parquet inputs."
         ),
     )
+    locale: str | None = Field(
+        default=None,
+        description=(
+            "The data.locale the columns were read with, such as en_US. Numbers with a pattern are written "
+            "back with its separators; with none, with , and ."
+        ),
+    )
 
     def __getitem__(self, name: str) -> ColumnProfile:
         if (column := self.get(name)) is None:
@@ -353,12 +359,12 @@ class DatasetProfile(BaseModel):
         """Return how the saved records are stored, as Parquet schema metadata for ``write_parquet``.
 
         Saved with the training split: each column's value type, pattern, UTC offset,
-        input dtype and ``from_text``, and the missing texts. Entity types, flags and counts are
+        input dtype and ``from_text``, the missing texts, and the locale. Entity types, flags and counts are
         left out; see ``read_saved_profile``.
         """
         stored = self.model_dump(
             mode="json",
-            include={"columns": {"__all__": set(_STORED_COLUMN_FIELDS)}, "missing_text": True},
+            include={"columns": {"__all__": set(_STORED_COLUMN_FIELDS)}, "missing_text": True, "locale": True},
         )
         return {PROFILE_METADATA_KEY: json.dumps(stored).encode()}
 
@@ -459,7 +465,7 @@ def read_columns(
         locale: The dataset's locale, such as ``"en_US"``. Decides whether ``01/02/2024`` is
             day first or month first; with no locale, such a column stays TEXT.
             It also picks the decimal and thousands separators numbers use; with no locale,
-            ``.`` and ``,``.
+            ``.`` and ``,``. The profile keeps it, so numbers are written back the same way.
         missing_values: Cell texts that count as missing in a text input, saved in the profile.
             Defaults to ``missing_text_values()``.
         consume: Remove each column from ``df`` as soon as it is converted, so its text is freed
@@ -499,7 +505,7 @@ def read_columns(
         types.append(column)
         del series
     result = pd.DataFrame(converted, index=index)
-    return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
+    return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText(), locale=locale)
 
 
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tuple[pd.DataFrame, DatasetProfile]:
@@ -533,7 +539,7 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
     for name in df.columns:
         column = profile.get(str(name)) if profile is not None else None
         columns.append(column if column is not None else built[str(name)])
-    return result, DatasetProfile(columns=columns)
+    return result, DatasetProfile(columns=columns, locale=profile.locale if profile is not None else None)
 
 
 def converts_text(column: ColumnProfile) -> bool:
@@ -662,7 +668,7 @@ def _needs_conversion(values: pd.Series, column: ColumnProfile) -> bool:
     return False
 
 
-def format_for_output(df: pd.DataFrame, profile: DatasetProfile, locale: str | None = None) -> pd.DataFrame:
+def format_for_output(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Write INTEGER, DECIMAL and DATETIME columns that have a pattern with it, for a text output such as CSV.
 
     ``12.5`` in a column whose pattern is ``0.00`` is written ``"12.50"``, and a datetime in a
@@ -670,11 +676,11 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile, locale: str | N
     unchanged: INTEGER columns are ``Int64`` and print with no ``.0``, and TEXT columns hold the
     text written in the input.
 
-    ``locale``, the dataset's ``data.locale``, picks the decimal and thousands separators, so
-    ``1234.5`` in a column whose pattern is ``$#,##0.00`` is written ``"$1,234.50"``, or
-    ``"$1.234,50"`` with ``de_DE``. With no locale, ``,`` and ``.`` are used.
+    The profile's locale, the ``data.locale`` the input was read with, picks the decimal and
+    thousands separators, so ``1234.5`` in a column whose pattern is ``$#,##0.00`` is written
+    ``"$1,234.50"``, or ``"$1.234,50"`` with ``de_DE``. With no locale, ``,`` and ``.`` are used.
     """
-    parsed_locale = babel_locale(locale)
+    parsed_locale = babel_locale(profile.locale)
     result = datetimes_to_text(df, profile)
     for name in df.columns:
         column = profile.get(str(name))
@@ -683,7 +689,7 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile, locale: str | N
             and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
             and column.pattern is not None
         ):
-            result[name] = write_numbers(df[name], column, parsed_locale)
+            result[name] = _write_numbers(df[name], column, parsed_locale)
     return result
 
 
@@ -704,7 +710,7 @@ def datetimes_to_text(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     return result
 
 
-def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile, locale: str | None = None) -> pd.DataFrame:
+def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:
     """Turn each column back into the pandas dtype it had in a DataFrame or Parquet input.
 
     A ``category`` input column becomes ``category`` again, with its categories taken from the
@@ -714,9 +720,9 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile, locale: str 
     blank stays ``Int64``. CSV inputs have no input dtypes, so their columns are returned unchanged,
     except that a time-only DATETIME column, such as one of ``11:25:00``, becomes Python ``time``
     values, so the placeholder date its datetimes carry is never shown.
-    ``locale`` is the dataset's locale, as for ``format_for_output``.
+    Numbers are written with the profile's locale, as for ``format_for_output``.
     """
-    parsed_locale = babel_locale(locale)
+    parsed_locale = babel_locale(profile.locale)
     result = df.copy(deep=False)
     for name in df.columns:
         column = profile.get(str(name))
@@ -736,7 +742,7 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, locale: Local
     if input_dtype in _BOOL_DTYPES:
         return _to_input_booleans(series, input_dtype)
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
-        series = write_numbers(series, column, locale)
+        series = _write_numbers(series, column, locale)
     elif column.from_text and column.value_type == ValueType.DATETIME:
         series = format_datetimes(series, column.pattern)
     if input_dtype == "category":
@@ -1449,7 +1455,7 @@ def _to_decimals(values: pd.Series) -> pd.Series:
     return pd.to_numeric(values, errors="coerce").astype("Float64")
 
 
-def write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
+def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
     """Write an INTEGER or DECIMAL column as text with its pattern, as it was written in a text input.
 
     A pattern such as ``0.00`` or ``$#,##0.00`` is written by ``format_numbers`` with the locale's

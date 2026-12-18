@@ -449,8 +449,8 @@ class TimeseriesBackend(VllmBackend):
             )
             # Sort by group and timestamp for consistent output
             df = self._sort_dataframe(df)
-            # Written like the final output: dates and numbers with the columns' patterns and data.locale.
-            df = format_for_output(df, self._dataset_profile, locale=self.config.data.locale)
+            # Written like the final output: dates and numbers with the columns' patterns.
+            df = format_for_output(df, self._dataset_profile)
         except Exception:
             logger.exception(f"Failed to build DataFrame for {snapshot.label}% snapshot")
             return

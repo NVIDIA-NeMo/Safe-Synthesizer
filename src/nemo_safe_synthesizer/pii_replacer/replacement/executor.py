@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Container, Hashable, Mapping
+from collections.abc import Container, Hashable, Mapping
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -111,15 +111,8 @@ class ReplacementExecutor:
         capture_replacement_map: bool = False,
         find_and_replace: bool = False,
         locale: str = "en_US",
-        number_writers: Mapping[str, Callable[[pd.Series], pd.Series]] | None = None,
     ) -> None:
-        """Build an executor for ``plan``.
-
-        ``number_writers`` writes each formatted-number column's numbers in the column's pattern, such
-        as ``$1,234.50`` for ``1234.5``. Find-and-replace then also searches free text for that spelling.
-        """
         self._plan = plan
-        self._number_writers = dict(number_writers or {})
         self._generator = generator
         self._group_column = group_column
         self._base_seed = base_seed
@@ -288,7 +281,6 @@ class ReplacementExecutor:
         if not isinstance(column_position, int):
             raise ParameterError(f"replacement column {spec.column_name!r} is duplicated in the dataframe")
         original_texts = dataframe.iloc[:, column_position].astype(str).tolist()
-        written_texts = self._written_numbers(spec, dataframe.iloc[:, column_position])
         address_parts = self._address_parts.get(spec.column_name, {})
         for row_position in range(len(dataframe)):
             original = dataframe.iat[row_position, column_position]
@@ -297,9 +289,6 @@ class ReplacementExecutor:
             key = self._mapping_key(spec, row_position, canonicalize_scalar(original), group_identities)
             text = original_texts[row_position]
             self._free_text.register_structured_mapping(key, spec, text, text, address_parts.get(text))
-            written = written_texts[row_position] if written_texts is not None else None
-            if written is not None and written != text:
-                self._free_text.register_structured_mapping(key, spec, written, written)
 
     def _reset_execution_state(self) -> None:
         self._cache.clear()
@@ -376,7 +365,6 @@ class ReplacementExecutor:
         # Generators receive the same text form that plan validation checked patterns against;
         # the typed canonical identity is kept for cache keys and seeds.
         original_texts = working.iloc[:, column_position].astype(str).tolist()
-        written_texts = self._written_numbers(spec, working.iloc[:, column_position])
         if working.iloc[:, column_position].notna().any():
             working[spec.column_name] = working[spec.column_name].astype(object)
         address_parts = self._address_parts.get(spec.column_name, {})
@@ -395,8 +383,6 @@ class ReplacementExecutor:
                 self._replacement_for(key, spec, original_text, dependencies, address_parts.get(original_text)),
             )
             working.iat[row_position, column_position] = replacement
-            if written_texts is not None:
-                self._register_written_number(key, spec, original_text, written_texts[row_position], replacement)
             if self._capture_replacement_map:
                 self._replacement_records.append(
                     StructuredReplacementRecord(
@@ -408,34 +394,6 @@ class ReplacementExecutor:
                         replacement_value=replacement,
                     )
                 )
-
-    def _written_numbers(self, spec: PiiColumnPlan, values: pd.Series) -> list[str | None] | None:
-        """Return a formatted-number column's values written in its pattern, or None for any other column."""
-        write = self._number_writers.get(spec.column_name)
-        if write is None:
-            return None
-        return [text if isinstance(text, str) else None for text in write(values)]
-
-    def _register_written_number(
-        self,
-        key: StructuredMappingKey,
-        spec: PiiColumnPlan,
-        original_text: str,
-        written: str | None,
-        replacement: str,
-    ) -> None:
-        """Map an original number's written form, such as ``$1,234.50``, to its replacement's, for free text.
-
-        The structured mapping holds the stored number's text, ``1234.5``, which free text rarely contains.
-        A replacement that isn't a number has no written form and is left out.
-        """
-        if written is None or written == original_text:
-            return
-        # Not Float64: a whole-number replacement longer than 15 digits must keep every digit.
-        number = pd.to_numeric(pd.Series([replacement], dtype=object), errors="coerce")
-        (written_replacement,) = self._number_writers[spec.column_name](number).tolist()
-        if isinstance(written_replacement, str):
-            self._free_text.register_structured_mapping(key, spec, written, written_replacement)
 
     def _mapping_key(
         self,
