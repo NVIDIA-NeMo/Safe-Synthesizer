@@ -9,7 +9,7 @@ import pandas as pd
 
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
-from ..data_processing.actions.dates import pattern_has_date, strftime_extra
+from ..data_processing.actions.dates import strftime_extra
 from ..data_processing.dataset_profile import DatasetProfile
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
 from ..data_processing.record_utils import parse_date_bound
@@ -154,14 +154,13 @@ def process_timeseries_data(
 
 
 def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, timestamp_format: str) -> str:
-    """Return the timestamp column's ``min_value`` or ``max_value`` from ``data.columns`` when it moves the range.
+    """Return the timestamp column's ``min_value`` or ``max_value`` from ``data.columns``, or ``computed`` when unset.
 
     ``computed`` is the moment every group shares, written in the column's pattern, or elapsed
-    seconds as a number (``validate_start_stop_consistency``). A bound NSS measured on the training
-    split is the same moment, so ``computed`` is kept. A bound the user set to another moment, written
-    in the column's pattern or as ISO 8601 (or as a number for elapsed seconds), replaces it, written
-    in the column's pattern, since generation parses start and stop with it. A column of times of
-    day takes a time, such as ``07:45:00``.
+    seconds as a number (``validate_start_stop_consistency``). ``fill_allowed_values`` measured the
+    bound on the same training split, so it is the same moment unless the user moved it. A date
+    bound is written in the column's pattern, since generation parses start and stop with it; the
+    user may have written it as ISO 8601. A column of times of day takes a time, such as ``07:45:00``.
     """
     column = config.data.timestamp_column
     settings = config.data.columns.get(column) if column is not None else None
@@ -169,18 +168,10 @@ def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, time
     if value is None or value == AUTO_STR:
         return computed
     if timestamp_format == "elapsed_seconds":
-        try:
-            bound = float(value)
-            return computed if float(computed) == bound else str(int(bound) if bound.is_integer() else bound)
-        except (TypeError, ValueError):
-            return computed
+        bound = float(value)
+        return str(int(bound) if bound.is_integer() else bound)
+    # _check_date_bounds rejected a bound that neither the pattern nor ISO 8601 reads.
     moment = parse_date_bound(str(value), timestamp_format, keep_offset=True)
     if moment is None:
-        kind = "date" if pattern_has_date(timestamp_format) else "time"
-        logger.user.warning(
-            f"Ignoring data.columns.{column}.{field} {value!r}: it is not a {kind} in the format {timestamp_format!r}"
-        )
-        return computed
-    if parse_date_bound(computed, timestamp_format, keep_offset=True) == moment:
-        return computed
+        raise InternalError(f"data.columns.{column}.{field} {value!r} is not a date in {timestamp_format!r}")
     return strftime_extra(moment, timestamp_format)
