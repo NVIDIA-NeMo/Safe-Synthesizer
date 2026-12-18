@@ -401,7 +401,7 @@ class ConfigBuilder:
                 raise ValueError("Data source must be a pandas DataFrame or a URL")
 
 
-def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]:
+def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText]:
     """Read a CSV for value type detection: as text, with the cells that count as missing.
 
     ``na_values`` and ``keep_default_na`` set which cells count as missing, and

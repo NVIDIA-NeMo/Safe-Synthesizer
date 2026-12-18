@@ -672,9 +672,10 @@ class SafeSynthesizer(ConfigBuilder):
 
         Columns replacement didn't change are the file's text, such as ``"N/A"`` or ``" 77516"``;
         in replaced columns, cells left blank keep the file's text too. The text is read only now,
-        from the bytes the input was read from. Inputs not read as text are returned as they are.
+        from the bytes the input was read from; a CSV is always read as text. Other inputs are
+        returned as they are.
         """
-        if self._data_source_csv is None or self._input_frame is not None:
+        if self._data_source_csv is None:
             return output
         # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
         text = self._data_source_csv.read_text().rename(columns=str)

@@ -56,6 +56,7 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
         rope_scaling_factor=1,
     )
 
+    df["ts"] = pd.to_datetime(df["ts"], format="%d/%m/%Y")  # A job holds a DATETIME column as datetimes.
     _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
     assert metadata is not None
@@ -76,6 +77,7 @@ def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
         rope_scaling_factor=1,
     )
 
+    df["ts"] = pd.to_datetime(df["ts"], format="%m/%d/%Y")  # A job holds a DATETIME column as datetimes.
     result, result_config, metadata = process_timeseries_data(df.copy(), config)
 
     assert metadata is not None
@@ -114,6 +116,7 @@ def test_process_timeseries_data_writes_a_moved_date_bound_in_the_pattern():
         rope_scaling_factor=1,
     )
 
+    df["ts"] = pd.to_datetime(df["ts"], format="%d/%m/%Y")  # A job holds a DATETIME column as datetimes.
     _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
     assert metadata is not None
@@ -275,6 +278,9 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(order_training_examples_by="ts", columns=columns, group_training_examples_by="group")
 
+        if columns["ts"]["value_type"] == "datetime":
+            # A job holds a DATETIME column as datetimes.
+            df["ts"] = pd.to_datetime(df["ts"], format=columns["ts"]["pattern"])
         _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
         assert metadata is not None
@@ -397,6 +403,9 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
         rope_scaling_factor=1,
     )
 
+    data["timestamp"] = pd.to_datetime(
+        data["timestamp"], format="%m/%d/%Y"
+    )  # A job holds DATETIME columns as datetimes.
     result, _, metadata = process_timeseries_data(data, config)
 
     assert metadata is not None
