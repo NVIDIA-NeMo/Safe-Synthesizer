@@ -1067,28 +1067,6 @@ class TestTimeSeriesDataShapeCheck:
 
         assert any(i.code == "timeseries_no_value_columns" and i.severity == "error" for i in issues)
 
-    def test_mixed_timestamp_formats_report_parse_failure(self):
-        df = pd.DataFrame(
-            {
-                "grp": ["A", "A", "B", "B"],
-                "ts": ["01/01/2024", "01/02/2024", "01/01/2024", "01/2024"],
-                "value": [1, 2, 3, 4],
-            }
-        )
-        config = self._make_config("%m/%d/%Y")
-
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
-
-        assert any(i.code == "timestamp_parse_failed" and i.severity == "error" for i in issues)
-
-    def test_timestamp_pattern_mismatch_reports_parse_failure(self):
-        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
-        config = self._make_config(timestamp_format="%m/%d/%Y")
-
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
-
-        assert any(i.code == "timestamp_parse_failed" and i.severity == "error" for i in issues)
-
     def test_text_timestamp_column_reports_format_mismatch(self):
         df = pd.DataFrame({"grp": ["A", "A"], "ts": ["soon", "later"], "value": [1, 2]})
         config = self._make_config()
@@ -1131,13 +1109,8 @@ class TestTimeSeriesDataShapeCheck:
         df = pd.DataFrame(
             {
                 "grp": ["A", "A", "A", "B", "B"],
-                "ts": [
-                    "2024-01-01",
-                    "2024-01-02",
-                    "2024-01-03",
-                    "2024-01-02",
-                    "2024-01-04",
-                ],
+                # A job holds a DATETIME column as datetimes.
+                "ts": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-02", "2024-01-04"]),
                 "value": [1, 2, 3, 4, 5],
             }
         )

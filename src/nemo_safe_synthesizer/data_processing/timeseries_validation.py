@@ -20,7 +20,7 @@ from ..config.types import AUTO_STR
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..errors import DataError, InternalError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
-from .actions.dates import strftime_extra, strptime_pattern
+from .actions.dates import strftime_extra
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .validation import (
     check_groupby_column,
@@ -300,32 +300,21 @@ def _convert_timestamps(
     timestamp_col: str,
     timestamp_format: str | None,
 ) -> tuple[pd.DataFrame, str]:
-    """Return the data with the timestamp column as datetimes, and the format training writes it with.
+    """Return the data, whose timestamp column is datetimes, and the format training writes it with.
 
-    A job keeps a DATETIME timestamp column as datetimes, so they are used as they are. Only a
-    timestamp column of text is parsed, with the timestamp column's pattern in ``data.columns``.
+    A job keeps a DATETIME timestamp column as datetimes, and ``_column_timestamp_format`` rejects
+    any other value type but numbers of elapsed seconds, so the values are used as they are.
+
+    Raises:
+        TimeSeriesDataValidationError: If ``df`` is empty.
+        InternalError: If the format is unresolved or the column isn't datetimes.
     """
     if len(df) == 0:
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED, "Cannot read timestamps from an empty DataFrame"
         )
-
-    if timestamp_format is None:
-        raise InternalError("the timestamp column's format must be resolved before timestamps are parsed")
-
-    if pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
-        return df, timestamp_format
-
-    df[timestamp_col] = pd.to_datetime(df[timestamp_col], format=strptime_pattern(timestamp_format), errors="coerce")
-
-    nat_count = int(df[timestamp_col].isna().sum())
-    if nat_count > 0:
-        raise TimeSeriesDataValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
-            f"Failed to parse {nat_count} values of the timestamp column '{timestamp_col}' with its pattern "
-            f"'{timestamp_format}'. Check the data, or set the column's pattern in data.columns.",
-        )
-
+    if timestamp_format is None or not pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
+        raise InternalError("the timestamp column must be datetimes with a resolved format before time-series checks")
     return df, timestamp_format
 
 
