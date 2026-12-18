@@ -18,7 +18,7 @@ import pandas as pd
 from ..config.columns import ALLOWED_VALUE_FIELDS, ColumnSettings, ValueType
 from ..config.types import AUTO_STR
 from ..errors import InternalError
-from .dataset_profile import ColumnProfile, DatasetProfile, build_profile
+from .dataset_profile import ColumnProfile, DatasetProfile, build_profile, format_datetimes
 
 JSON_TYPES = {
     ValueType.TEXT: ["string"],
@@ -202,13 +202,13 @@ def _date_bounds(present: pd.Series, column: ColumnProfile) -> tuple[object, obj
 
 
 def _dates_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
-    """Return a DATETIME column's values as text: with its pattern (``ColumnProfile.format_datetimes``), or ISO 8601.
+    """Return a DATETIME column's values as text: with its pattern (``format_datetimes``), or ISO 8601.
 
     Times of day, and values with a UTC offset, are written as ``format_datetimes`` writes them. A
     column with no pattern is written as ISO 8601. Blanks stay blank.
     """
     if column.pattern is not None:
-        return column.format_datetimes(values)
+        return format_datetimes(values, column.pattern)
     return values.map(lambda value: value.isoformat() if pd.notna(value) else None)
 
 
