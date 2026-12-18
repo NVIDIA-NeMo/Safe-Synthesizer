@@ -404,7 +404,7 @@ def _columns(
     tabular_columns = set(datasets.get_tabular_columns())
     results = []
     for field in component.evaluation_fields:
-        profile = datasets.dataset_profile.get(str(field.name)) if datasets.dataset_profile is not None else None
+        profile = datasets.dataset_profile[str(field.name)]
         scored_by = [metric.name for metric in quality if str(field.name) in metric.scored_columns]
         results.append(
             ColumnResult(
@@ -421,9 +421,9 @@ def _columns(
                     else None
                 ),
                 pii=_column_pii(field.column_statistics),
-                value_type=profile.value_type.value if profile is not None else None,
-                entity_type=profile.entity_type.value if profile is not None else None,
-                categorical=profile.categorical if profile is not None else None,
+                value_type=profile.value_type.value,
+                entity_type=profile.entity_type.value,
+                categorical=profile.categorical,
                 scored_by=scored_by,
                 skip_reason=None if scored_by else _skip_reason(str(field.name), datasets),
             )
@@ -433,9 +433,7 @@ def _columns(
 
 def _skip_reason(name: str, datasets: EvaluationDatasets) -> str:
     """Return why no quality metric scored a column of ``datasets``."""
-    profile = datasets.dataset_profile.get(name) if datasets.dataset_profile is not None else None
-    if profile is None:
-        return "Not in the dataset profile"
+    profile = datasets.dataset_profile[name]
     if (reason := quality_skip_reason(profile)) is not None:
         return reason
     if not profile.evaluate_quality:
