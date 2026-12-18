@@ -83,7 +83,6 @@ __all__ = [
     "column_mask",
     "NAME_RULES",
     "ColumnClassification",
-    "RuleClassification",
     "NameRule",
     "classify_columns",
     "row_counter_columns",
@@ -163,16 +162,12 @@ _NAME_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 
 class ColumnClassification(BaseModel):
-    """One column's entity type, from rule-based or LLM classification, and its format when the type takes one.
-
-    ``entity_type`` is None only in LLM classification's answer for a column it found no entity in.
-    Changes in #866.
-    """
+    """One column's entity type, from rule-based or LLM classification, and its format when the type takes one."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     column_name: str
-    entity_type: EntityType | None
+    entity_type: EntityType
     pattern: str | None = None
 
     @model_validator(mode="after")
@@ -181,22 +176,13 @@ class ColumnClassification(BaseModel):
         return self
 
 
-class RuleClassification(ColumnClassification):
-    """One column's answer from rule-based classification, whose entity type is always set: ``other`` if no rule matched.
-
-    Changes in #866.
-    """
-
-    entity_type: EntityType
-
-
 def classify_columns(
     df: pd.DataFrame,
     profile: DatasetProfile,
     *,
     group_column: str | None = None,
     columns: Collection[str] | None = None,
-) -> dict[str, RuleClassification]:
+) -> dict[str, ColumnClassification]:
     """Return each column's entity type from the rules in this module's docstring.
 
     Args:
@@ -213,12 +199,12 @@ def classify_columns(
     wanted = None if columns is None else set(columns)
     group = group_column if group_column is not None and group_column in df.columns else None
     counters = row_counter_columns(df, group_column=group)
-    result: dict[str, RuleClassification] = {}
+    result: dict[str, ColumnClassification] = {}
     for column in profile.columns:
         if (wanted is not None and column.name not in wanted) or column.name not in df.columns:
             continue
         entity_type, pattern = _classify(df, column, group=group, is_row_counter=column.name in counters)
-        result[column.name] = RuleClassification(column_name=column.name, entity_type=entity_type, pattern=pattern)
+        result[column.name] = ColumnClassification(column_name=column.name, entity_type=entity_type, pattern=pattern)
     return result
 
 

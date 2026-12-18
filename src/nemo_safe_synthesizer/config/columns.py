@@ -176,9 +176,11 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Whether PII replacement replaces the column, or rewrites the PII in a free_text column. auto "
-            "follows the entity type: names and contact details are replaced; gender, city, state and "
-            "other context columns are kept. replace_pii: null skips replacement and leaves this "
-            "field as written."
+            "follows the entity type: names and contact details are replaced; gender, city, state and other "
+            "context columns are kept. For unique_identifier and free_text, LLM classification decides whether "
+            "the column's values may contain personal information, and only those are replaced; without the LLM, "
+            "all are. "
+            "replace_pii: null skips replacement and leaves this field as written."
         ),
     )
     evaluate_quality: AutoBoolParam = Field(
@@ -203,7 +205,8 @@ class ColumnSettings(NSSBaseModel):
             "On a column other columns depend on, such as sex or race: the PII sampler's values each dataset "
             "value stands for, such as {F: [female], M: [male]}. Matching ignores case. A dataset value without "
             "an entry is looked up in the sampler as it is. auto maps common spellings and asks the LLM for "
-            "the rest."
+            "the rest. An integer gender or ethnic_background column must set it when PII replacement is on, "
+            'with the codes quoted, such as {"0": [male], "1": [female]}.'
         ),
     )
     enum_values: AutoStrL | list[JsonScalar] | None = Field(

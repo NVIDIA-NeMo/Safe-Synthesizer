@@ -305,6 +305,17 @@ class TestValidatePlan:
         with pytest.raises(ParameterError, match="covers 0.0%.*at least 99%"):
             validate_plan(fixture_pii_df, plan, data_config=DataParameters())
 
+    def test_birth_date_pattern_covers_datetimes_it_writes(self) -> None:
+        # Datetimes are read written with the pattern, not as str's "1990-02-14 00:00:00".
+        dataframe = pd.DataFrame({"dob": pd.to_datetime(["02/14/1990", "11/30/1975"], format="%m/%d/%Y")})
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name="dob", entity_type=EntityType.DATE_OF_BIRTH, pattern="%m/%d/%Y")
+            ]
+        )
+
+        validate_plan(dataframe, plan, data_config=DataParameters())
+
     def test_accepts_identifier_mask_even_when_every_value_is_an_original(self) -> None:
         dataframe = pd.DataFrame({"user": [f"USER-{value}" for value in range(10)]})
         plan = PiiReplacementPlan(

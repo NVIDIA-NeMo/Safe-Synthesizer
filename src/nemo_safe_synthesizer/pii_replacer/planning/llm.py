@@ -1,7 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""OpenAI-compatible LLM discovery for PII plans and sampler mappings."""
+"""LLM classification: an OpenAI-compatible LLM revises rule-based classification, and maps sampler values.
+
+The LLM reads each column's value type, pattern and counts from the dataset profile, the entity
+type rule-based classification gave it, and a few sample values, and answers with the entity type
+it finds and, for an ID or free-text column, whether its values may contain personal
+information, which decides whether it is replaced. The same LLM proposes patterns for TEXT
+columns, chooses dependencies between replaced columns, and maps dataset values to sampler values.
+"""
 
 from __future__ import annotations
 
@@ -14,12 +21,13 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Annotated, Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, create_model
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from ...config.column_classification import ColumnClassificationParameters
+from ...config.columns import ValueType
 from ...config.replace_pii import (
     ENTITIES,
     ENTITY_BY_TYPE,
@@ -31,6 +39,8 @@ from ...config.replace_pii import (
     is_columns_to_replace_type,
 )
 from ...data_processing.column_classification import ColumnClassification
+from ...data_processing.column_settings import Classification
+from ...data_processing.dataset_profile import REPLACED_WHEN_PERSONAL, ColumnProfile, format_datetimes
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
 from ..llm_client import (
@@ -49,15 +59,15 @@ from .plan_builder import (
     apply_dependencies,
     derive_dependency_candidates,
 )
-from .resolver import ColumnProfile, PlanCompletion, PlanDiscoveryInput, PlanEnhancer
+from .resolver import PlanCompletion, PlanDiscoveryInput, PlanEnhancer
 from .validation import column_pattern_issue, column_pattern_syntax_issue, identifier_mask_capacity_issue
 
 __all__ = [
     "LLMPlanEnhancer",
 ]
 
-# Every request is split into batches of at most this many entries (column
-# profiles or dependency targets) and this many bytes of compact JSON evidence.
+# Every request is split into batches of at most this many entries (columns
+# or dependency targets) and this many bytes of compact JSON evidence.
 # Batches are small because a reasoning model restates its instructions before it
 # reaches the entries, so a capped thinking budget, such as the local Nemotron
 # profile's, covers only the first few. Entries past that point were answered
@@ -69,9 +79,11 @@ MAX_BATCH_BYTES = 48 * 1024
 MAX_REQUEST_ATTEMPTS = 3
 RETRY_BASE_DELAY_SECONDS = 1.0
 RETRY_MAX_DELAY_SECONDS = 30.0
+MAX_COLUMN_SAMPLES = 8
+MAX_COLUMN_SAMPLE_LENGTH = 128
 MAX_MAPPING_SOURCE_VALUES = 256
 MAX_MAPPING_REQUEST_BYTES = 48 * 1024
-# Rows shown with each dependency target. Profile samples are drawn per column, so they cannot show whether a
+# Rows shown with each dependency target. Column samples are drawn per column, so they cannot show whether a
 # source column describes the same person as the target; a few aligned rows can.
 MAX_ALIGNED_SAMPLES = 3
 MAX_ALIGNED_SAMPLE_LENGTH = 64
@@ -85,21 +97,17 @@ class _StructuredResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-# The entity types the planner may answer with: every one but ``other``, the column profile's "no known
-# meaning", which the planner answers with no entity type instead. Only the schema sent to the LLM changes.
-_PlannerEntityType = Annotated[
-    EntityType,
-    WithJsonSchema(
-        {"type": "string", "enum": [entity.value for entity in EntityType if entity is not EntityType.OTHER]}
-    ),
-]
-
-
 class _ProposedClassification(_StructuredResponse):
-    """One LLM entity-type classification; its pattern comes from a separate request."""
+    """One LLM entity-type classification; its pattern comes from a separate request.
+
+    ``replace`` answers, for a ``REPLACED_WHEN_PERSONAL`` entity type, whether the column's values
+    may contain personal information; it is ignored for other entity types. Strict structured output makes the
+    model write it for every column.
+    """
 
     column_name: str
-    entity_type: _PlannerEntityType | None
+    entity_type: EntityType
+    replace: bool | None = None
 
 
 class _ClassificationResponse(_StructuredResponse):
@@ -161,15 +169,58 @@ ResultT = TypeVar("ResultT")
 BatchT = TypeVar("BatchT")
 
 
-def _profile_payload(profile: ColumnProfile) -> dict[str, object]:
-    return {
-        "column_name": profile.column_name,
-        "dtype": profile.dtype,
-        "non_null_count": profile.non_null_count,
-        "unique_count": profile.unique_count,
-        "unique_ratio": profile.unique_ratio,
-        "samples": list(profile.samples),
-    }
+def _column_samples(values: pd.Series, column: ColumnProfile) -> tuple[str, ...]:
+    """Pick a bounded set of distinct values of one column for LLM classification, as text.
+
+    Dates are written with the column's pattern, as the input wrote them. Nulls are removed,
+    values are truncated, and duplicates are collapsed. Content hashes assign each distinct value a
+    stable priority, so reordering dataframe rows does not change which values are selected. The
+    selected values are returned in dataframe order.
+    """
+    text = format_datetimes(values.dropna(), column.pattern).astype(str)
+    distinct = list(dict.fromkeys(value[:MAX_COLUMN_SAMPLE_LENGTH] for value in text.tolist()))
+    # Rank distinct values by content to choose a row-order-independent subset, then present that subset in
+    # first-occurrence dataframe order. The hashes select values deterministically; they do not anonymize the
+    # returned text.
+    selected = set(sorted(distinct, key=lambda value: hashlib.sha256(value.encode()).digest())[:MAX_COLUMN_SAMPLES])
+    return tuple(value for value in distinct if value in selected)
+
+
+def _column_evidence(dataframe: pd.DataFrame, column: ColumnProfile) -> dict[str, object]:
+    """Return one column's profile and a few sample values, as the LLM reads them for a pattern.
+
+    Example:
+        ``{"column_name": "dob", "value_type": "datetime", "pattern": "%m/%d/%Y", "non_null_count": 98,
+        "null_count": 2, "unique_count": 95, "singleton_count": 92, "samples": ["01/15/1980", ...]}``
+    """
+    payload: dict[str, object] = {"column_name": column.name, "value_type": column.value_type.value}
+    if column.pattern is not None:
+        payload["pattern"] = column.pattern
+    if (stats := column.stats) is not None:
+        payload |= {
+            "non_null_count": stats.non_null_count,
+            "null_count": stats.null_count,
+            "unique_count": stats.unique_count,
+            "singleton_count": stats.singleton_count,
+        }
+        if column.value_type == ValueType.TEXT:
+            payload["mean_spaces"] = round(stats.mean_spaces, 2)
+    payload["samples"] = list(_column_samples(dataframe[column.name], column))
+    return payload
+
+
+def _column_payload(discovery_input: PlanDiscoveryInput, column: ColumnProfile) -> dict[str, object]:
+    """Return one column's evidence for LLM classification: ``_column_evidence`` and the rules' entity type.
+
+    ``allowed_entity_types`` is sent only for a column whose value type rules some entity types out,
+    such as an ``int64`` DataFrame column, which can't be ``phone_number``.
+    """
+    payload = _column_evidence(discovery_input.dataframe, column)
+    if (allowed := _allowed_entity_types(discovery_input, column)) is not None:
+        payload["allowed_entity_types"] = allowed
+    if (rule := discovery_input.rule_classifications.get(column.name)) is not None:
+        payload["rule_entity_type"] = rule.entity_type.value
+    return payload
 
 
 def _compact_json(value: object) -> str:
@@ -192,7 +243,7 @@ def _bounded_batches(
     Args:
         payloads: JSON-ready entries, kept in order.
         max_entries: Most entries in one batch.
-        kind: Entry description used in the oversize error, such as ``"Column profile"``.
+        kind: Entry description used in the oversize error, such as ``"Column evidence"``.
         name_key: Payload key naming the entry in the oversize error.
 
     Returns:
@@ -217,27 +268,31 @@ def _bounded_batches(
     return batches
 
 
-def _profile_batches(profiles: Sequence[ColumnProfile]) -> list[list[dict[str, object]]]:
+def _column_batches(payloads: Sequence[dict[str, object]]) -> list[list[dict[str, object]]]:
     return _bounded_batches(
-        [_profile_payload(profile) for profile in profiles],
-        kind="Column profile",
+        payloads,
+        kind="Column evidence",
         name_key="column_name",
         max_entries=MAX_BATCH_ENTRIES,
     )
 
 
-def _entity_catalog() -> list[dict[str, object]]:
-    # ``other`` is the column profile's "no known meaning"; the planner still answers that with no entity type.
-    return [
-        {"entity_type": entity.entity_type.value, "description": entity.description}
-        for entity in ENTITIES
-        if entity.entity_type is not EntityType.OTHER
-    ]
+def _allowed_entity_types(discovery_input: PlanDiscoveryInput, column: ColumnProfile) -> list[str] | None:
+    """Return, in catalog order, the entity types ``column`` can hold, or ``None`` when it can hold any."""
+    allowed = discovery_input.allowed_entity_types(column)
+    if len(allowed) == len(ENTITIES):
+        return None
+    return [entity.entity_type.value for entity in ENTITIES if entity.entity_type in allowed]
 
 
-def _pattern_syntax(entity_type: EntityType | None) -> str | None:
+def _entity_catalog() -> list[dict[str, str]]:
+    """Return every entity type with its definition."""
+    return [{"entity_type": entity.entity_type.value, "description": entity.description} for entity in ENTITIES]
+
+
+def _pattern_syntax(entity_type: EntityType) -> str | None:
     """Name the pattern grammar ``entity_type`` supports, or ``None`` when it takes no pattern."""
-    if entity_type is None or (syntax := ENTITY_BY_TYPE[entity_type].pattern_syntax) is None:
+    if (syntax := ENTITY_BY_TYPE[entity_type].pattern_syntax) is None:
         return None
     return syntax.name.lower()
 
@@ -303,7 +358,7 @@ def _quoted(names: Sequence[str]) -> str:
     return ", ".join(repr(name) for name in names)
 
 
-def _usable_pattern(column_name: str, entity_type: EntityType | None, pattern: str | None) -> str | None:
+def _usable_pattern(column_name: str, entity_type: EntityType, pattern: str | None) -> str | None:
     """Return the proposed pattern, or ``None`` when NSS could not use it for this column.
 
     Entity types without a pattern syntax never take a pattern, so dropping one loses nothing.
@@ -363,38 +418,61 @@ def _classification_messages(
     discovery_input: PlanDiscoveryInput,
     batch: Sequence[Mapping[str, object]],
 ) -> list[dict[str, str]]:
-    """Ask for each column's entity type only; patterns are a separate, smaller request.
+    """Ask for each column's entity type only, revising the rules' answer; patterns are a separate, smaller request.
 
     Keeping pattern rules out of this request leaves the model's reasoning for the entity types themselves.
     """
     system = (
-        "You are helping NVIDIA NeMo Safe Synthesizer (NSS) de-identify a table before it is used to train a "
-        "synthetic-data model. NSS replaces sensitive values with realistic fake values of the same kind. Your job is "
-        "only to say what kind of data each column holds. NSS decides on its own which columns to replace.\n"
+        "You are helping NVIDIA NeMo Safe Synthesizer (NSS) describe a table before it is used to train a "
+        "synthetic-data model. NSS replaces sensitive values with realistic fake values of the same kind, and uses "
+        "what each column means to generate and evaluate it. Your job is to say what kind of data each column "
+        "holds and, for IDs and free text, whether its values may contain personal information. NSS decides from the "
+        "entity type whether to "
+        "replace every other column.\n"
         "\n"
         "Input\n"
-        "- column_profiles: one entry per submitted column, with its name, dtype, counts, and a few sample values. "
-        "A wide table is split across several requests, so these may be only some of its columns.\n"
+        "- columns: one entry per submitted column. value_type is how NSS read the values: text, integer or "
+        "datetime. pattern, when present, is how the values are written: a strftime format for a datetime, or a "
+        "number pattern such as $#,##0.00. The counts are non_null_count, null_count, unique_count (distinct "
+        "values), singleton_count (distinct values that appear once) and, for text, mean_spaces (average spaces per "
+        "value). allowed_entity_types, when present, lists the only entity types the column can be, because of how "
+        "its values are stored. "
+        "rule_entity_type is a first guess from NSS's fixed checks on the column's name, values and counts; other "
+        "means no check was sure. "
+        "samples are a few of its values. A wide table is split across several requests, so these may be only some "
+        "of its columns.\n"
         "- entity_catalog: the entity types you may choose from, each with a short definition.\n"
         "- discovery_context.group_column: the column that groups rows (for example, one patient's events). It is "
         "context for the whole table and may not be one of the submitted columns.\n"
         "\n"
         "For each column\n"
-        "Set entity_type to the catalog entry that matches what the values mean, or null if none fits. Classify "
-        "every submitted column. Classify the group column only if it is one of the submitted columns.\n"
+        "1. Decide each column from its values, counts and name. The values are evidence on their own, so a column "
+        "can hold personal data even when its name says nothing.\n"
+        "2. Keep rule_entity_type when the values fit it. Otherwise set entity_type to the catalog entry that matches "
+        "what the values mean, or other if none fits. Change it only on clear evidence; when unsure, keep it. A date "
+        "column is date_of_birth only when it holds people's birth dates, not dates of events.\n"
+        "3. When a column has allowed_entity_types, choose one of them.\n"
+        "4. Set replace for a unique_identifier or free_text column: true when its values may contain personal "
+        "information, false only when they can't. An ID may when it belongs to one person, such as a customer ID; it "
+        "can't when it names a record or a thing, such as an order number. Free text may when people wrote it or it "
+        "is about people, even if the samples show no names; it can't when it only labels or names things, such as "
+        "category labels. When unsure, set true. For every other entity type, set replace to null.\n"
+        "Classify every submitted column.\n"
         "\n"
         "Output\n"
         "Return a JSON object with one key, classifications: a list with one object per submitted column, in the "
-        "same order. Do not skip, repeat, or add columns. Each object has exactly the keys column_name and "
-        "entity_type (a catalog value or null). Example:\n"
-        '{"classifications":[{"column_name":"phone","entity_type":"phone_number"},'
-        '{"column_name":"visit_count","entity_type":null}]}'
+        "same order. Do not skip, repeat, or add columns. Each object has exactly the keys column_name, "
+        "entity_type (a catalog value) and replace (true, false or null). Example:\n"
+        '{"classifications":[{"column_name":"phone","entity_type":"phone_number","replace":null},'
+        '{"column_name":"patient_id","entity_type":"unique_identifier","replace":true},'
+        '{"column_name":"receipt_no","entity_type":"unique_identifier","replace":false},'
+        '{"column_name":"visit_count","entity_type":"other","replace":null}]}'
     )
     user = _compact_json(
         {
             "discovery_context": {"group_column": discovery_input.group_column},
             "entity_catalog": _entity_catalog(),
-            "column_profiles": batch,
+            "columns": batch,
         }
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -408,8 +486,8 @@ def _pattern_messages(columns: Sequence[Mapping[str, object]]) -> list[dict[str,
         "only to describe its format, if it has a fixed one, so the fake values look like the real ones.\n"
         "\n"
         "Input\n"
-        "- columns: one entry per column, with its profile (name, dtype, counts, and sample values), its "
-        "entity_type, and the pattern_syntax that entity type supports.\n"
+        "- columns: one entry per column, with its name, value_type, counts and sample values, its entity_type, "
+        "and the pattern_syntax that entity type supports.\n"
         "- pattern_grammars: the pattern languages you may use.\n"
         "\n"
         "For each column\n"
@@ -514,7 +592,7 @@ def _selected_dependencies(response: _StructuredResponse, options: DependencyOpt
 def _aligned_samples(dataframe: pd.DataFrame, columns: Sequence[str]) -> list[dict[str, str | None]]:
     """Return a few rows of ``columns``, with distinct values in the first column, read across one row each.
 
-    The values are chosen by a content hash, as profile samples are, so which values are shown does not depend on
+    The values are chosen by a content hash, as column samples are, so which values are shown does not depend on
     row order. Each value is read from its row with the most other columns filled in, the first such row on a tie.
     Rows are returned in dataframe order.
     """
@@ -633,7 +711,7 @@ def _apply_dependency_selection(
 
 
 def _pattern_repair_messages(
-    profile: ColumnProfile,
+    column: Mapping[str, object],
     spec: PiiColumnPlan,
     issue: str,
 ) -> list[dict[str, str]]:
@@ -649,7 +727,7 @@ def _pattern_repair_messages(
     syntax_name = pattern_syntax.name.lower()
     user = _compact_json(
         {
-            "column_profile": _profile_payload(profile),
+            "column": column,
             "entity_type": spec.entity_type.value,
             "pattern_syntax": syntax_name,
             "pattern_grammar": pattern_grammar_catalog()[syntax_name],
@@ -786,15 +864,26 @@ class LLMPlanEnhancer(PlanEnhancer):
         self._transport = transport or OpenAICompatibleTransport(self.settings)
         self._sleep = sleep
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
-        """Return the entity type of each column in ``discovery_input.classify``, or None for no known entity."""
-        batches = _profile_batches(discovery_input.profiles_to_classify)
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
+        """Return each column's entity type, revising the rules' answer, and, for IDs and free text, ``replace``.
+
+        A column's ``replace`` answer is kept only when its entity type is in ``REPLACED_WHEN_PERSONAL``.
+        """
+        batches = _column_batches(
+            [_column_payload(discovery_input, column) for column in discovery_input.columns_to_classify]
+        )
         if not batches:
-            return {}
+            return Classification()
         classify = partial(self._classify_batch, discovery_input)
-        return {
-            name: entity_type for batch in self._map_batches(classify, batches) for name, entity_type in batch.items()
-        }
+        proposed = {name: item for batch in self._map_batches(classify, batches) for name, item in batch.items()}
+        return Classification(
+            entity_types={name: item.entity_type for name, item in proposed.items()},
+            replace={
+                name: item.replace
+                for name, item in proposed.items()
+                if item.replace is not None and item.entity_type in REPLACED_WHEN_PERSONAL
+            },
+        )
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
         """Return ``completion.plan`` with proposed patterns and selected dependencies.
@@ -834,7 +923,10 @@ class LLMPlanEnhancer(PlanEnhancer):
         wanted = {name: completion.entity_types[name] for name in completion.propose_patterns}
         if not wanted:
             return plan
-        batches = _profile_batches(completion.column_profiles)
+        columns = {
+            column.name: column for column in completion.profile.columns if column.name in completion.propose_patterns
+        }
+        batches = _column_batches([_column_evidence(completion.dataframe, column) for column in columns.values()])
         propose = partial(self._propose_patterns, entity_types=wanted)
         patterns = {name: pattern for batch in self._map_batches(propose, batches) for name, pattern in batch.items()}
         proposed = plan.model_copy(
@@ -853,8 +945,7 @@ class LLMPlanEnhancer(PlanEnhancer):
                 ]
             }
         )
-        profiles = {profile.column_name: profile for profile in completion.column_profiles}
-        return self._repair_invalid_patterns(completion.dataframe, profiles, proposed)
+        return self._repair_invalid_patterns(completion.dataframe, columns, proposed)
 
     def discover_data_to_sampler_value_mapping(
         self,
@@ -938,15 +1029,33 @@ class LLMPlanEnhancer(PlanEnhancer):
         self,
         discovery_input: PlanDiscoveryInput,
         batch: list[dict[str, object]],
-    ) -> dict[str, EntityType | None]:
-        """Return the entity type of each column in the batch."""
-        expected = [str(profile["column_name"]) for profile in batch]
+    ) -> dict[str, _ProposedClassification]:
+        """Return the model's answer for each column in the batch."""
+        expected = [str(column["column_name"]) for column in batch]
 
-        def parse_types(response: _ClassificationResponse) -> dict[str, EntityType | None]:
+        def parse_types(response: _ClassificationResponse) -> dict[str, _ProposedClassification]:
             actual = _submitted_names(expected, [item.column_name for item in response.classifications])
             if issue := _classification_coverage_issue(expected, actual):
                 raise _RejectedResponseError(issue)
-            return {name: item.entity_type for name, item in zip(actual, response.classifications)}
+            answer = dict(zip(actual, response.classifications))
+            # An entity type the column's value type can't hold would fail column settings, so such a
+            # column keeps the rules' answer, which fits it.
+            misfit = [
+                name
+                for name, item in answer.items()
+                if item.entity_type not in discovery_input.allowed_entity_types(discovery_input.profile[name])
+            ]
+            for name in misfit:
+                rule = discovery_input.rule_classifications.get(name)
+                entity_type = EntityType.OTHER if rule is None else rule.entity_type
+                answer[name] = answer[name].model_copy(update={"entity_type": entity_type, "replace": None})
+            if misfit:
+                logger.user.info(
+                    "LLM classification gave columns an entity type their value type can't hold; they keep the "
+                    "rules' answer",
+                    extra={"columns": misfit},
+                )
+            return answer
 
         return self._request_structured(
             purpose="PII column classification",
@@ -958,17 +1067,16 @@ class LLMPlanEnhancer(PlanEnhancer):
     def _propose_patterns(
         self,
         batch: Sequence[Mapping[str, object]],
-        entity_types: Mapping[str, EntityType | None],
+        entity_types: Mapping[str, EntityType],
     ) -> dict[str, str | None]:
         """Return proposed patterns for the batch's columns whose entity type has a pattern syntax.
 
         No request is made when no column in the batch can take a pattern.
         """
         columns = [
-            {**profile, "entity_type": entity_type.value, "pattern_syntax": syntax}
-            for profile in batch
-            if (entity_type := entity_types[str(profile["column_name"])]) is not None
-            and (syntax := _pattern_syntax(entity_type)) is not None
+            {**column, "entity_type": entity_type.value, "pattern_syntax": syntax}
+            for column in batch
+            if (syntax := _pattern_syntax(entity_type := entity_types[str(column["column_name"])])) is not None
         ]
         if not columns:
             return {}
@@ -994,11 +1102,7 @@ class LLMPlanEnhancer(PlanEnhancer):
         classifications: Sequence[ColumnClassification],
         dataframe: pd.DataFrame,
     ) -> PiiReplacementPlan:
-        entity_types = {
-            classification.column_name: classification.entity_type
-            for classification in classifications
-            if classification.entity_type is not None
-        }
+        entity_types = {classification.column_name: classification.entity_type for classification in classifications}
         options = _dependency_options(candidates, entity_types)
         batches = _bounded_batches(
             _dependency_target_payloads(plan, options, dataframe),
@@ -1094,17 +1198,17 @@ class LLMPlanEnhancer(PlanEnhancer):
     def _repair_invalid_patterns(
         self,
         dataframe: pd.DataFrame,
-        profiles: Mapping[str, ColumnProfile],
+        columns: Mapping[str, ColumnProfile],
         plan: PiiReplacementPlan,
     ) -> PiiReplacementPlan:
-        """Repair or drop each proposed pattern, of the columns in ``profiles``, that doesn't fit the data.
+        """Repair or drop each proposed pattern, of the columns in ``columns``, that doesn't fit the data.
 
         Any other pattern, such as one the user set, is checked against the data by plan validation, never
         rewritten.
         """
         repaired_specs: list[PiiColumnPlan] = []
         for spec in plan.columns_to_replace:
-            if spec.column_name not in profiles or spec.pattern is None:
+            if spec.column_name not in columns or spec.pattern is None:
                 repaired_specs.append(spec)
                 continue
             issue = column_pattern_issue(dataframe, spec) or identifier_mask_capacity_issue(dataframe, spec)
@@ -1121,14 +1225,15 @@ class LLMPlanEnhancer(PlanEnhancer):
                 )
                 repaired_specs.append(spec.model_copy(update={"pattern": None}))
                 continue
-            pattern = self._repair_pattern(dataframe, profiles[spec.column_name], spec, issue)
+            column = _column_evidence(dataframe, columns[spec.column_name])
+            pattern = self._repair_pattern(dataframe, column, spec, issue)
             repaired_specs.append(spec.model_copy(update={"pattern": pattern}))
         return plan.model_copy(update={"columns_to_replace": repaired_specs})
 
     def _repair_pattern(
         self,
         dataframe: pd.DataFrame,
-        profile: ColumnProfile,
+        column: Mapping[str, object],
         spec: PiiColumnPlan,
         issue: str,
     ) -> str | None:
@@ -1153,7 +1258,7 @@ class LLMPlanEnhancer(PlanEnhancer):
         try:
             return self._request_structured(
                 purpose="PII pattern repair",
-                messages=_pattern_repair_messages(profile, spec, issue),
+                messages=_pattern_repair_messages(column, spec, issue),
                 response_model=_PatternRepairResponse,
                 parse=parse,
             )

@@ -164,17 +164,23 @@ another column's `depends_on`.
 | `first_name`, `middle_name`, `last_name`, `full_name` | Yes | Name template |
 | `email` | Yes | Name template |
 | `phone_number` | Yes | Character mask |
-| `credit_debit_card`, `api_key`, `unique_identifier` | Yes, unless `replace` is false | Character mask |
+| `credit_debit_card`, `api_key` | Yes | Character mask |
+| `unique_identifier` | Yes when it may hold personal information, as LLM classification decides | Character mask |
 | `date_of_birth` | Yes, shifted by days or weeks | Date format |
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
-| `free_text` | PII inside the text, unless `replace` is false | None |
+| `free_text` | PII inside the text, when it may hold personal information, as LLM classification decides | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
 `unique_identifier` covers any ID of a person or a record, such as a patient,
 account, order or transaction number. `free_text` covers all free-form text,
-such as notes and reviews, with or without PII.
+such as notes and reviews, with or without PII. These two are replaced only
+when their values may contain personal information: when you leave `replace`
+as `auto`, LLM classification decides for each such column. A customer ID or a
+column of notes is replaced, while an order number or a column of category
+labels is kept. Without LLM classification, every ID and free-text column is
+replaced. Set `replace` in `data.columns` to decide yourself.
 
 There is no entity type for dates: a date column has the `datetime` value type,
 and only `date_of_birth`, which is replaced, is an entity type.
@@ -311,6 +317,22 @@ data:
         Black or African American: [black]
 ```
 
+A gender or ethnicity column stored as integers, such as `0` and `1`, holds
+codes whose meaning can't be inferred, so neither the built-in spellings nor
+the LLM map them. With PII replacement on, such a column must set
+`sampler_values`, whether or not another column depends on it; otherwise the
+run stops before replacement. Quote the codes, because `sampler_values` keys
+are text:
+
+```yaml
+data:
+  columns:
+    sex:
+      sampler_values:
+        "0": [male]
+        "1": [female]
+```
+
 Each list allows any of the sampler values it names. Gender values are `female`
 and `male` for every sampler; Nemotron-Personas also accepts its locale's own
 words, such as `femme` in `fr_FR`. Ethnicity values exist only in
@@ -436,12 +458,19 @@ parts of replacement were built and tuned for English text and US conventions:
 
 ## Classification LLM
 
-LLM classification decides the entity type of every column you leave `auto`,
-proposes patterns, chooses dependencies, and maps values. *Changes in #866.* It runs whether PII
+LLM classification revises the rules' entity type of every column you leave
+`auto`, decides whether ID and free-text columns are replaced, proposes
+patterns, chooses dependencies, and maps values. It runs whether PII
 replacement is on or off, and its settings are in the top-level
-`column_classification` section. It doesn't run when
-`column_classification.use_llm` is false, when every column's entity type is
-set in `data.columns`, or in a `--validate` run. By default, Safe Synthesizer starts
+`column_classification` section. Classification doesn't run when
+`column_classification.use_llm` is false, when every column it could
+classify has its entity type set in `data.columns` (it can't classify decimal,
+JSON, empty and time-of-day columns), or in a `--validate` run. With PII
+replacement on, value mapping can still start the LLM when every such column is
+set: for example, when a replaced column depends on a `gender` column whose
+`sampler_values` is `auto` and which holds a value the sampler doesn't know,
+such as `Non-binary`. Set `column_classification.use_llm: false` to start no
+LLM. By default, Safe Synthesizer starts
 `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` in a temporary vLLM server on
 this machine's GPU and stops it before replacement and training begin. No API
 key is needed and the data stays on this machine. The first run downloads

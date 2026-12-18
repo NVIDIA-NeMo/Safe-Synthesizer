@@ -270,7 +270,7 @@ ENTITIES: tuple[Entity, ...] = (
         EntityType.NATIONAL_ID,
         action=EntityAction.REPLACE,
         can_condition=False,
-        description="A government-issued personal identification number, such as a US Social Security number.",
+        description="A government-issued number for one person, such as a Social Security, tax or passport number.",
     ),
     Entity(
         EntityType.CREDIT_DEBIT_CARD,
@@ -468,14 +468,12 @@ def can_condition(entity_type: EntityType) -> bool:
     return ENTITY_BY_TYPE[entity_type].can_condition
 
 
-def validate_pattern_eligibility(entity_type: EntityType | None, pattern: str | None) -> None:
+def validate_pattern_eligibility(entity_type: EntityType, pattern: str | None) -> None:
     """Validate context-free eligibility of a classification or plan pattern."""
     if pattern is None:
         return
     if not pattern.strip():
         raise ParameterError("pattern must be non-empty when provided")
-    if entity_type is None:
-        raise ParameterError("unclassified columns cannot include a pattern")
     if ENTITY_BY_TYPE[entity_type].pattern_syntax is None:
         raise ParameterError(f"entity_type {entity_type.value!r} does not allow pattern")
 

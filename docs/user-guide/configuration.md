@@ -422,10 +422,10 @@ column_classification:
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
 | `pattern` | Detected for dates and numbers; read from the values for IDs, API keys, card and phone numbers when one mask fits them; otherwise proposed by the LLM | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
 | `categorical` | From the entity type and the counts of distinct values; never for the time-series timestamp column | `true` makes generation keep to `enum_values` and evaluation compare each value's share; a categorical column takes no bounds |
-| `replace` | From the entity type: names and contact details are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
+| `replace` | From the entity type: names and contact details are replaced, and context such as gender or state is kept; LLM classification decides for IDs and free text, replacing only those whose values may contain personal information (all of them without the LLM) | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` column that isn't categorical is an error, because no metric scores those yet |
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
-| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest of a text column's values | On a column others depend on: the PII sampler's values each dataset value stands for |
+| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest of a text column's values; an integer gender or ethnicity column must set it when PII replacement is on | On a column others depend on: the PII sampler's values each dataset value stands for |
 | `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
 | `min_value`, `max_value` | The training range, or none for a categorical column | Bounds of an `integer`, `decimal` or `datetime` column that isn't categorical; a date is written in the column's pattern or as ISO 8601, a column of times of day, such as `11:25:00`, takes times, and a two-digit year, as in `23.10.55`, reads 00 to 68 as 2000 to 2068, so a date bound on such a column must fall in 1969 to 2068 |
 | `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value, or none for a categorical column | Length bounds of a `text` column that isn't categorical |
@@ -575,8 +575,19 @@ pattern only for a column no mask fits, such as one that mixes formats.
 | `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 
-LLM classification doesn't run when `use_llm` is false, when every column's
-entity type is set in `data.columns`, or in a `--validate` run.
+LLM classification reads each column's value type, pattern and counts, the
+entity type the rules gave it, and a few of its values, and keeps or changes
+that entity type. Where its answer differs from the rules', its answer wins.
+For an ID or free-text column whose `replace` is `auto`, it also decides
+whether its values may contain personal information, and only those columns
+are replaced, so an order number or a column of category labels is kept. A log line
+names the columns it keeps. It skips columns that can only be `other`, which
+are decimal, JSON and empty columns and columns of times of day, such as
+`11:25:00`. It picks only an entity type the column's value type allows: a CSV
+column of numbers can be a phone number, because NSS reads it as text again,
+but an integer column of a DataFrame can't. LLM classification doesn't run when `use_llm` is false, when every
+column it could classify has its entity type set in `data.columns`, or in a
+`--validate` run.
 
 ---
 

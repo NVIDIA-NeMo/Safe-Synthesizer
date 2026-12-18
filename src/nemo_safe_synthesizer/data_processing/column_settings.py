@@ -56,9 +56,10 @@ from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import ParameterError
 from .actions.dates import pattern_has_date
-from .column_classification import MASK_ENTITY_TYPES, RuleClassification, column_mask
+from .column_classification import MASK_ENTITY_TYPES, ColumnClassification, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
+    REPLACED_WHEN_PERSONAL,
     ColumnProfile,
     DatasetProfile,
     finalize_profile,
@@ -67,6 +68,7 @@ from .record_utils import TWO_DIGIT_YEAR_RULE, TWO_DIGIT_YEARS, has_two_digit_ye
 
 __all__ = [
     "Classification",
+    "allowed_entity_types",
     "check_column_names",
     "columns_to_read_as_text",
     "fill_allowed_values",
@@ -81,13 +83,15 @@ class Classification:
     """What classification decided for the columns whose ``entity_type`` is ``auto``.
 
     ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
-    where it named an entity. Changes in #866.
+    where it ran. ``replace`` holds LLM classification's answer for its ``REPLACED_WHEN_PERSONAL``
+    columns: whether the column's values may contain personal information.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
+    replace: Mapping[str, bool] = field(default_factory=dict)
 
     @classmethod
-    def from_rules(cls, rules: Mapping[str, RuleClassification]) -> Self:
+    def from_rules(cls, rules: Mapping[str, ColumnClassification]) -> Self:
         """Return the classification rule-based classification (``classify_columns``) made, before any LLM."""
         return cls(entity_types={name: item.entity_type for name, item in rules.items()})
 
@@ -138,13 +142,37 @@ def columns_to_read_as_text(
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
         entity_type = _entity_type(column, user, classification)
-        if _fits(column, entity_type):
-            continue
-        if column.from_text and user.value_type == AUTO_STR and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
+        if _reads_as_text(column, entity_type, fixed_value_type=user.value_type != AUTO_STR):
             names.append(column.name)
-        else:
+        elif not _fits(column, entity_type):
             _raise_entity_value_type(column, user, entity_type)
     return names
+
+
+def allowed_entity_types(column: ColumnProfile, *, fixed_value_type: bool = False) -> frozenset[EntityType]:
+    """Return the entity types ``column`` can have without an entity-type/value-type error.
+
+    These are the types its value type allows (``ENTITY_VALUE_TYPES``; a time of day is never a date
+    of birth), plus, for a column read from text whose value type the user left ``auto``
+    (``fixed_value_type`` false), every type that needs TEXT, because ``columns_to_read_as_text``
+    reads it as text again. For example, an INTEGER column read from a CSV can be ``phone_number``,
+    while an ``int64`` DataFrame column can't.
+    """
+    return frozenset(
+        entity_type
+        for entity_type in EntityType
+        if _fits(column, entity_type) or _reads_as_text(column, entity_type, fixed_value_type=fixed_value_type)
+    )
+
+
+def _reads_as_text(column: ColumnProfile, entity_type: EntityType, *, fixed_value_type: bool) -> bool:
+    """Return whether ``column`` is read again as text because ``entity_type`` needs TEXT and its value type can't hold it."""
+    return (
+        column.from_text
+        and not fixed_value_type
+        and not _fits(column, entity_type)
+        and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]
+    )
 
 
 def _fits(column: ColumnProfile, entity_type: EntityType) -> bool:
@@ -183,7 +211,9 @@ def resolve_column_settings(
       (``column_mask``), when one fits. Otherwise none: LLM classification later proposes one for
       a replaced TEXT column that has none and whose entity type takes a pattern (see
       ``pii_replacer.planning.resolver``).
-    - ``replace``: whether PII replacement replaces the entity type by default; never for the
+    - ``replace``: whether PII replacement replaces the entity type by default, except that a
+      ``unique_identifier`` or ``free_text`` column takes LLM classification's answer, where it
+      gave one, on whether the column's values may contain personal information. Never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
       A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.
     - ``depends_on``: none; LLM classification later selects a replaced column's dependencies
@@ -268,7 +298,10 @@ def _decide_descriptive_fields(
                 "or data.order_training_examples_by column); replacing it would scramble the order"
             )
     else:
-        replace = is_columns_to_replace_type(entity_type) and name not in protected and value_type != ValueType.EMPTY
+        replace = is_columns_to_replace_type(entity_type)
+        if entity_type in REPLACED_WHEN_PERSONAL:
+            replace = classification.replace.get(name, replace)
+        replace = replace and name not in protected and value_type != ValueType.EMPTY
     if replace and _is_integer_mask_column(value_type, entity_type) and isinstance(user.pattern, str):
         if user.pattern != AUTO_STR and not _is_digit_mask(user.pattern):
             raise ParameterError(

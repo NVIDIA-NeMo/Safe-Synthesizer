@@ -11,9 +11,11 @@ from numbers import Integral, Real
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from ...config.columns import ValueType
 from ...config.data import DEFAULT_REPLACEMENT_LOCALE
 from ...config.parameters import SafeSynthesizerParameters
 from ...config.replace_pii import EntityType
+from ...data_processing.dataset_profile import format_datetimes
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_score import EvaluationScore
@@ -95,12 +97,19 @@ class PIIReplay(Component):
                 (col, entity_name, entity_assigned_type) for entity_name in column_statistics.detected_entity_counts
             ]
 
+        # Dates are compared as PII replacement reads them: written with the column's pattern, as detection
+        # recorded the training values.
+        profile = evaluation_datasets.dataset_profile
         pii_replay_data = []
         for col, entity_name, entity_assigned_type in classified_entities:
             # The count of detected entities in training for that (col, entity_type), and the set of unique
             # values tagged with that entity type.
             training_entity_count = statistics[col].detected_entity_counts[entity_name]
             training_entity_unique_values = statistics[col].detected_entity_values[entity_name]
+            column_profile = profile.get(col) if profile is not None else None
+            synthetic_col = evaluation_datasets.synthetic[col]
+            if column_profile is not None and column_profile.value_type == ValueType.DATETIME:
+                synthetic_col = format_datetimes(synthetic_col, column_profile.pattern)
 
             substring_match = statistics[col].assigned_entity == EntityType.FREE_TEXT
             # Values that differ only in letter case, or in how a number is written, count once. So does one
@@ -112,7 +121,6 @@ class PIIReplay(Component):
             )
             training_keys = {key_of(value) for value in training_entity_unique_values if not _is_missing(value)}
             training_entity_unique_count = len(training_keys)
-            synthetic_col = evaluation_datasets.synthetic[col]
             synthetic_entity_count, synthetic_entity_unique_count = _synthetic_replay_counts(
                 synthetic_col,
                 training_keys,
