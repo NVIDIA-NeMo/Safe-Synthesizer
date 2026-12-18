@@ -15,10 +15,9 @@ import os
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
-import pandas as pd
 from typing_extensions import TypeIs
 
 from .data_processing.stats import Statistics
@@ -177,15 +176,6 @@ def time_function(func: Callable[..., Any]) -> Callable[..., Any]:
         return result
 
     return time_closure
-
-
-class DataActionsFn(Protocol):
-    def __call__(self, batch: pd.DataFrame, df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]: ...
-
-
-def debug_fmt(df: pd.DataFrame) -> str:
-    """Format dataframes for the purposes of data actions debugging."""
-    return df.head(5).to_json(orient="records", date_format="iso")
 
 
 def merge_dicts(base: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:

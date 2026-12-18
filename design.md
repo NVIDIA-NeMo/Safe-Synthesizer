@@ -32,7 +32,6 @@ graph TB
         DataSource[Input Data<br/>DataFrame/CSV]
         Holdout[Holdout<br/>Train/Test Split]
         PIIReplacer[PII Replacement]
-        DataActions[ActionExecutor<br/>Data Transformations]
         Assembler[ExampleAssembler<br/>Tokenization]
     end
 
@@ -103,8 +102,7 @@ graph TB
 
     DataSource --> Holdout
     Holdout --> PIIReplacer
-    PIIReplacer --> DataActions
-    DataActions --> Assembler
+    PIIReplacer --> Assembler
     Assembler --> TrainingBackend
 
     TrainingBackend --> HFBackend
@@ -138,7 +136,6 @@ graph TB
     TrainingBackend -.-> LLMUtils
     GenBackend -.-> LLMUtils
     TrainingBackend -.-> Privacy
-    DataActions -.-> Records
     Evaluator -.-> Stats
     TrainingBackend -.-> Observability
     GenBackend -.-> Observability
@@ -216,7 +213,6 @@ Path: `src/nemo_safe_synthesizer/data_processing/`
 
 - Holdout (`holdout/`): Splits data into train/test sets with stratification support
 - `pii_replacer/`: PII replacement plan discovery, its OpenAI-compatible LLM client, and `local_inference/`, which runs a vLLM server on the local GPU only while LLM-assisted planning runs
-- `ActionExecutor` (`actions/`): Executes data transformations (date normalization, distributions)
 - `ExampleAssembler` (`assembler.py`): 
   - Converts records to JSON format
   - Tokenizes for model training
@@ -754,8 +750,7 @@ safe-synthesizer-artifacts/
 1. Custom Training Backend: Implement `TrainingBackend` abstract class
 2. Custom Generation Backend: Implement `GeneratorBackend` abstract class
 3. Custom Evaluation Component: Extend `Component` base class
-4. Custom Data Actions: Add to `data_processing/actions/`
-5. Custom evaluation metrics: extend the evaluation component interface
+4. Custom evaluation metrics: extend the evaluation component interface
 
 ---
 

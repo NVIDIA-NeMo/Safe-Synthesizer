@@ -19,8 +19,8 @@ from ..config.parameters import SafeSynthesizerParameters
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..errors import DataError, InternalError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
-from .actions.dates import strftime_extra
 from .dataset_profile import DatasetProfile
+from .date_patterns import strftime_extra
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .validation import (
     check_groupby_column,

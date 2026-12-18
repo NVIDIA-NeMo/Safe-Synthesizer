@@ -761,26 +761,6 @@ class TestConfigureTrainerCallbacks:
         assert isinstance(callback, expected_callback_type)
 
 
-class TestApplyPreprocessing:
-    def test_returns_df_when_no_executor(self, backend, sample_dataframe):
-        """Test that the same DataFrame is returned when no action_executor."""
-        result = backend._apply_preprocessing(sample_dataframe)
-        pd.testing.assert_frame_equal(result, sample_dataframe)
-
-    def test_applies_preprocessing(self, backend, sample_dataframe):
-        """Test that preprocessing is applied when action_executor is present."""
-        mock_executor = MagicMock()
-        processed_df = sample_dataframe.copy()
-        processed_df["new_col"] = "processed"
-        mock_executor.preprocess.return_value = processed_df
-
-        backend.action_executor = mock_executor
-        result = backend._apply_preprocessing(sample_dataframe)
-
-        mock_executor.preprocess.assert_called_once_with(sample_dataframe)
-        assert "new_col" in result.columns
-
-
 def test_process_timeseries_stores_flexible_metadata(backend):
     data = pd.DataFrame(
         {
@@ -806,33 +786,6 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     assert metadata.flexible.max_records == 2
     assert metadata.flexible.source_timestamp_column == "timestamp"
     assert list(result.columns) == ["group", "_time_idx", "timestamp", "value", "_is_last_row"]
-
-
-def test_finalize_flexible_timeseries_recomputes_controls_after_preprocessing(backend):
-    data = pd.DataFrame(
-        {
-            "group": ["A", "A", "A", "B"],
-            "timestamp": [0, 1, 2, 0],
-            "value": [1, 2, 3, 4],
-        }
-    )
-    backend.params = SafeSynthesizerParameters.from_params(
-        is_timeseries=True,
-        order_training_examples_by="timestamp",
-        group_training_examples_by="group",
-        rope_scaling_factor=1,
-    )
-    backend.dataset_profile = build_profile(data)[1]
-    processed = backend._process_timeseries(data)
-    preprocessed = processed[processed["value"] != 3]
-
-    result = backend._finalize_flexible_timeseries(preprocessed)
-
-    metadata = backend.model_metadata.timeseries_metadata
-    assert metadata is not None
-    assert metadata.flexible is not None
-    assert metadata.flexible.max_records == 2
-    assert result[result["group"] == "A"]["_is_last_row"].tolist() == [False, True]
 
 
 def test_process_timeseries_stores_deterministic_metadata(backend):

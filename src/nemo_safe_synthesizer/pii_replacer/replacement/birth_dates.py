@@ -12,8 +12,8 @@ from random import Random
 
 import dateparser
 
-from ...data_processing.actions.dates import strftime_extra, strptime_extra
 from ...data_processing.dataset_profile import is_month_first
+from ...data_processing.date_patterns import strftime_extra, strptime_extra
 from ...data_processing.number_patterns import babel_locale
 
 __all__ = ["birth_date_is_supported", "random_birth_date", "shift_birth_date"]

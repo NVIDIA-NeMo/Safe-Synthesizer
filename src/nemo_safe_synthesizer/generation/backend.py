@@ -8,7 +8,6 @@ from __future__ import annotations
 import abc
 from collections.abc import Callable
 
-from .. import utils
 from ..cli.artifact_structure import Workdir
 from ..config import SafeSynthesizerParameters
 from ..generation.results import GenerateJobResults
@@ -100,10 +99,7 @@ class GeneratorBackend(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def generate(
-        self,
-        data_actions_fn: utils.DataActionsFn | None = None,
-    ) -> GenerateJobResults:
+    def generate(self) -> GenerateJobResults:
         """Run the batch generation loop and return aggregated results.
 
         Repeatedly prompts the model, processes each batch through the
@@ -113,12 +109,6 @@ class GeneratorBackend(metaclass=abc.ABCMeta):
         or a stopping condition fires (e.g. too many consecutive invalid
         batches).  Progress and error statistics are logged after each
         batch.
-
-        Args:
-            data_actions_fn: Optional post-processing / validation
-                function applied to each batch of generated records.
-                Typically reverses training-time preprocessing and
-                enforces user-specified data constraints.
 
         Returns:
             Results containing the generated DataFrame, validity

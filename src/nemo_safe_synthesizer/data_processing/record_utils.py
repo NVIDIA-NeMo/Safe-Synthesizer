@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from ..observability import get_logger
-from .actions.dates import pattern_has_date, strptime_pattern
+from .date_patterns import pattern_has_date, strptime_pattern
 from .records.json_types import JsonSchema, is_json_object
 
 RECORD_REGEX_PATTERN = r"{.+?}(?:\r?\n|$)"
