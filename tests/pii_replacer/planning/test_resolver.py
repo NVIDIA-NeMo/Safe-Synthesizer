@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.columns import SETTING_FIELDS
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
@@ -151,7 +152,10 @@ class TestResolveColumns:
         assert resolved.settings["patient_id"].entity_type is EntityType.OTHER
         assert resolved.profile["email"].entity_type is EntityType.EMAIL
         assert _targets(resolved.plan) == ["name", "email"]
-        assert all(column.is_resolved() or column.enum_values == "auto" for column in resolved.settings.values())
+        assert all(
+            column.user_set() == frozenset(SETTING_FIELDS) or column.enum_values == "auto"
+            for column in resolved.settings.values()
+        )
 
     def test_user_set_entity_types_are_not_classified_again(self, fixture_patient_df: pd.DataFrame) -> None:
         classifier = ScriptedClassifier({"email": EntityType.EMAIL})

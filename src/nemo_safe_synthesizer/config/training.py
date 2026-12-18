@@ -117,19 +117,20 @@ class TrainingHyperparams(Parameters):
     settings. These parameters directly affect training performance and quality.
     """
 
-    removed_legacy_fields: ClassVar[frozenset[str]] = frozenset({"warmup_ratio", "quantization_bits"})
-    removed_legacy_fields_message: ClassVar[str] = (
-        "warmup_ratio and quantization_bits were removed in NSS 0.2.0. Use training.warmup_steps instead of "
-        "warmup_ratio (a value in (0, 1) is read as a ratio of total training steps), and "
-        "training.quantization (bnb-4bit or bnb-8bit) instead of quantization_bits."
-    )
-    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
-            name: (
+            "warmup_ratio": (
+                "training.warmup_ratio was removed in NSS 0.2.0; use training.warmup_steps, where a value in (0, 1) "
+                "is read as a ratio of total training steps"
+            ),
+            "quantization_bits": (
+                "training.quantization_bits was removed in NSS 0.2.0; use training.quantization (bnb-4bit or bnb-8bit)"
+            ),
+            **dict.fromkeys(
+                ("quantize_model", "quantization_scheme"),
                 "training.quantize_model and training.quantization_scheme became training.quantization: none, "
-                "bnb-4bit or bnb-8bit"
-            )
-            for name in ("quantize_model", "quantization_scheme")
+                "bnb-4bit or bnb-8bit",
+            ),
         }
     )
 

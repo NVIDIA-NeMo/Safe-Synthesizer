@@ -70,8 +70,6 @@ def conditioner_columns(plan: PiiReplacementPlan) -> dict[str, EntityType]:
     for spec in plan.columns_to_replace:
         for dependency in spec.depends_on:
             entity_type = dependency.entity_type
-            if entity_type is None:
-                raise ParameterError(f"dependency column {dependency.column_name!r} is missing its entity type")
             prior = columns.get(dependency.column_name)
             if prior is not None and prior is not entity_type:
                 raise ParameterError(

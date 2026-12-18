@@ -55,7 +55,7 @@ class DataParameters(Parameters):
     ``columns``. The time-series pipeline is currently experimental.
     """
 
-    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
             "time_series": (
                 "the data.time_series section moved into data: set data.is_timeseries and "
@@ -106,6 +106,7 @@ class DataParameters(Parameters):
     timestamp_interval_seconds: Annotated[
         int | None,
         Field(
+            gt=0,
             description=(
                 "Positive whole-number interval in seconds between timestamps, for time-series mode. With "
                 "``order_training_examples_by`` set, the timestamps must have this spacing; when this is unset, "
@@ -287,8 +288,6 @@ class DataParameters(Parameters):
                 )
         elif self.timestamp_interval_seconds is not None:
             raise ParameterError("timestamp_interval_seconds can only be set when is_timeseries is true.")
-        if self.timestamp_interval_seconds is not None and self.timestamp_interval_seconds <= 0:
-            raise ParameterError("timestamp_interval_seconds must be a positive integer.")
         return self
 
     @property
