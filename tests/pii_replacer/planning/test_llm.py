@@ -12,7 +12,7 @@ from threading import Lock
 import httpx
 import pandas as pd
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
 from nemo_safe_synthesizer.config.data import DataParameters
@@ -24,18 +24,17 @@ from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
     PiiColumnPlan,
     PiiReplacementPlan,
+    is_columns_to_replace_type,
 )
 from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
 from nemo_safe_synthesizer.pii_replacer.planning import (
-    ColumnClassification,
     LLMPlanEnhancer,
     PlanCompletion,
     PlanDiscoveryInput,
     PlanEnhancer,
-    plan_from_classifications,
     resolve_columns,
 )
 from nemo_safe_synthesizer.pii_replacer.planning import llm as llm_module
@@ -153,10 +152,12 @@ def resolve_plan(
         )
     )
     entity_types = {str(name): answers.get(str(name)) or EntityType.OTHER for name in dataframe.columns}
-    plan = plan_from_classifications(
-        [ColumnClassification(column_name=name, entity_type=entity_type) for name, entity_type in entity_types.items()],
-        expected_columns=set(entity_types),
-        protected_columns=protected,
+    plan = PiiReplacementPlan(
+        columns_to_replace=[
+            PiiColumnPlan(column_name=name, entity_type=entity_type)
+            for name, entity_type in entity_types.items()
+            if is_columns_to_replace_type(entity_type) and name not in protected
+        ]
     )
     targets = [spec.column_name for spec in plan.columns_to_replace]
     propose = frozenset(name for name in targets if ENTITY_BY_TYPE[entity_types[name]].pattern_syntax is not None)
@@ -1454,3 +1455,55 @@ class TestInferencePassedInCode:
             "female",
             "male",
         ]
+
+
+@pytest.mark.unit
+class TestDependencyOptions:
+    """The sources each target may depend on come from the plan and the resolved entity types."""
+
+    def test_sources_follow_the_catalog_relationships(self) -> None:
+        entity_types = {
+            "email": EntityType.EMAIL,
+            "first_name": EntityType.FIRST_NAME,
+            "company": EntityType.ORGANIZATION,
+            "gender": EntityType.GENDER,
+        }
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name=name, entity_type=entity_types[name]) for name in ("email", "first_name")
+            ]
+        )
+
+        options = llm_module._dependency_options(plan, entity_types, {"email", "first_name"})
+
+        assert options == {
+            "email": {EntityType.FIRST_NAME: ["first_name"], EntityType.ORGANIZATION: ["company"]},
+            "first_name": {EntityType.GENDER: ["gender"]},
+        }
+
+    def test_a_kept_replaceable_column_is_no_source(self) -> None:
+        """A fake value never follows a real one: a kept first name can't feed a replaced email."""
+        entity_types = {"email": EntityType.EMAIL, "first_name": EntityType.FIRST_NAME}
+        plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
+
+        assert llm_module._dependency_options(plan, entity_types, {"email"}) == {}
+
+    def test_selected_sources_become_the_targets_dependencies(self) -> None:
+        entity_types = {"email": EntityType.EMAIL, "company": EntityType.ORGANIZATION}
+        plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
+
+        result = llm_module._with_dependencies(plan, {"email": ["company"]}, entity_types)
+
+        (dependency,) = result.columns_to_replace[0].depends_on
+        assert (dependency.column_name, dependency.entity_type) == ("company", EntityType.ORGANIZATION)
+
+    def test_selected_exclusive_sources_are_rejected(self) -> None:
+        entity_types = {"email": EntityType.EMAIL, "first": EntityType.FIRST_NAME, "full": EntityType.FULL_NAME}
+        plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name=name, entity_type=entity_type) for name, entity_type in entity_types.items()
+            ]
+        )
+
+        with pytest.raises(ValidationError, match="mutually exclusive conditioner groups"):
+            llm_module._with_dependencies(plan, {"email": ["first", "full"]}, entity_types)

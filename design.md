@@ -325,7 +325,7 @@ This section records how it is implemented.
 
 - `config/replace_pii.py`: `ReplacePiiConfig`, the plan models, and the closed
   entity vocabulary (`ENTITIES`, `ALLOWED_DEPENDS_ON`).
-- `planning/`: plan discovery (`llm.py`, `plan_builder.py`, `patterns.py`),
+- `planning/`: plan discovery (`llm.py`, `patterns.py`),
   validation, dependency value mappings, and plan file I/O.
 - `replacement/`: the executor, value generators, free-text detection and
   replacement, and the per-entity rules described below.

@@ -8,13 +8,6 @@ from __future__ import annotations
 from .io import save_column_settings, save_config
 from .llm import LLMPlanEnhancer
 from .patterns import pattern_grammar_catalog
-from .plan_builder import (
-    ColumnClassification,
-    DependencyCandidate,
-    apply_dependencies,
-    derive_dependency_candidates,
-    plan_from_classifications,
-)
 from .resolver import (
     ColumnProfile,
     PlanCompletion,
@@ -26,17 +19,12 @@ from .resolver import (
 from .validation import get_protected_columns, validate_plan
 
 __all__ = [
-    "ColumnClassification",
     "ColumnProfile",
-    "DependencyCandidate",
     "LLMPlanEnhancer",
     "PlanCompletion",
     "PlanDiscoveryInput",
     "PlanEnhancer",
-    "apply_dependencies",
-    "derive_dependency_candidates",
     "pattern_grammar_catalog",
-    "plan_from_classifications",
     "ResolvedColumns",
     "get_protected_columns",
     "resolve_columns",
