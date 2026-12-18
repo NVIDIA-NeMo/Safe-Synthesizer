@@ -184,8 +184,10 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Whether generation and evaluation treat the values as labels: generation allows only the values "
-            "in enum_values, and evaluation compares each value's share. A replaced column is never "
-            "categorical. auto decides from the entity type and the counts of distinct values."
+            "in enum_values, and evaluation compares each value's share. A categorical column takes no "
+            "bounds, such as min_value. A replaced column is never categorical. auto decides from the "
+            "entity type and the counts of distinct values, and never makes the time-series timestamp "
+            "column categorical."
         ),
     )
     replace: AutoBoolParam = Field(
@@ -226,38 +228,42 @@ class ColumnSettings(NSSBaseModel):
         default=AUTO_STR,
         description=(
             "Every value generation may write in a categorical column, such as [1, 2, 3, 4, 5] for a rating. "
-            "Setting it makes the column categorical; it is an error on a replaced column, because the values "
-            "would be real data. null allows any value. auto lists the values in the training data."
+            "Setting it makes the column categorical, so it is an error with a bound such as min_value; it is "
+            "an error on a replaced column, because the values would be real data. null allows any value. "
+            "auto lists the values in the training data."
         ),
     )
     min_value: AutoStrL | Bound | None = Field(
         default=AUTO_STR,
         description=(
-            "Smallest value generation may write in an integer, decimal or datetime column; a date is written "
-            "in the column's pattern. For the time-series timestamp column, generation starts here. null means "
-            "no bound. auto takes the smallest training value."
+            "Smallest value generation may write in an integer, decimal or datetime column that isn't "
+            "categorical; a date is written in the column's pattern. For the time-series timestamp column, "
+            "generation starts here. null means no bound. auto takes the smallest training value, or none for "
+            "a categorical column."
         ),
     )
     max_value: AutoStrL | Bound | None = Field(
         default=AUTO_STR,
         description=(
-            "Largest value generation may write in an integer, decimal or datetime column; a date is written "
-            "in the column's pattern. For the time-series timestamp column, generation stops here. null means "
-            "no bound. auto takes the largest training value."
+            "Largest value generation may write in an integer, decimal or datetime column that isn't "
+            "categorical; a date is written in the column's pattern. For the time-series timestamp column, "
+            "generation stops here. null means no bound. auto takes the largest training value, or none for a "
+            "categorical column."
         ),
     )
     min_str_length: AutoStrL | _Length | None = Field(
         default=AUTO_STR,
         description=(
-            "Shortest text generation may write in a text column. null means no bound. auto takes two thirds "
-            "of the shortest training value's length."
+            "Shortest text generation may write in a text column that isn't categorical. null means no bound. "
+            "auto takes two thirds of the shortest training value's length, or none for a categorical column."
         ),
     )
     max_str_length: AutoStrL | _Length | None = Field(
         default=AUTO_STR,
         description=(
-            "Longest text generation may write in a text column. null means no bound. auto takes one and a "
-            "half times the longest training value's length."
+            "Longest text generation may write in a text column that isn't categorical. null means no bound. "
+            "auto takes one and a half times the longest training value's length, or none for a categorical "
+            "column."
         ),
     )
 
@@ -355,6 +361,14 @@ class BrokenCombination:
 
     rule: BannedCombination
     message: str
+
+
+_BOUND_FIELDS = ("min_value", "max_value", "min_str_length", "max_str_length")
+
+
+def _set_bounds(settings: ColumnSettings) -> str:
+    """Return the bounds ``settings`` hold, joined for a message, such as ``min_value and max_value``."""
+    return " and ".join(name for name in _BOUND_FIELDS if getattr(settings, name) is not None)
 
 
 def _entity_action(settings: ColumnSettings) -> EntityAction:
@@ -469,6 +483,24 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
             f"min_str_length or max_str_length on a column with value_type {cast(str, s.value_type)}; they bound text"
         ),
     ),
+    BannedCombination(
+        name="enum_values_bounds",
+        fields=("enum_values", *_BOUND_FIELDS),
+        applies=lambda s: isinstance(s.enum_values, list) and bool(_set_bounds(s)),
+        explain=lambda s: (
+            f"{_set_bounds(s)} on a column with enum_values; enum_values makes the column categorical, and a "
+            "categorical column takes no bounds. Remove the bound, or remove enum_values and set categorical: false"
+        ),
+    ),
+    BannedCombination(
+        name="categorical_bounds",
+        fields=("categorical", *_BOUND_FIELDS),
+        applies=lambda s: s.categorical is True and bool(_set_bounds(s)),
+        explain=lambda s: (
+            f"{_set_bounds(s)} on a categorical column; a categorical column takes no bounds, only the values in "
+            "enum_values. Remove the bound, or set categorical: false"
+        ),
+    ),
 )
 """Combinations of column settings that can't hold together.
 
@@ -476,8 +508,6 @@ Each rule is checked once every field it reads holds a value. A combination the 
 ``data.columns`` is a configuration error. One the automatic steps produce from a field the user
 left ``auto`` is handled where it is decided; see ``data_processing.column_settings``.
 """
-
-_BOUND_FIELDS = {"min_value", "max_value", "min_str_length", "max_str_length"}
 
 
 def banned_combinations(settings: ColumnSettings) -> list[BrokenCombination]:

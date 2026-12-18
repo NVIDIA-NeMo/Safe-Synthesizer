@@ -304,7 +304,12 @@ def resolve_columns(
             )
             df, profile = read_as_text(df, profile, as_text, locale=data_config.locale)
         settings, decided = resolve_column_settings(
-            profile, user, classification=classification, protected_columns=protected, replacing=replacing
+            profile,
+            user,
+            classification=classification,
+            protected_columns=protected,
+            timestamp_column=data_config.timestamp_column,
+            replacing=replacing,
         )
         plan = replacement_plan(settings)
         replace_pii = config.replace_pii
