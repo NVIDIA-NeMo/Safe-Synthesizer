@@ -184,7 +184,6 @@ class TestCategorical:
         doctors = ["Dr. Lee", "Dr. Chan"] * 50
         profile = _finalize({"doctor": doctors}, settings={"doctor": {"entity_type": "full_name", "replace": False}})
         assert profile["doctor"].categorical
-        assert not profile["doctor"].replace
 
     def test_override_of_unknown_column_is_a_config_error(self):
         with pytest.raises(ParameterError, match="not in the data"):

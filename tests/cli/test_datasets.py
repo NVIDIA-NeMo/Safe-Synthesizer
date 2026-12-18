@@ -164,6 +164,7 @@ class TestDatasetInfo:
 
         result = DatasetInfo(name="test", url=str(path)).fetch()
 
+        assert isinstance(result, pd.DataFrame)
         assert result["zip"].tolist() == ["02054", "10001"]
         assert result["date"].tolist() == [1700000000000, 1700000001000]
 

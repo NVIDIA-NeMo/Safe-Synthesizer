@@ -21,7 +21,7 @@ from ...data_processing.validation import (
     check_no_pseudo_column_collision,
 )
 from ...defaults import PSEUDO_GROUP_COLUMN
-from ...errors import DataError, InternalError, ParameterError
+from ...errors import DataError, ParameterError
 from ..base import DataFrameCheck, IssueCollector
 from ..helpers import emit_on_raise
 from ..types import DataFrameView, PreflightContext
@@ -305,10 +305,6 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
-        if ctx.dataset_profile is None:
-            raise InternalError(
-                "the time-series shape check reads the timestamp column's type from the dataset profile"
-            )
         try:
             validate_timeseries_source_data(ctx.data, ctx.config, ctx.dataset_profile)
         except (TimeSeriesDataValidationError, TimeSeriesParameterValidationError) as exc:
