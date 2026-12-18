@@ -10552,7 +10552,7 @@ diagnostics are covered in <a href="../evaluating-data/#evaluation">Synthetic Da
 <tr>
 <td><code>data.holdout</code></td>
 <td><code>0.05</code></td>
-<td>5% of records held out for evaluation; capped by <code>data.max_holdout</code> (2000)</td>
+<td>5% of records held out for evaluation. The holdout grows with the dataset, so lower this value to train on more of a large dataset</td>
 </tr>
 <tr>
 <td><code>data.random_state</code></td>

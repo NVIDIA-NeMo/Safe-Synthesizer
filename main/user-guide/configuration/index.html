@@ -10226,14 +10226,8 @@ for the full field list. For DP error diagnostics, see
 <tr>
 <td><code>data.holdout</code></td>
 <td><code>0.05</code></td>
-<td>Fraction (0--1) or absolute count (&gt;1) for the holdout test set for evaluation</td>
+<td>Fraction of records held out as the test set for evaluation. Must be in [0, 1). Set to 0 to turn off the holdout. With <code>group_training_examples_by</code>, the same fraction of groups is held out, rounded up to whole groups</td>
 <td>0.05--0.15 typical</td>
-</tr>
-<tr>
-<td><code>data.max_holdout</code></td>
-<td><code>2000</code></td>
-<td>Upper cap on holdout size</td>
-<td>Leave at default for most datasets</td>
 </tr>
 <tr>
 <td><code>data.random_state</code></td>
