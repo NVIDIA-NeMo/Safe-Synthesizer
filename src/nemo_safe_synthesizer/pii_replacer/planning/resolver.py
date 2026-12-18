@@ -8,17 +8,16 @@ from __future__ import annotations
 import hashlib
 import secrets
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from contextlib import ExitStack
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from dataclasses import dataclass
+from functools import cache
+from typing import TYPE_CHECKING, Protocol, cast
 
 import numpy as np
 import pandas as pd
 
-from ...config.column_classification import ColumnClassificationParameters
 from ...config.columns import ColumnSettings, ValueType
-from ...config.data import DataParameters
 from ...config.inference_environment import InferenceEnvironment
 from ...config.replace_pii import (
     ENTITY_BY_TYPE,
@@ -27,7 +26,6 @@ from ...config.replace_pii import (
     PiiReplacementPlan,
     PiiSamplerBackend,
     ReplacePiiConfig,
-    is_columns_to_replace_type,
 )
 from ...config.types import AUTO_STR
 from ...data_processing.column_settings import (
@@ -49,7 +47,6 @@ from .dependency_mappings import (
     validate_data_to_sampler_value_mapping,
     without_non_categorical_dependencies,
 )
-from .plan_builder import ColumnClassification
 from .validation import get_protected_columns, validate_plan
 
 logger = get_logger(__name__)
@@ -59,8 +56,8 @@ if TYPE_CHECKING:
     from .llm import LLMPlanEnhancer
 
 __all__ = [
-    "ClassifiedPlan",
     "ColumnProfile",
+    "PlanCompletion",
     "PlanDiscoveryInput",
     "PlanEnhancer",
     "ResolvedColumns",
@@ -86,19 +83,11 @@ class ColumnProfile:
 
 @dataclass(frozen=True, slots=True)
 class PlanDiscoveryInput:
-    """Data and deterministic preparation supplied to discovery adapters.
+    """The columns LLM classification sees.
 
-    ``group_column`` is the runtime consistency signal: a configured column
-    means replacements remain consistent within each group; ``None`` means
-    each record is replaced independently. This derived choice is intentionally
-    not part of the reusable replacement plan.
-
-    ``column_profiles`` describes every column. Only the columns in ``classify`` are sent to
-    LLM classification; the others have an entity type the user set, given in
-    ``fixed_classifications``. ``fixed_patterns`` names the columns whose pattern the user set,
-    which are never proposed or repaired. ``kept_columns`` are never replacement targets, as
-    for ``replace: false``. A target in ``fixed_dependencies`` keeps the ``depends_on`` the user set.
-    With ``select_dependencies`` false, as when PII replacement is off, no dependencies are chosen.
+    ``column_profiles`` describes the columns; only those in ``classify`` are classified, or every
+    one when it is None. ``group_column`` is context for the whole table: a configured column
+    means replacements stay consistent within each group.
     """
 
     dataframe: pd.DataFrame
@@ -106,11 +95,6 @@ class PlanDiscoveryInput:
     protected_columns: frozenset[str]
     column_profiles: tuple[ColumnProfile, ...]
     classify: frozenset[str] | None = None
-    fixed_classifications: tuple[ColumnClassification, ...] = ()
-    fixed_patterns: frozenset[str] = frozenset()
-    kept_columns: frozenset[str] = frozenset()
-    fixed_dependencies: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    select_dependencies: bool = True
 
     @property
     def profiles_to_classify(self) -> tuple[ColumnProfile, ...]:
@@ -121,19 +105,34 @@ class PlanDiscoveryInput:
 
 
 @dataclass(frozen=True, slots=True)
-class ClassifiedPlan:
-    """Every column's classification and the replacement plan built from them."""
+class PlanCompletion:
+    """The replacement plan built from the resolved settings, and what the LLM may still add to it.
 
-    classifications: tuple[ColumnClassification, ...]
+    The LLM proposes a pattern for each column in ``propose_patterns``, repairs a proposal that
+    doesn't fit the data, and selects the dependencies of each target in ``select_dependencies``.
+    Every other pattern and dependency in ``plan`` is kept as it is.
+    """
+
+    dataframe: pd.DataFrame
     plan: PiiReplacementPlan
+    entity_types: Mapping[str, EntityType]
+    """Every column's resolved entity type, which gives the dependency candidates."""
+    column_profiles: tuple[ColumnProfile, ...]
+    """The profiles of the columns in ``propose_patterns``."""
+    propose_patterns: frozenset[str] = frozenset()
+    select_dependencies: frozenset[str] = frozenset()
 
 
 class PlanEnhancer(ABC):
     """Internal seam for LLM classification; ``LLMPlanEnhancer`` is the real one, and tests pass fakes."""
 
     @abstractmethod
-    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
-        """Return every column's classification and the replacement plan built from them."""
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+        """Return the entity type of each column in ``discovery_input.classify``, or None for no known entity."""
+
+    @abstractmethod
+    def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+        """Return ``completion.plan`` with the patterns and dependencies ``completion`` asks for."""
 
 
 class DependencyMappingDiscoverer(Protocol):
@@ -208,27 +207,6 @@ class ResolvedColumns:
     """The input, with each column classification made TEXT read as text; see ``columns_to_read_as_text``."""
 
 
-class _LLMSession:
-    """Start the planning LLM the first time a step needs it, and only once per resolution."""
-
-    def __init__(
-        self, stack: ExitStack, config: ColumnClassificationParameters, inference: InferenceEnvironment | None
-    ):
-        self._stack = stack
-        self._config = config
-        self._inference = inference
-        self._enhancer: LLMPlanEnhancer | None = None
-
-    def enhancer(self) -> LLMPlanEnhancer:
-        if self._enhancer is None:
-            from ..local_inference import planning_inference_settings
-            from .llm import LLMPlanEnhancer
-
-            settings = self._stack.enter_context(planning_inference_settings(self._config, inference=self._inference))
-            self._enhancer = LLMPlanEnhancer(self._config, settings=settings)
-        return self._enhancer
-
-
 def resolve_columns(
     df: pd.DataFrame,
     profile: DatasetProfile,
@@ -244,12 +222,17 @@ def resolve_columns(
     """Resolve every column's settings from ``data.columns``, classification and the data.
 
     1. Rule-based classification, and LLM classification for the columns whose ``entity_type`` is
-       ``auto`` unless ``use_llm`` is false. A row counter, such as ``Unnamed: 0``, keeps the rule
-       answer, so it is never replaced as an ID.
+       ``auto`` unless ``use_llm`` is false. A row counter, such as ``Unnamed: 0``, is never sent to
+       the LLM and keeps the rule answer, so it is never replaced as an ID.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field.
-    3. With PII replacement on, the plan is checked against the data, the sampler is chosen
+    3. The replacement plan is built once from those settings (``replacement_plan``). When LLM
+       classification ran, the LLM then proposes a pattern for each replaced TEXT column that
+       lacks one and takes one, repairs a proposal that doesn't fit the data, and, with PII
+       replacement on, selects the dependencies of the replaced columns whose ``depends_on`` is
+       ``auto``. The settings take the patterns and dependencies the plan ends with.
+    4. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` left ``auto``
        gets built-in entries for common spellings and, with the LLM, entries for the rest. With
@@ -282,15 +265,42 @@ def resolve_columns(
     auto_columns = data_config.columns_to_classify(column.name for column in profile.columns)
     replacing = config.replace_pii is not None
     with ExitStack() as stack:
-        session = _LLMSession(stack, config.column_classification, inference)
-        classification = Classification()
-        used_llm = bool(llm_allowed and auto_columns)
-        if used_llm:
-            classifier = enhancer or session.enhancer()
-            classified = classifier.classify_and_plan(
-                _discovery_input(df, profile, data_config, protected, auto_columns, select_dependencies=replacing)
+
+        @cache
+        def llm() -> LLMPlanEnhancer:
+            """Start the planning LLM the first time a step needs it, and only once per resolution."""
+            from ..local_inference import planning_inference_settings
+            from .llm import LLMPlanEnhancer
+
+            settings = stack.enter_context(
+                planning_inference_settings(config.column_classification, inference=inference)
             )
-            classification = _classification(df, classified, auto_columns, data_config.group_training_examples_by)
+            return LLMPlanEnhancer(config.column_classification, settings=settings)
+
+        classification = Classification()
+        classify = (
+            auto_columns - row_counter_columns(df, group_column=data_config.group_training_examples_by)
+            if llm_allowed and auto_columns
+            else frozenset()
+        )
+        used_llm = bool(classify)
+        if used_llm:
+            entity_types = (enhancer or llm()).classify(
+                PlanDiscoveryInput(
+                    dataframe=df,
+                    group_column=data_config.group_training_examples_by,
+                    protected_columns=protected,
+                    column_profiles=_profile_columns(df),
+                    classify=classify,
+                )
+            )
+            classification = Classification(
+                entity_types={
+                    name: entity_type
+                    for name, entity_type in entity_types.items()
+                    if name in classify and entity_type is not None
+                }
+            )
         elif not llm_allowed and auto_columns:
             logger.user.info(
                 "LLM classification is off; entity types come from rules and data.columns",
@@ -312,6 +322,11 @@ def resolve_columns(
             replacing=replacing,
         )
         plan = replacement_plan(settings)
+        if used_llm and (completion := _plan_completion(df, settings, user, plan, replacing=replacing)):
+            plan = (enhancer or llm()).complete_plan(completion)
+            settings = _with_plan_patterns(settings, plan, completion.propose_patterns)
+            if replacing:
+                settings = _with_plan_dependencies(settings, plan)
         replace_pii = config.replace_pii
         if replace_pii is None:
             return ResolvedColumns(
@@ -341,7 +356,7 @@ def resolve_columns(
         plan = _with_value_mapping(plan, _merged_value_mappings(built_in, plan.data_to_sampler_value_mapping))
         discovered: DataToSamplerValueMapping = {}
         if llm_allowed and auto_mapping and mapping_inputs(df, plan, catalog):
-            discoverer = mapping_discoverer or session.enhancer()
+            discoverer = mapping_discoverer or llm()
             found = discoverer.discover_data_to_sampler_value_mapping(df, plan, catalog)
             discovered = {column: values for column, values in found.items() if column in auto_mapping}
         resolved_plan = _with_value_mapping(
@@ -371,71 +386,52 @@ def resolve_columns(
     )
 
 
-def _discovery_input(
+def _plan_completion(
     df: pd.DataFrame,
-    profile: DatasetProfile,
-    data_config: DataParameters,
-    protected: frozenset[str],
-    auto_columns: frozenset[str],
+    settings: Mapping[str, ColumnSettings],
+    user: Mapping[str, ColumnSettings],
+    plan: PiiReplacementPlan,
     *,
-    select_dependencies: bool,
-) -> PlanDiscoveryInput:
-    """Return LLM classification's input: every column's evidence and the settings the user fixed."""
-    user = data_config.columns
-    fixed: list[ColumnClassification] = []
-    for name, settings in user.items():
-        if settings.entity_type == AUTO_STR:
-            continue
-        entity_type = EntityType(settings.entity_type)
-        pattern = settings.pattern if isinstance(settings.pattern, str) and settings.pattern != AUTO_STR else None
-        column = profile.get(name)
-        if pattern is not None and (
-            ENTITY_BY_TYPE[entity_type].pattern_syntax is None
-            or (column and column.value_type not in _PATTERN_VALUE_TYPES)
-        ):
-            pattern = None
-        fixed.append(ColumnClassification(column_name=name, entity_type=entity_type, pattern=pattern))
-    return PlanDiscoveryInput(
+    replacing: bool,
+) -> PlanCompletion | None:
+    """Return what the LLM adds to ``plan``, or None when there is nothing to add.
+
+    A replaced TEXT column gets a proposed pattern when its entity type takes one and it has none,
+    and, with ``replacing``, a replaced column whose ``depends_on`` the user left ``auto`` gets its
+    dependencies selected.
+    """
+    targets = {spec.column_name for spec in plan.columns_to_replace}
+    propose = frozenset(
+        name
+        for name in targets
+        if settings[name].value_type == ValueType.TEXT
+        and settings[name].pattern is None
+        and ENTITY_BY_TYPE[EntityType(cast(str, settings[name].entity_type))].pattern_syntax is not None
+    )
+    select = frozenset(
+        name for name in targets if replacing and (user.get(name) or ColumnSettings()).depends_on == AUTO_STR
+    )
+    if not propose and not select:
+        return None
+    return PlanCompletion(
         dataframe=df,
-        group_column=data_config.group_training_examples_by,
-        protected_columns=protected,
-        column_profiles=_profile_columns(df),
-        classify=auto_columns,
-        fixed_classifications=tuple(fixed),
-        fixed_patterns=frozenset(name for name, settings in user.items() if settings.pattern != AUTO_STR),
-        kept_columns=frozenset(name for name, settings in user.items() if settings.replace is False),
-        fixed_dependencies={
-            name: tuple(settings.depends_on) for name, settings in user.items() if isinstance(settings.depends_on, list)
-        },
-        select_dependencies=select_dependencies,
+        plan=plan,
+        entity_types={name: EntityType(cast(str, column.entity_type)) for name, column in settings.items()},
+        column_profiles=_profile_columns(df.loc[:, [column for column in df.columns if column in propose]]),
+        propose_patterns=propose,
+        select_dependencies=select,
     )
 
 
-_PATTERN_VALUE_TYPES = frozenset({ValueType.TEXT, ValueType.DATETIME})
-
-
-def _classification(
-    df: pd.DataFrame, classified: ClassifiedPlan, auto_columns: frozenset[str], group_column: str | None
-) -> Classification:
-    """Return what LLM classification decided for the ``auto`` columns, leaving row counters to the rules."""
-    counters = row_counter_columns(df, group_column=group_column)
-    entity_types = {
-        item.column_name: item.entity_type
-        for item in classified.classifications
-        if item.column_name in auto_columns and item.entity_type is not None
+def _with_plan_patterns(
+    settings: Mapping[str, ColumnSettings], plan: PiiReplacementPlan, columns: Set[str]
+) -> dict[str, ColumnSettings]:
+    """Return ``settings`` with the pattern ``plan`` gives each of ``columns``, as the LLM proposed it."""
+    patterns = {spec.column_name: spec.pattern for spec in plan.columns_to_replace if spec.column_name in columns}
+    return {
+        name: column.model_copy(update={"pattern": patterns[name]}) if name in patterns else column
+        for name, column in settings.items()
     }
-    if skipped := sorted(
-        name for name in counters if name in entity_types and is_columns_to_replace_type(entity_types[name])
-    ):
-        logger.user.info("Skipping row-counter columns in LLM classification", extra={"columns": skipped})
-        for name in skipped:
-            del entity_types[name]
-    patterns: dict[str, str | None] = {item.column_name: item.pattern for item in classified.classifications}
-    depends_on: dict[str, list[str]] = {}
-    for spec in classified.plan.columns_to_replace:
-        patterns[spec.column_name] = spec.pattern
-        depends_on[spec.column_name] = [dependency.column_name for dependency in spec.depends_on]
-    return Classification(entity_types=entity_types, patterns=patterns, depends_on=depends_on)
 
 
 def _with_plan_dependencies(

@@ -182,7 +182,7 @@ def test_rerunning_a_planned_config_starts_no_llm(tmp_path: Path) -> None:
 
     with (
         patch(_PLANNING_INFERENCE, side_effect=AssertionError("the rerun started the LLM")) as planning_inference,
-        patch.object(planning.LLMPlanEnhancer, "classify_and_plan") as classify,
+        patch.object(planning.LLMPlanEnhancer, "classify") as classify,
     ):
         rerun = nss.plan_columns()
 
@@ -206,7 +206,7 @@ def test_a_reviewed_settings_file_passed_to_with_data_is_used_without_the_llm(tm
     nss = nss.with_column_classification(use_llm=True).with_data(columns=str(settings_path))
     with (
         patch(_PLANNING_INFERENCE, side_effect=AssertionError("the reviewed settings started the LLM")),
-        patch.object(planning.LLMPlanEnhancer, "classify_and_plan") as classify,
+        patch.object(planning.LLMPlanEnhancer, "classify") as classify,
     ):
         settings = nss.plan_columns()
 
