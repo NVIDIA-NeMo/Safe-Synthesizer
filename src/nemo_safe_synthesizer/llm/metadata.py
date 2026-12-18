@@ -440,10 +440,8 @@ class ModelMetadata(BaseModel):
         default=False,
         description="Whether training wrote each record with its columns in a random order.",
     )
-    """Populated by the training backend from the assembler that built the
-    training examples, so it records how the model was actually trained. A
-    configuration loaded later cannot change it. Artifacts saved before this
-    field existed load as ``False``."""
+    """Set from the assembler that built the training examples, so a later configuration can't change it.
+    Artifacts saved before this field existed load as ``False``."""
 
     max_tokens_per_example: int | None = Field(
         default=None,

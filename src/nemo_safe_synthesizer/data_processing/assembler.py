@@ -53,27 +53,22 @@ logger = get_logger(__name__)
 
 GeneratorType = Generator[dict[str, list], None, None]
 
-_SOURCE_COLUMN_PREFIX = "__nss_source__"
-"""Default prefix for copies of the source columns kept for shuffled passes.
 
-Shuffled passes re-serialize records from these copies. The separate names keep
-tokenizer output and internal columns such as ``input_ids``, ``text``, and
-``__row_idx`` from overwriting source columns with the same names."""
+def _source_copy_names(columns: Sequence[str], data_columns: Sequence[str]) -> dict[str, str]:
+    """Names for the copies of ``data_columns`` that shuffled passes re-serialize from.
 
-
-def _source_prefix_for(columns: Sequence[str]) -> str:
-    """A prefix for source-value copies that no column in ``columns`` starts with.
-
-    A copy can then never overwrite a source column, including a group or order
-    column whose name happens to start with the default prefix.
+    The copies keep tokenizer output and internal columns such as ``input_ids``,
+    ``text``, and ``__row_idx`` from overwriting source values. The prefix grows
+    until no column in ``columns`` starts with it, so a copy never overwrites a
+    source column either.
     """
-    prefix = _SOURCE_COLUMN_PREFIX
+    prefix = "__nss_source__"
     while any(column.startswith(prefix) for column in columns):
         prefix = f"_{prefix}"
-    return prefix
+    return {column: f"{prefix}{column}" for column in data_columns}
 
 
-def record_fragments(records: Mapping[str, Sequence[object]], columns: Sequence[str]) -> dict[str, list[str]]:
+def _record_fragments(records: Mapping[str, Sequence[object]], columns: Sequence[str]) -> dict[str, list[str]]:
     """The ``"name":value`` JSON fragment of every record for each column, formatted as ``records_to_jsonl`` does."""
     return {
         column: [
@@ -111,7 +106,7 @@ def shuffled_records_jsonl(
     example ``["_is_last_row"]``, because the model decides whether a sequence ends
     after it has written the rest of the row.
     """
-    fragments = record_fragments(records, columns)
+    fragments = _record_fragments(records, columns)
     leading = [column for column in fixed_leading if column in fragments]
     trailing = [column for column in fixed_trailing if column in fragments and column not in leading]
     shuffled = [column for column in columns if column not in leading and column not in trailing]
@@ -365,9 +360,7 @@ class TrainingExampleAssembler(ABC):
     ):
         self.shuffle_column_order = shuffle_column_order
         self._column_order_seed = column_order_seed or 0
-        self._data_columns: list[str] = []
-        self._source_prefix = _SOURCE_COLUMN_PREFIX
-        self._source_value_columns: list[str] = []
+        self._source_copies: dict[str, str] = {}
         if test_size is not None and test_size > 0 and test_size > len(dataset) - TRAIN_SET_SIZE_BUFFER:
             msg = (
                 "The test set size is too large compared to the input dataset. You must "
@@ -600,7 +593,7 @@ class TrainingExampleAssembler(ABC):
             if pass_index == 0:
                 self.stats["tokens_per_record"].update(len(ids))
         if self.shuffle_column_order and pass_index == 0:
-            tokenized.update({self._source_column(column): records[column] for column in self._data_columns})
+            tokenized.update({copy: records[column] for column, copy in self._source_copies.items()})
         tokenized.update({"text": record_jsonl["text"]})
         return tokenized
 
@@ -611,11 +604,11 @@ class TrainingExampleAssembler(ABC):
         passes read the copies that pass 0 stored under reserved names.
         """
         if self.shuffle_column_order:
-            source = records if pass_index == 0 else {c: records[self._source_column(c)] for c in self._data_columns}
+            source = records if pass_index == 0 else {c: records[copy] for c, copy in self._source_copies.items()}
             return {
                 "text": shuffled_records_jsonl(
                     source,
-                    self._data_columns,
+                    list(self._source_copies),
                     seed=self._column_order_seed,
                     pass_index=pass_index,
                     fixed_leading=self._fixed_leading_columns,
@@ -624,10 +617,6 @@ class TrainingExampleAssembler(ABC):
             }
         # Exclude pseudo-group column from JSONL so the model never sees it
         return self._convert_records_to_jsonl(records, exclude_columns=DEFAULT_EXCLUDE_COLUMNS)
-
-    def _source_column(self, column: str) -> str:
-        """The name of the copy of source ``column`` kept for shuffled passes."""
-        return f"{self._source_prefix}{column}"
 
     def _retokenize_for_pass(self, dataset: Dataset, pass_index: int) -> Dataset:
         """Tokenize the records of ``dataset`` again with the column orders of training pass ``pass_index``."""
@@ -653,9 +642,8 @@ class TrainingExampleAssembler(ABC):
         """
         keep_columns = keep_columns or []
         if self.shuffle_column_order:
-            self._data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
-            self._source_prefix = _source_prefix_for(dataset.column_names)
-            self._source_value_columns = [self._source_column(c) for c in self._data_columns]
+            data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
+            self._source_copies = _source_copy_names(dataset.column_names, data_columns)
         logger.info("Tokenizing records")
 
         # Ensure the cache directory exists, which apparently is required
@@ -1521,12 +1509,8 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         """Number of groups in the validation split."""
         return 0 if self.validation_dataset is None else len(self.validation_dataset)
 
-    def _preprocess_before_splitting(self, tokenized_records: Dataset) -> Dataset:
-        """Group and order the tokenized records before splitting the dataset."""
-        return self._group_records(tokenized_records)
-
-    def _group_records(self, tokenized_records: Dataset, pass_index: int = 0) -> Dataset:
-        """Order the tokenized records and group them, recording group statistics only for pass 0."""
+    def _preprocess_before_splitting(self, tokenized_records: Dataset, pass_index: int = 0) -> Dataset:
+        """Group and order the tokenized records, recording group statistics only for pass 0."""
         if self.order_by is not None:
             tokenized_records = self._order_records(tokenized_records, self.order_by)
 
@@ -1571,7 +1555,7 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         ):
             group_indices = group_data.index.to_list()
             group = dataset.select(group_indices).remove_columns(group_by).to_dict()
-            for column in self._source_value_columns:
+            for column in self._source_copies.values():
                 group.pop(column, None)
             num_records = len(group["input_ids"])
             group["input_ids"] = list(chain(*group["input_ids"]))
@@ -1590,7 +1574,7 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         if not self.shuffle_column_order or pass_index == 0:
             return dataset
         records = self._retokenize_for_pass(self.tokenized_records, pass_index)
-        return self._group_records(records, pass_index)
+        return self._preprocess_before_splitting(records, pass_index)
 
     def _fill_context_with_groups_generator(self, dataset: Dataset) -> GeneratorType:
         """Pack groups into examples that fill the available context window.
