@@ -7,9 +7,16 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, finalize_profile, read_columns
 from nemo_safe_synthesizer.defaults import PSEUDO_GROUP_COLUMN
-from nemo_safe_synthesizer.errors import DataError, InternalError, ParameterError
+from nemo_safe_synthesizer.errors import DataError, ParameterError
 from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
+
+
+def _profile(data: pd.DataFrame, config: SafeSynthesizerParameters) -> DatasetProfile:
+    """Profile ``data`` as a job does at load, with the column settings in ``config``."""
+    settings = config.data.columns
+    return finalize_profile(read_columns(data, from_text=False, settings=settings)[1], settings=settings)
 
 
 def test_process_timeseries_data_adds_pseudo_group_and_elapsed_timestamp():
@@ -22,7 +29,7 @@ def test_process_timeseries_data_adds_pseudo_group_and_elapsed_timestamp():
         rope_scaling_factor=1,
     )
 
-    df_result, result_config, metadata = process_timeseries_data(df.copy(), config)
+    df_result, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert metadata is not None
 
@@ -57,7 +64,7 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
     )
 
     df["ts"] = pd.to_datetime(df["ts"], format="%d/%m/%Y")  # A job holds a DATETIME column as datetimes.
-    _, result_config, metadata = process_timeseries_data(df.copy(), config)
+    _, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert metadata is not None
 
@@ -78,7 +85,7 @@ def test_process_timeseries_data_keeps_an_unpadded_pattern():
     )
 
     df["ts"] = pd.to_datetime(df["ts"], format="%m/%d/%Y")  # A job holds a DATETIME column as datetimes.
-    result, result_config, metadata = process_timeseries_data(df.copy(), config)
+    result, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert metadata is not None
 
@@ -98,7 +105,7 @@ def test_process_timeseries_data_takes_range_bounds_the_user_moved():
         rope_scaling_factor=1,
     )
 
-    _, result_config, metadata = process_timeseries_data(df.copy(), config)
+    _, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert metadata is not None
 
@@ -118,7 +125,7 @@ def test_process_timeseries_data_writes_a_moved_date_bound_in_the_pattern():
     )
 
     df["ts"] = pd.to_datetime(df["ts"], format="%d/%m/%Y")  # A job holds a DATETIME column as datetimes.
-    _, result_config, metadata = process_timeseries_data(df.copy(), config)
+    _, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert metadata is not None
 
@@ -135,7 +142,7 @@ def test_process_timeseries_data_preserves_existing_group_column():
         rope_scaling_factor=1,
     )
 
-    df_result, result_config, _ = process_timeseries_data(df.copy(), config)
+    df_result, result_config, _ = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert PSEUDO_GROUP_COLUMN not in df_result.columns
     assert result_config.data.group_training_examples_by == "group_id"
@@ -156,11 +163,10 @@ def test_process_timeseries_data_sorts_by_group_and_timestamp():
         group_training_examples_by="group_id",
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         rope_scaling_factor=1,
     )
 
-    df_result, _, _ = process_timeseries_data(df.copy(), config)
+    df_result, _, _ = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     # Should be sorted: A-1, A-2, B-1, B-2
     assert list(df_result.columns) == ["group_id", "timestamp", "value"]
@@ -180,11 +186,10 @@ def test_process_timeseries_data_sorts_ungrouped_timestamp_data():
         group_training_examples_by=None,
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         rope_scaling_factor=1,
     )
 
-    df_result, _, _ = process_timeseries_data(df.copy(), config)
+    df_result, _, _ = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     assert list(df_result["timestamp"]) == [1, 2, 3]
     assert list(df_result["value"]) == ["a", "b", "c"]
@@ -218,54 +223,28 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(
             order_training_examples_by="ts",
-            columns={"ts": {"value_type": "decimal"}},
             group_training_examples_by="group",
         )
 
-        result_df, result_config, metadata = process_timeseries_data(df.copy(), config)
+        result_df, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
         assert metadata is not None
 
         assert metadata.timestamp_format == "elapsed_seconds"
         assert list(result_df["ts"]) == expected_values
 
-    @pytest.mark.parametrize(
-        "ts_values,columns,expected_match",
-        [
-            pytest.param(
-                ["0", "60", "120"],
-                {"ts": {"value_type": "integer"}},
-                "holds elapsed seconds, so it must be numeric",
-                id="numeric_value_type_rejects_string",
-            ),
-            pytest.param(
-                [0.0, 0.5, 1.0],
-                {"ts": {"value_type": "text"}},
-                "is read as text; a timestamp column must be dates",
-                id="text_value_type_is_rejected",
-            ),
-        ],
-    )
-    def test_elapsed_seconds_detection_rejects_unsupported_dtypes(self, ts_values, columns, expected_match):
-        """Non-supported dtypes raise ParameterError with an actionable message.
+    def test_text_timestamp_column_is_rejected(self):
+        """A timestamp column the profile reads as text is neither dates nor numbers, so it is rejected."""
+        df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ["soon", "later", "never"], "value": [1, 2, 3]})
+        config = self._make_config(order_training_examples_by="ts", group_training_examples_by="group")
 
-        A numeric value type in ``data.columns`` on non-numeric data fails fast instead of surfacing
-        a cryptic TypeError later, and a timestamp column read as text is rejected.
-        """
-        df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
-        config = self._make_config(
-            order_training_examples_by="ts",
-            columns=columns,
-            group_training_examples_by="group",
-        )
-
-        with pytest.raises(ParameterError, match=expected_match):
-            process_timeseries_data(df.copy(), config)
+        with pytest.raises(ParameterError, match="holds text, not dates or numbers"):
+            process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     @pytest.mark.parametrize(
         "ts_values,columns,expected_format_is_elapsed",
         [
-            pytest.param([0, 30, 60], {"ts": {"value_type": "integer"}}, True, id="integer_is_elapsed"),
+            pytest.param([0, 30, 60], {}, True, id="integer_is_elapsed"),
             pytest.param(
                 ["2024-01-01 00:00:00", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
                 {"ts": {"value_type": "datetime", "pattern": "%Y-%m-%d %H:%M:%S"}},
@@ -274,15 +253,15 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             ),
         ],
     )
-    def test_format_comes_from_the_column_settings(self, ts_values, columns, expected_format_is_elapsed):
-        """The timestamp column's value type and pattern in data.columns decide the format."""
+    def test_format_comes_from_the_profile(self, ts_values, columns, expected_format_is_elapsed):
+        """The timestamp column's value type and pattern in the profile decide the format."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(order_training_examples_by="ts", columns=columns, group_training_examples_by="group")
 
-        if columns["ts"]["value_type"] == "datetime":
+        if columns:
             # A job holds a DATETIME column as datetimes.
             df["ts"] = pd.to_datetime(df["ts"], format=columns["ts"]["pattern"])
-        _, result_config, metadata = process_timeseries_data(df.copy(), config)
+        _, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
         assert metadata is not None
 
@@ -292,21 +271,13 @@ class TestProcessTimeseriesElapsedSecondsDetection:
     def test_integer_timestamp_is_elapsed_without_group(self):
         """An integer timestamp column holds elapsed seconds when no group_by column is set (pseudo-group path)."""
         df = pd.DataFrame({"ts": [0, 10, 20], "value": [1, 2, 3]})
-        config = self._make_config(order_training_examples_by="ts", columns={"ts": {"value_type": "integer"}})
+        config = self._make_config(order_training_examples_by="ts")
 
-        _, result_config, metadata = process_timeseries_data(df.copy(), config)
+        _, result_config, metadata = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
         assert metadata is not None
 
         assert metadata.timestamp_format == "elapsed_seconds"
-
-    def test_unresolved_timestamp_settings_are_an_internal_error(self):
-        """Columns are resolved before time-series validation, so the format is never guessed."""
-        df = pd.DataFrame({"group": ["A", "A", "A"], "ts": [0, 30, 60], "value": [1, 2, 3]})
-        config = self._make_config(order_training_examples_by="ts", group_training_examples_by="group")
-
-        with pytest.raises(InternalError, match="data.columns.ts must be resolved"):
-            process_timeseries_data(df.copy(), config)
 
     def test_missing_timestamp_column_raises_parameter_error(self):
         """A timestamp_column that doesn't exist in the DataFrame raises ParameterError.
@@ -326,7 +297,7 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         )
 
         with pytest.raises(ParameterError, match="Timestamp column 'not_present' not found"):
-            process_timeseries_data(df.copy(), config)
+            process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
     def test_explicit_elapsed_seconds_infers_interval(self):
         """Elapsed seconds with consistent intervals correctly infers timestamp_interval_seconds."""
@@ -339,11 +310,10 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         )
         config = self._make_config(
             order_training_examples_by="ts",
-            columns={"ts": {"value_type": "decimal"}},
             group_training_examples_by="group",
         )
 
-        _, result_config, _ = process_timeseries_data(df.copy(), config)
+        _, result_config, _ = process_timeseries_data(df.copy(), config, _profile(df.copy(), config))
 
         assert result_config.data.timestamp_interval_seconds == 60
 
@@ -365,7 +335,6 @@ def _sequence_config() -> SafeSynthesizerParameters:
         is_timeseries=True,
         group_training_examples_by="group",
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
@@ -373,7 +342,9 @@ def _sequence_config() -> SafeSynthesizerParameters:
 def test_process_flexible_timeseries_marks_only_final_real_row(fixture_variable_length_sequences):
     config = _sequence_config()
 
-    result, _, metadata = process_timeseries_data(fixture_variable_length_sequences, config)
+    result, _, metadata = process_timeseries_data(
+        fixture_variable_length_sequences, config, _profile(fixture_variable_length_sequences, config)
+    )
 
     assert metadata is not None
     flexible = metadata.flexible
@@ -407,7 +378,7 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
     data["timestamp"] = pd.to_datetime(
         data["timestamp"], format="%m/%d/%Y"
     )  # A job holds DATETIME columns as datetimes.
-    result, _, metadata = process_timeseries_data(data, config)
+    result, _, metadata = process_timeseries_data(data, config, _profile(data, config))
 
     assert metadata is not None
     assert metadata.flexible is not None
@@ -432,11 +403,10 @@ def test_process_fills_order_column_from_timestamp_column():
         is_timeseries=True,
         order_training_examples_by="timestamp",
         group_training_examples_by="group",
-        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
-    result, resolved, metadata = process_timeseries_data(data, config)
+    result, resolved, metadata = process_timeseries_data(data, config, _profile(data, config))
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
@@ -457,11 +427,10 @@ def test_process_order_column_with_interval_is_treated_as_timestamp():
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
         order_training_examples_by="event",
-        columns={"event": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
-    result, resolved, metadata = process_timeseries_data(data, config)
+    result, resolved, metadata = process_timeseries_data(data, config, _profile(data, config))
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
@@ -485,12 +454,11 @@ def test_process_order_column_with_mismatched_interval_raises():
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
         order_training_examples_by="event",
-        columns={"event": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
     with pytest.raises(DataError, match="does not match the spacing of timestamp column 'event'"):
-        process_timeseries_data(data, config)
+        process_timeseries_data(data, config, _profile(data, config))
 
 
 def test_process_explicit_interval_mismatch_raises_instead_of_flexible_routing():
@@ -506,12 +474,11 @@ def test_process_explicit_interval_mismatch_raises_instead_of_flexible_routing()
         order_training_examples_by="timestamp",
         timestamp_interval_seconds=30,
         group_training_examples_by="group",
-        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
     with pytest.raises(DataError, match="Unset timestamp_interval_seconds in the config to remove the check"):
-        process_timeseries_data(data, config)
+        process_timeseries_data(data, config, _profile(data, config))
 
 
 def test_process_matching_interval_with_different_lengths_routes_flexible():
@@ -527,11 +494,10 @@ def test_process_matching_interval_with_different_lengths_routes_flexible():
         order_training_examples_by="timestamp",
         timestamp_interval_seconds=60,
         group_training_examples_by="group",
-        columns={"timestamp": {"value_type": "integer"}},
         rope_scaling_factor=1,
     )
 
-    result, resolved, metadata = process_timeseries_data(data, config)
+    result, resolved, metadata = process_timeseries_data(data, config, _profile(data, config))
 
     assert metadata is not None
     flexible = metadata.flexible
@@ -558,7 +524,7 @@ def test_process_timestamp_less_timeseries_rejects_missing_order_column():
     )
 
     with pytest.raises(ParameterError, match="Timestamp column 'missing' not found"):
-        process_timeseries_data(data, config)
+        process_timeseries_data(data, config, _profile(data, config))
 
 
 def test_process_fixed_shape_uses_standard_pipeline():
@@ -571,7 +537,7 @@ def test_process_fixed_shape_uses_standard_pipeline():
     )
     config = _sequence_config()
 
-    result, _, metadata = process_timeseries_data(data, config)
+    result, _, metadata = process_timeseries_data(data, config, _profile(data, config))
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
@@ -592,7 +558,7 @@ def test_process_sequence_resolves_control_column_collisions():
     )
     config = _sequence_config()
 
-    result, _, metadata = process_timeseries_data(data, config)
+    result, _, metadata = process_timeseries_data(data, config, _profile(data, config))
 
     assert metadata is not None
     assert metadata.flexible is not None
@@ -636,7 +602,7 @@ def test_process_keeps_datetime_timestamps_so_records_sort_by_date(groups):
         rope_scaling_factor=1,
     )
 
-    result, _, _ = process_timeseries_data(data, config)
+    result, _, _ = process_timeseries_data(data, config, _profile(data, config))
 
     assert pd.api.types.is_datetime64_any_dtype(result["timestamp"])
     group_a = result[result["group"] == "A"].sort_values("timestamp")["value"].tolist()

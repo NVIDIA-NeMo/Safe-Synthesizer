@@ -16,11 +16,11 @@ import pandas as pd
 from ..config.columns import ValueType
 from ..config.data import DataParameters
 from ..config.parameters import SafeSynthesizerParameters
-from ..config.types import AUTO_STR
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..errors import DataError, InternalError, ParameterError
 from ..llm.metadata import TimeseriesMetadata
 from .actions.dates import strftime_extra
+from .dataset_profile import DatasetProfile
 from .flexible_timeseries import resolve_flexible_timeseries_metadata
 from .validation import (
     check_groupby_column,
@@ -54,8 +54,6 @@ class TimeSeriesValidationReason(Enum):
     TIMESTAMP_NOT_FOUND = auto()
     TIMESTAMP_NULLS = auto()
     TIMESTAMP_FORMAT_MISMATCH = auto()
-    TIMESTAMP_PARSE_FAILED = auto()
-    TIMESTAMP_ELAPSED_NON_NUMERIC = auto()
     TIMESTAMP_ELAPSED_INVALID = auto()
     TIMESTAMP_INTERVAL_MISMATCH = auto()
     TIMESERIES_EMPTY = auto()
@@ -124,9 +122,6 @@ class TimeSeriesValidationResult:
     timestamp_format: str
     """Resolved timestamp format, either ``"elapsed_seconds"`` or a strftime format."""
 
-    is_elapsed_time: bool
-    """Whether timestamps are numeric elapsed seconds."""
-
     timestamp_interval_seconds: int | None
     """Validated or inferred interval between timestamps, if available."""
 
@@ -162,10 +157,7 @@ class TimeSeriesInspection:
     """
 
     timestamp_format: str
-    """Validated or inferred source timestamp format."""
-
-    is_elapsed_time: bool
-    """Whether timestamps are numeric elapsed seconds."""
+    """The timestamp column's format: ``"elapsed_seconds"`` for numbers, or a DATETIME column's pattern."""
 
     group_stats: tuple[TimeSeriesGroupTimestampStats, ...]
     """Per-group timestamp statistics."""
@@ -255,59 +247,27 @@ def _add_elapsed_time_column(
     return data.loc[:, cols], timestamp_col
 
 
-def _detect_elapsed_seconds_format(data: pd.DataFrame, timestamp_format: str | None, timestamp_col: str) -> bool:
-    """Return whether the timestamp column holds elapsed seconds, checking its values when it does.
+def _check_timestamp_values(column: pd.Series, timestamp_col: str, timestamp_format: str) -> None:
+    """Raise when elapsed seconds hold an infinity, which interval inference can't use.
 
-    ``timestamp_format`` comes from the column's settings in ``data.columns`` (see
-    ``_column_timestamp_format``): an INTEGER or DECIMAL timestamp column holds elapsed seconds.
+    The profile's value type makes elapsed seconds ``Int64`` or ``Float64`` and dates datetimes, and
+    ``check_timestamp_column`` has already rejected blanks.
+
+    Raises:
+        TimeSeriesDataValidationError: If an elapsed-seconds value is infinite.
+        InternalError: If the values aren't numbers or datetimes, as the format says.
     """
     if timestamp_format != "elapsed_seconds":
-        return False
-    column = data[timestamp_col]
-    _validate_elapsed_seconds_column(column, timestamp_col)
-    if not pd.api.types.is_numeric_dtype(column):
-        raise TimeSeriesParameterValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_ELAPSED_NON_NUMERIC,
-            f"The timestamp column '{timestamp_col}' holds elapsed seconds, so it must be numeric, "
-            f"but its dtype is '{column.dtype}'.",
-        )
-    return True
-
-
-def _validate_elapsed_seconds_column(column: pd.Series, timestamp_col: str) -> None:
-    """Raise when elapsed seconds hold an infinity, which a typed ``Float64`` input can.
-
-    Booleans never reach here, because the profile stores them as TEXT, and blanks are rejected
-    before, by ``check_timestamp_column``.
-    """
-    if pd.api.types.is_numeric_dtype(column) and bool(column.isin([float("inf"), float("-inf")]).any()):
+        if not pd.api.types.is_datetime64_any_dtype(column):
+            raise InternalError(f"the timestamp column {timestamp_col!r} must hold datetimes, not {column.dtype}")
+        return
+    if not pd.api.types.is_numeric_dtype(column) or pd.api.types.is_bool_dtype(column):
+        raise InternalError(f"the timestamp column {timestamp_col!r} must hold numbers, not {column.dtype}")
+    if bool(column.isin([float("inf"), float("-inf")]).any()):
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID,
             f"The timestamp column '{timestamp_col}' holds elapsed seconds, so every value must be a finite number.",
         )
-
-
-def _convert_timestamps(
-    df: pd.DataFrame,
-    timestamp_col: str,
-    timestamp_format: str | None,
-) -> tuple[pd.DataFrame, str]:
-    """Return the data, whose timestamp column is datetimes, and the format training writes it with.
-
-    A job keeps a DATETIME timestamp column as datetimes, and ``_column_timestamp_format`` rejects
-    any other value type but numbers of elapsed seconds, so the values are used as they are.
-
-    Raises:
-        TimeSeriesDataValidationError: If ``df`` is empty.
-        InternalError: If the format is unresolved or the column isn't datetimes.
-    """
-    if len(df) == 0:
-        raise TimeSeriesDataValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED, "Cannot read timestamps from an empty DataFrame"
-        )
-    if timestamp_format is None or not pd.api.types.is_datetime64_any_dtype(df[timestamp_col]):
-        raise InternalError("the timestamp column must be datetimes with a resolved format before time-series checks")
-    return df, timestamp_format
 
 
 def _sort_by_group_and_timestamp(df: pd.DataFrame, group_by_col: str, timestamp_col: str) -> pd.DataFrame:
@@ -500,6 +460,7 @@ def _written_timestamp(value: Any, timestamp_format: str) -> str:
 def _inspect_time_series_data(
     data: pd.DataFrame,
     config: SafeSynthesizerParameters,
+    profile: DatasetProfile,
     *,
     tolerate_interval_mismatch: bool = False,
 ) -> TimeSeriesInspection:
@@ -512,6 +473,7 @@ def _inspect_time_series_data(
     Args:
         data: Source time-series data.
         config: Parameters defining grouping and timestamp behavior.
+        profile: The dataset profile, which gives the timestamp column's value type and pattern.
         tolerate_interval_mismatch: Whether inconsistent intervals should be
             represented as missing group intervals instead of raising.
 
@@ -523,7 +485,7 @@ def _inspect_time_series_data(
     timestamp_col = data_config.timestamp_column
     # A missing timestamp column is reported with the other column checks.
     column_format = (
-        _column_timestamp_format(config, timestamp_col)
+        _column_timestamp_format(profile, timestamp_col)
         if timestamp_col is not None and timestamp_col in working_df.columns
         else None
     )
@@ -534,7 +496,6 @@ def _inspect_time_series_data(
             group_by_col,
         )
         timestamp_format = "elapsed_seconds"
-        is_elapsed_time = True
     else:
         try:
             check_timestamp_column(working_df, timestamp_col)
@@ -542,8 +503,9 @@ def _inspect_time_series_data(
             raise TimeSeriesParameterValidationError(TimeSeriesValidationReason.TIMESTAMP_NOT_FOUND, str(exc)) from exc
         except DataError as exc:
             raise TimeSeriesDataValidationError(TimeSeriesValidationReason.TIMESTAMP_NULLS, str(exc)) from exc
-        is_elapsed_time = _detect_elapsed_seconds_format(working_df, column_format, timestamp_col)
-        timestamp_format = "elapsed_seconds" if is_elapsed_time else ""
+        if column_format is None:
+            raise InternalError(f"the timestamp column {timestamp_col!r} has no format")
+        timestamp_format = column_format
 
     if group_by_col == timestamp_col:
         raise TimeSeriesParameterValidationError(
@@ -558,9 +520,8 @@ def _inspect_time_series_data(
             "Time-series data must contain at least one value column besides the group and timestamp columns.",
         )
 
-    if not is_elapsed_time:
-        working_df, timestamp_format = _convert_timestamps(working_df, timestamp_col, column_format)
-
+    _check_timestamp_values(working_df[timestamp_col], timestamp_col, timestamp_format)
+    is_elapsed_time = timestamp_format == "elapsed_seconds"
     working_df = _sort_by_group_and_timestamp(working_df, group_by_col, timestamp_col)
     if tolerate_interval_mismatch:
         group_stats = tuple(
@@ -574,7 +535,6 @@ def _inspect_time_series_data(
         group_column=group_by_col,
         timestamp_column=timestamp_col,
         timestamp_format=timestamp_format,
-        is_elapsed_time=is_elapsed_time,
         group_stats=group_stats,
     )
 
@@ -594,7 +554,6 @@ def validate_deterministic_inspection(
         group_by_column=inspection.group_column,
         timestamp_column=inspection.timestamp_column,
         timestamp_format=inspection.timestamp_format,
-        is_elapsed_time=inspection.is_elapsed_time,
         timestamp_interval_seconds=interval_seconds,
         start_timestamp=start_timestamp,
         stop_timestamp=stop_timestamp,
@@ -602,28 +561,28 @@ def validate_deterministic_inspection(
     )
 
 
-def _column_timestamp_format(config: SafeSynthesizerParameters, column: str) -> str:
-    """Return the timestamp format the timestamp column's settings in ``data.columns`` give.
+def _column_timestamp_format(profile: DatasetProfile, column: str) -> str:
+    """Return the timestamp format the profile gives the timestamp column.
 
     A DATETIME column's ``pattern`` is its strftime format, found by value type detection or set by
     the user, so the format is never guessed from the values. An INTEGER or DECIMAL column holds
-    elapsed seconds.
+    elapsed seconds. The profile has both from load, so the check runs before column resolution.
 
     Raises:
-        InternalError: If the column's settings aren't resolved yet; columns are resolved first.
-        TimeSeriesParameterValidationError: If the column is neither dates with a pattern nor numbers.
+        TimeSeriesParameterValidationError: If the column is neither dates nor numbers.
     """
-    settings = config.data.columns.get(column)
-    if settings is None or settings.value_type == AUTO_STR:
-        raise InternalError(f"data.columns.{column} must be resolved before time-series validation")
-    if settings.value_type == ValueType.DATETIME and isinstance(settings.pattern, str) and settings.pattern != AUTO_STR:
-        return settings.pattern
-    if settings.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+    profiled = profile[column]
+    if profiled.value_type == ValueType.DATETIME:
+        if profiled.pattern is None:
+            raise InternalError(f"the DATETIME column {column!r} has no pattern")
+        return profiled.pattern
+    if profiled.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         return "elapsed_seconds"
     raise TimeSeriesParameterValidationError(
         TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
-        f"The timestamp column '{column}' is read as {settings.value_type}; a timestamp column must be dates, "
-        "with a pattern, or numbers of elapsed seconds. Set its value_type and pattern in data.columns.",
+        f"The time-series timestamp column {column!r} holds {profiled.value_type.value}, not dates or numbers: "
+        "no single date format reads every value. Set its pattern in data.columns, such as "
+        f"data.columns.{column}.pattern: '%Y-%m-%d %H:%M:%S', or clean the values that don't match.",
     )
 
 
@@ -648,6 +607,7 @@ def _validate_asserted_interval(inspection: TimeSeriesInspection, expected_inter
 def _inspect_timeseries_constraints(
     data: pd.DataFrame,
     config: SafeSynthesizerParameters,
+    profile: DatasetProfile,
 ) -> TimeSeriesRoutingDecision:
     """Inspect the four deterministic shape constraints without mutating inputs.
 
@@ -664,11 +624,7 @@ def _inspect_timeseries_constraints(
         )
 
     config_copy = config.model_copy(deep=True)
-    inspection = _inspect_time_series_data(
-        data,
-        config_copy,
-        tolerate_interval_mismatch=True,
-    )
+    inspection = _inspect_time_series_data(data, config_copy, profile, tolerate_interval_mismatch=True)
     group_stats = inspection.group_stats
     expected_interval = config_copy.data.timestamp_interval_seconds
     if expected_interval is not None and config_copy.data.timestamp_column is not None:
@@ -698,7 +654,9 @@ def _inspect_timeseries_constraints(
     )
 
 
-def validate_timeseries_source_data(data: pd.DataFrame, config: SafeSynthesizerParameters) -> None:
+def validate_timeseries_source_data(
+    data: pd.DataFrame, config: SafeSynthesizerParameters, profile: DatasetProfile
+) -> None:
     """Validate time-series source data without selecting a representation.
 
     Reports malformed data and asserted-interval mismatches. Differences in
@@ -708,6 +666,7 @@ def validate_timeseries_source_data(data: pd.DataFrame, config: SafeSynthesizerP
     Args:
         data: Source data to validate.
         config: Parameters defining grouping and timestamp behavior. Not mutated.
+        profile: The dataset profile, which gives the timestamp column's value type and pattern.
 
     Raises:
         TimeSeriesDataValidationError: If data is malformed or does not follow
@@ -717,12 +676,13 @@ def validate_timeseries_source_data(data: pd.DataFrame, config: SafeSynthesizerP
     """
     if not config.data.is_timeseries:
         return
-    _inspect_timeseries_constraints(data, config)
+    _inspect_timeseries_constraints(data, config, profile)
 
 
 def resolve_timeseries_routing(
     data: pd.DataFrame,
     config: SafeSynthesizerParameters,
+    profile: DatasetProfile,
 ) -> TimeSeriesRoutingDecision | None:
     """Select the deterministic or flexible time-series representation.
 
@@ -734,13 +694,14 @@ def resolve_timeseries_routing(
     Args:
         data: Source data to inspect.
         config: Parameters that define grouping and the timestamp column. Not mutated.
+        profile: The dataset profile, which gives the timestamp column's value type and pattern.
 
     Returns:
         The routing decision, or ``None`` when time-series mode is disabled.
     """
     if not config.data.is_timeseries:
         return None
-    decision = _inspect_timeseries_constraints(data, config)
+    decision = _inspect_timeseries_constraints(data, config, profile)
     flexible = None
     if decision.use_flexible_timeseries:
         flexible = resolve_flexible_timeseries_metadata(
@@ -755,7 +716,9 @@ def resolve_timeseries_routing(
     return replace(decision, timeseries_metadata=metadata)
 
 
-def validate_timeseries_data(data: pd.DataFrame, config: SafeSynthesizerParameters) -> TimeSeriesValidationResult:
+def validate_timeseries_data(
+    data: pd.DataFrame, config: SafeSynthesizerParameters, profile: DatasetProfile
+) -> TimeSeriesValidationResult:
     """Validate deterministic time-series data shape and infer timestamp metadata.
 
     The validator performs the same timestamp normalization checks needed by
@@ -765,6 +728,7 @@ def validate_timeseries_data(data: pd.DataFrame, config: SafeSynthesizerParamete
     Args:
         data: Training DataFrame to validate.
         config: Safe Synthesizer parameters containing time-series settings.
+        profile: The dataset profile, which gives the timestamp column's value type and pattern.
 
     Returns:
         A validation result with a sorted DataFrame copy and resolved timestamp
@@ -782,7 +746,7 @@ def validate_timeseries_data(data: pd.DataFrame, config: SafeSynthesizerParamete
             "Time-series data must contain at least one record.",
         )
 
-    inspection = _inspect_time_series_data(data, config)
+    inspection = _inspect_time_series_data(data, config, profile)
     return validate_deterministic_inspection(
         inspection,
         config.data.timestamp_interval_seconds,

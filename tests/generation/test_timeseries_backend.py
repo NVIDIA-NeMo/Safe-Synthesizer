@@ -21,7 +21,7 @@ from nemo_safe_synthesizer.config import (
 )
 from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
 from nemo_safe_synthesizer.data_processing.assembler import Example
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, finalize_profile, read_columns
 from nemo_safe_synthesizer.data_processing.record_utils import ParsedRecord, ParsedResponse
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import GenerationError
@@ -43,6 +43,13 @@ from nemo_safe_synthesizer.llm.metadata import (
     TimeseriesMetadata,
 )
 from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
+
+
+def _profile(data: pd.DataFrame, config: SafeSynthesizerParameters) -> DatasetProfile:
+    """Profile ``data`` as a job does at load, with the column settings in ``config``."""
+    settings = config.data.columns
+    return finalize_profile(read_columns(data, from_text=False, settings=settings)[1], settings=settings)
+
 
 PROMPT_TEMPLATE = "[INST] {instruction} {schema} [/INST]{prefill}"
 
@@ -303,7 +310,7 @@ class TestComputeExpectedRecordsPerGroup:
             columns={"timestamp": {"value_type": "datetime", "pattern": "%d/%m/%Y", "min_value": "02/04/2024"}},
             rope_scaling_factor=1,
         )
-        _, config, resolved = process_timeseries_data(df, config)
+        _, config, resolved = process_timeseries_data(df, config, _profile(df, config))
         assert resolved is not None
         assert (resolved.start_timestamp, resolved.stop_timestamp) == ("02/04/2024", "05/04/2024")
         timeseries_model_metadata.timeseries_metadata = resolved

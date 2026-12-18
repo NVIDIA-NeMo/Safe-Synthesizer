@@ -8,9 +8,7 @@ from __future__ import annotations
 from pandas.api.types import is_numeric_dtype
 from typing_extensions import override
 
-from ...config.columns import ValueType
 from ...config.evaluate import TimeSeriesMetricParameters
-from ...config.types import AUTO_STR
 from ...data_processing.timeseries_validation import (
     TimeSeriesDataValidationError,
     TimeSeriesParameterValidationError,
@@ -23,7 +21,7 @@ from ...data_processing.validation import (
     check_no_pseudo_column_collision,
 )
 from ...defaults import PSEUDO_GROUP_COLUMN
-from ...errors import DataError, ParameterError
+from ...errors import DataError, InternalError, ParameterError
 from ..base import DataFrameCheck, IssueCollector
 from ..helpers import emit_on_raise
 from ..types import DataFrameView, PreflightContext
@@ -282,8 +280,6 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
         TimeSeriesValidationReason.TIMESTAMP_NOT_FOUND: "timestamp_not_found",
         TimeSeriesValidationReason.TIMESTAMP_NULLS: "timestamp_nulls",
         TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH: "timestamp_format_mismatch",
-        TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED: "timestamp_parse_failed",
-        TimeSeriesValidationReason.TIMESTAMP_ELAPSED_NON_NUMERIC: "timestamp_elapsed_non_numeric",
         TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID: "timestamp_elapsed_invalid",
         TimeSeriesValidationReason.TIMESTAMP_INTERVAL_MISMATCH: "timestamp_interval_mismatch",
         TimeSeriesValidationReason.TIMESERIES_EMPTY: "timeseries_empty",
@@ -305,17 +301,15 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
             check_column_has_no_nulls(ctx.data, timestamp_column, role="Timestamp")
         except (DataError, ParameterError):
             return False
-        # The timestamp format comes from the column's resolved settings: its value type, and a DATETIME
-        # column's pattern. The pass before column resolution skips this check while either is auto; the
-        # full preflight on the training split runs it.
-        settings = ctx.config.data.columns.get(timestamp_column)
-        if settings is None or settings.value_type == AUTO_STR:
-            return False
-        return settings.value_type != ValueType.DATETIME or settings.pattern != AUTO_STR
+        return True
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
+        if ctx.dataset_profile is None:
+            raise InternalError(
+                "the time-series shape check reads the timestamp column's type from the dataset profile"
+            )
         try:
-            validate_timeseries_source_data(ctx.data, ctx.config)
+            validate_timeseries_source_data(ctx.data, ctx.config, ctx.dataset_profile)
         except (TimeSeriesDataValidationError, TimeSeriesParameterValidationError) as exc:
             collector.error(self.issue_codes[exc.reason], str(exc))

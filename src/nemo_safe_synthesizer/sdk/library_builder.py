@@ -18,7 +18,7 @@ from ..cli.artifact_structure import Workdir, _DatasetDir
 from ..config import (
     SafeSynthesizerParameters,
 )
-from ..config.columns import ColumnSettings, ValueType
+from ..config.columns import ColumnSettings
 from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
 from ..config.types import AUTO_STR
@@ -711,28 +711,6 @@ class SafeSynthesizer(ConfigBuilder):
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": resolved.replace_pii})
             self._replace_pii_config = resolved.replace_pii
 
-    def _check_timestamp_value_type(self) -> None:
-        """Stop when the time-series timestamp column is neither dates nor numbers, before any LLM runs.
-
-        Value type detection makes a column DATETIME only when one format reads every value, so a TEXT
-        timestamp column means mixed or unreadable dates; numbers are elapsed seconds.
-
-        Raises:
-            ParameterError: If the timestamp column's value type is TEXT or EMPTY.
-        """
-        config = self._nss_config
-        if config is None:
-            return
-        name = config.data.timestamp_column
-        column = self._profile.get(name) if config.data.is_timeseries and name else None
-        if column is None or column.value_type not in (ValueType.TEXT, ValueType.EMPTY):
-            return
-        raise ParameterError(
-            f"The time-series timestamp column {name!r} holds {column.value_type.value}, not dates or numbers: no "
-            "single date format reads every value. Set its pattern in data.columns, such as "
-            f"data.columns.{name}.pattern: '%Y-%m-%d %H:%M:%S', or clean the values that don't match"
-        )
-
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
 
@@ -839,7 +817,6 @@ class SafeSynthesizer(ConfigBuilder):
             summary = "\n".join(f"  {e.code}: {e.message}" for e in preflight.errors)
             raise ParameterError(f"Pre-flight check failed with {len(preflight.errors)} error(s):\n{summary}")
 
-        self._check_timestamp_value_type()
         # Plan-only and pipeline runs resolve the columns on the same full input. Replacement
         # itself is deferred until after holdout and applies only to training.
         self._stage = RunStageEnum.PII_PLANNING

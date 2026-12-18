@@ -10,6 +10,7 @@ import pandas as pd
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
 from ..data_processing.actions.dates import pattern_has_date, strftime_extra
+from ..data_processing.dataset_profile import DatasetProfile
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
 from ..data_processing.record_utils import parse_date_bound
 from ..data_processing.timeseries_validation import (
@@ -51,6 +52,7 @@ def _reorder_timeseries_columns(
 def process_timeseries_data(
     training_df: pd.DataFrame,
     config: SafeSynthesizerParameters,
+    profile: DatasetProfile,
 ) -> tuple[pd.DataFrame, SafeSynthesizerParameters, TimeseriesMetadata | None]:
     """Resolve and prepare deterministic or flexible time-series training data.
 
@@ -67,6 +69,7 @@ def process_timeseries_data(
     Args:
         training_df: The training DataFrame.
         config: Configuration containing time-series and data settings.
+        profile: The dataset profile, which gives the timestamp column's value type and pattern.
 
     Returns:
         Processed training data, the resolved configuration, and the
@@ -79,7 +82,7 @@ def process_timeseries_data(
         DataError: If required source values are null, timestamps cannot be
             parsed, or timestamps do not follow an asserted interval.
     """
-    routing = resolve_timeseries_routing(training_df, config)
+    routing = resolve_timeseries_routing(training_df, config, profile)
     if routing is None:
         return training_df, config, None
 
