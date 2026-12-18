@@ -216,7 +216,8 @@ class TestFilterModelKwargs:
         kwargs = {
             "params": "should_be_removed",
             "model_metadata": "should_be_removed",
-            "training_dataset": "should_be_removed",
+            "training_data": "should_be_removed",
+            "dataset_profile": "should_be_removed",
             "device_map": "auto",
             "dtype": torch.float16,
         }
@@ -224,7 +225,8 @@ class TestFilterModelKwargs:
 
         assert "params" not in result
         assert "model_metadata" not in result
-        assert "training_dataset" not in result
+        assert "training_data" not in result
+        assert "dataset_profile" not in result
         assert result["device_map"] == "auto"
         assert result["dtype"] == torch.float16
 

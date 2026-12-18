@@ -30,7 +30,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import (
     read_saved_profile,
     restore_input_dtypes,
 )
-from nemo_safe_synthesizer.data_processing.parquet_io import dataset_to_pandas, read_parquet, write_parquet
+from nemo_safe_synthesizer.data_processing.parquet_io import read_parquet, write_parquet
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_PATTERNS_KEY,
     _parse_and_validate_json,
@@ -480,10 +480,6 @@ class TestModelText:
     def test_records_to_jsonl_keeps_integers(self) -> None:
         assert records_to_jsonl({"id": [12345, None]}) == '{"id":12345}\n{"id":null}\n'
 
-    def test_dataset_to_pandas_keeps_integers(self) -> None:
-        df, _ = read_columns(pd.DataFrame({"id": ["12345", ""]}), from_text=True)
-        assert str(dataset_to_pandas(Dataset.from_pandas(df))["id"].dtype) == "Int64"
-
     def test_schema_types_nullable_integers(self) -> None:
         df = pd.DataFrame({"id": pd.array(list(range(100)) + [None], dtype="Int64")})
         assert make_json_schema(df)["properties"]["id"]["type"] == ["integer", "null"]
@@ -824,7 +820,7 @@ class TestFourthReviewCases:
 
     def test_unsigned_integers_with_blanks_reach_training_exactly(self) -> None:
         df = pd.DataFrame({"h": pd.array([2**63 + 5, None], dtype="UInt64")})
-        assert dataset_to_pandas(Dataset.from_pandas(df))["h"].tolist()[0] == 2**63 + 5
+        assert Dataset.from_pandas(df)["h"][0] == 2**63 + 5
 
     def test_consume_empties_the_text_table(self) -> None:
         text = pd.DataFrame({"n": ["1", "2"], "s": ["a", "b"]})
