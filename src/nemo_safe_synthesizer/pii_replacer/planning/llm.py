@@ -280,25 +280,6 @@ def _allowed_entity_types(discovery_input: PlanDiscoveryInput, column: ColumnPro
     return [entity.entity_type.value for entity in ENTITIES if entity.entity_type in allowed]
 
 
-def _entity_type_fit_issue(
-    discovery_input: PlanDiscoveryInput, proposed: Mapping[str, _ProposedClassification]
-) -> str | None:
-    """Name each column given an entity type its value type can't hold, with the entity types it can."""
-    problems = []
-    for name, item in proposed.items():
-        column = discovery_input.profile[name]
-        if item.entity_type in discovery_input.allowed_entity_types(column):
-            continue
-        allowed = _allowed_entity_types(discovery_input, column) or []
-        problems.append(
-            f"{name!r} is stored as {column.value_type.value}, which can't be {item.entity_type.value}; "
-            f"choose one of {', '.join(allowed)}"
-        )
-    if not problems:
-        return None
-    return "entity_type must be one of the column's allowed_entity_types: " + "; ".join(problems)
-
-
 def _entity_catalog() -> list[dict[str, str]]:
     """Return every entity type with its definition."""
     return [{"entity_type": entity.entity_type.value, "description": entity.description} for entity in ENTITIES]
@@ -1074,38 +1055,30 @@ class LLMPlanEnhancer(PlanEnhancer):
             if issue := _classification_coverage_issue(expected, actual):
                 raise _RejectedResponseError(issue)
             answer = dict(zip(actual, response.classifications))
-            if issue := _entity_type_fit_issue(discovery_input, answer):
-                misfit.append(answer)
-                raise _RejectedResponseError(issue)
+            # An entity type the column's value type can't hold would fail column settings, so such a
+            # column keeps the rules' answer, which fits it.
+            misfit = [
+                name
+                for name, item in answer.items()
+                if item.entity_type not in discovery_input.allowed_entity_types(discovery_input.profile[name])
+            ]
+            for name in misfit:
+                entity_type = discovery_input.rule_classifications.get(name, EntityType.OTHER)
+                answer[name] = answer[name].model_copy(update={"entity_type": entity_type, "replace": None})
+            if misfit:
+                logger.user.info(
+                    "LLM classification gave columns an entity type their value type can't hold; they keep the "
+                    "rules' answer",
+                    extra={"columns": misfit},
+                )
             return answer
 
-        # Complete answers rejected only because an entity type doesn't fit the column's value type.
-        misfit: list[dict[str, _ProposedClassification]] = []
-        try:
-            return self._request_structured(
-                purpose="PII column classification",
-                messages=_classification_messages(discovery_input, batch),
-                response_model=_ClassificationResponse,
-                parse=parse_types,
-            )
-        except _InvalidStructuredOutputError:
-            if not misfit:
-                raise
-            # Column settings resolve an entity type that doesn't fit, as for one the rules inferred.
-            proposed = misfit[-1]
-            logger.user.warning(
-                "LLM classification kept giving columns an entity type their value type can't hold; "
-                "column settings decide them",
-                extra={
-                    "columns": [
-                        name
-                        for name, item in proposed.items()
-                        if item.entity_type not in discovery_input.allowed_entity_types(discovery_input.profile[name])
-                    ],
-                    "attempts": MAX_REQUEST_ATTEMPTS,
-                },
-            )
-            return proposed
+        return self._request_structured(
+            purpose="PII column classification",
+            messages=_classification_messages(discovery_input, batch),
+            response_model=_ClassificationResponse,
+            parse=parse_types,
+        )
 
     def _propose_patterns(
         self,
