@@ -53,7 +53,7 @@ from ..config.replace_pii import (
 )
 from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
-from ..errors import ParameterError
+from ..errors import InternalError, ParameterError
 from .actions.dates import pattern_has_date
 from .dataset import computed_allowed_values
 from .dataset_profile import (
@@ -351,8 +351,10 @@ def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
     """
     if settings.value_type != ValueType.DATETIME:
         return
-    pattern = settings.pattern if isinstance(settings.pattern, str) else None
-    has_date = pattern is None or pattern_has_date(pattern)
+    pattern = settings.pattern
+    if not isinstance(pattern, str) or pattern == AUTO_STR:
+        raise InternalError(f"data.columns.{name} is a datetime column without a resolved pattern")
+    has_date = pattern_has_date(pattern)
     kind = "date" if has_date else "time"
     parsed: dict[str, datetime] = {}
     for field_name in ("min_value", "max_value"):
@@ -361,10 +363,10 @@ def _check_date_bounds(name: str, settings: ColumnSettings) -> None:
             continue
         date = parse_date_bound(bound, pattern)
         if date is None:
-            written = f"in the column's pattern {pattern!r} or " if pattern else ""
             example = "" if has_date else ", such as 07:45:00"
             raise ParameterError(
-                f"data.columns.{name}.{field_name} {bound!r} is not a {kind} written {written}as ISO 8601{example}"
+                f"data.columns.{name}.{field_name} {bound!r} is not a {kind} written in the column's pattern "
+                f"{pattern!r} or as ISO 8601{example}"
             )
         if has_two_digit_year(pattern) and not TWO_DIGIT_YEARS[0] <= date < TWO_DIGIT_YEARS[1]:
             raise ParameterError(

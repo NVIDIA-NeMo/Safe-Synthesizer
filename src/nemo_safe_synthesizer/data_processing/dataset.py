@@ -176,7 +176,7 @@ def computed_allowed_values(values: pd.Series, column: ColumnProfile) -> dict[st
     if column.categorical is True:
         if column.value_type == ValueType.DATETIME:
             # Generation writes and checks dates as text in the column's pattern, so the enum lists them that way.
-            values = _dates_as_text(values, column)
+            values = format_datetimes(values, column.pattern)
         result["enum_values"] = _enum_values(values)
         return result
     if present.empty:
@@ -187,29 +187,13 @@ def computed_allowed_values(values: pd.Series, column: ColumnProfile) -> dict[st
         case ValueType.DECIMAL:
             result["min_value"], result["max_value"] = float(present.min()), float(present.max())
         case ValueType.DATETIME:
-            result["min_value"], result["max_value"] = _date_bounds(present, column)
+            earliest, latest = format_datetimes(pd.Series([present.min(), present.max()]), column.pattern)
+            result["min_value"], result["max_value"] = earliest, latest
         case ValueType.TEXT:
             lengths = present.astype(str).str.len()
             result["min_str_length"] = round(int(lengths.min()) / STRING_LENGTH_MULTIPLE)
             result["max_str_length"] = round(STRING_LENGTH_MULTIPLE * int(lengths.max()))
     return result
-
-
-def _date_bounds(present: pd.Series, column: ColumnProfile) -> tuple[object, object]:
-    """Return a DATETIME column's earliest and latest values, written as ``_dates_as_text`` writes them."""
-    earliest, latest = _dates_as_text(pd.Series([present.min(), present.max()]), column)
-    return earliest, latest
-
-
-def _dates_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
-    """Return a DATETIME column's values as text: with its pattern (``format_datetimes``), or ISO 8601.
-
-    Times of day, and values with a UTC offset, are written as ``format_datetimes`` writes them. A
-    column with no pattern is written as ISO 8601. Blanks stay blank.
-    """
-    if column.pattern is not None:
-        return format_datetimes(values, column.pattern)
-    return values.map(lambda value: value.isoformat() if pd.notna(value) else None)
 
 
 def _enum_values(values: pd.Series) -> list[object]:
