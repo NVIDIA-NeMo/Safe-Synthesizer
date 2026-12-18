@@ -21,6 +21,8 @@ from ..config.replace_pii import (
     ReplacePiiConfig,
 )
 from ..config.time_series import TimeSeriesParameters
+from ..data_processing.dataset_profile import write_numbers
+from ..data_processing.number_patterns import babel_locale
 from ..errors import InternalError
 from ..observability import get_logger
 from .planning import resolve_replacement_config
@@ -191,10 +193,11 @@ class TabularPiiReplacer:
         if self._dataset_profile is None:
             return {}
         writers: dict[str, Callable[[pd.Series], pd.Series]] = {}
+        locale = babel_locale(self._data_config.locale)
         for spec in plan.columns_to_replace:
             column = self._dataset_profile.get(spec.column_name)
             if column is not None and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL) and column.pattern:
-                writers[spec.column_name] = partial(column.write_numbers, locale=self._data_config.locale)
+                writers[spec.column_name] = partial(write_numbers, column=column, locale=locale)
         return writers
 
     def _replacement_generator(self, sampler: PiiSamplerConfig, locale: str) -> ReplacementGenerator:
