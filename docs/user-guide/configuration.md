@@ -185,8 +185,8 @@ for the full field list.
 | `training.lora_r` | `32` | LoRA rank; lower values produce fewer trainable parameters | 16--64 typical; 32 is a reasonable default |
 | `training.lora_alpha_over_r` | `1.0` | LoRA scaling ratio (alpha / rank) | Leave at 1.0 |
 | `training.pretrained_model` | `"HuggingFaceTB/SmolLM3-3B"` | HuggingFace model ID or local path | See supported families below; `TinyLlama/TinyLlama-1.1B-Chat-v1.0` for fast CPU/low-VRAM iteration |
-| `training.quantize_model` | `false` | Enable quantization to reduce VRAM usage | Enable if VRAM is limited; 8-bit has lower quality impact than 4-bit |
-| `training.quantization_scheme` | `"bnb-8bit"` | Quantization scheme: `bnb-4bit`, `bnb-8bit`, `fp8`, `nvfp4`, `mxfp4` | See [Quantization schemes](#quantization-schemes) below |
+| `training.quantization` | `"none"` | How the frozen base model is stored during training: `none` (bf16), `bnb-4bit`, or `bnb-8bit` | Set if VRAM is limited; 8-bit has lower quality impact than 4-bit. See [Quantization and LoftQ](#quantization-and-loftq) below |
+| `training.peft_implementation` | `"lora"` | How the LoRA adapter starts: `lora` (at zero) or `loftq` (at the 4-bit quantization error); `loftq` requires `quantization: bnb-4bit` | Leave at `lora`; see [Quantization and LoftQ](#quantization-and-loftq) below |
 | `training.attn_implementation` | `"sdpa"` | Attention backend for model loading | Leave at default |
 | `training.rope_scaling_factor` | `"auto"` | Scale the base model's context window via RoPE (`"auto"` or int) | Leave at `"auto"` |
 | `training.validation_ratio` | `0.0` | Fraction of training data held out for validation loss monitoring | Leave at 0.0 unless you specifically want to monitor validation loss |
@@ -219,33 +219,40 @@ When `training.pretrained_model` is set to a Hugging Face Hub model ID, the mode
 !!! warning "Security Note: Pretrained models from Hugging Face Hub"
     Loading and using pretrained models from Hugging Face Hub (or any public source) can expose your environment to significant risks, including arbitrary code execution (ACE) or remote code execution (RCE) vulnerabilities. Only use models you have reviewed yourself or from organizations and authors you explicitly trust. Malicious or modified models may contain embedded code, backdoors, or privacy-leaking mechanisms.
 
-### Quantization schemes
+### Quantization and LoftQ
 
-When `training.quantize_model: true`, Safe Synthesizer applies one of the
-following quantization schemes via transformers v5's
-`quantization_config=` interface:
+`training.quantization` sets how the frozen base model is stored while the
+LoRA adapter trains. Quantizing lowers GPU memory and may lower quality.
+Generation always loads the unquantized model.
 
-| Scheme | Backend | Bits/param | Hardware | Notes |
-|--------|---------|-----------:|----------|-------|
-| `bnb-4bit` | bitsandbytes NF4 + bf16 compute | 4 | Ampere+ (sm_80+) | Lowest VRAM of the bitsandbytes schemes. LoftQ-compatible. |
-| `bnb-8bit` | bitsandbytes int8 | 8 | Ampere+ (sm_80+) | Default. Higher quality than 4-bit; uses ~2x the VRAM. LoftQ-compatible. |
-| `fp8` | `FineGrainedFP8Config` | 8 | Hopper (sm_90+) / Blackwell | Float8 with block-wise scaling. Inference-leaning. |
-| `nvfp4` | `TorchAoConfig(NVFP4WeightOnlyConfig())` | 4 | Blackwell (sm_100+) | Weight-only NVIDIA FP4. Requires recent torchao. |
-| `mxfp4` | `Mxfp4Config` | 4 | Varies by torch/torchao version | OCP Microscaling FP4. |
+| Value | Backend | Bits/param | Hardware | Notes |
+|-------|---------|-----------:|----------|-------|
+| `none` | bf16 | 16 | Any supported GPU | Default. |
+| `bnb-4bit` | bitsandbytes NF4 + bf16 compute | 4 | Ampere+ (sm_80+) | Lowest VRAM. With `peft_implementation: lora`, this is QLoRA. |
+| `bnb-8bit` | bitsandbytes int8 | 8 | Ampere+ (sm_80+) | Higher quality than 4-bit; uses ~2x the VRAM. |
 
-Select a scheme with `training.quantization_scheme`:
+Only bitsandbytes schemes are offered, because transformers can train LoRA
+adapters only on bitsandbytes-quantized models.
+
+`training.peft_implementation: loftq` starts the adapter with
+[LoftQ](https://arxiv.org/abs/2310.08659) instead of at zero. Quantizing
+rounds the base model's weights, and LoftQ sets the adapter's starting
+weights to the best low-rank fit of that rounding error, so training starts
+closer to the original model. It requires `quantization: bnb-4bit`, and the
+model's original weights must be available as safetensors files.
 
 ```yaml
 training:
-  quantize_model: true
-  quantization_scheme: nvfp4   # or bnb-4bit / bnb-8bit / fp8 / mxfp4
+  quantization: bnb-4bit
+  peft_implementation: loftq   # or lora, for QLoRA
 ```
 
-!!! note "LoftQ + non-BNB schemes"
-    `peft_implementation: loftq` is incompatible with `fp8`, `nvfp4`, and
-    `mxfp4` — LoftQ requires the bitsandbytes runtime. Setting both will
-    raise a `ParameterError` at startup. Use `qlora` or `lora` with the
-    non-BNB schemes.
+Because generation loads the unquantized model, the saved LoftQ adapter also
+undoes its starting weights, which makes it rank `2 * lora_r`.
+
+LoftQ is untested with a model split across GPUs, so a run that would split
+the model stops before training; make one GPU visible with
+`CUDA_VISIBLE_DEVICES`, or use `peft_implementation: lora`.
 
 ---
 
@@ -269,7 +276,6 @@ for the full API reference.
 | `generation.structured_generation.backend` | `"auto"` | vLLM guided-decoding backend | Leave at `"auto"` |
 | `generation.structured_generation.schema_method` | `"auto"` | Schema method (`"auto"`, `"structural_tag"`, `"json_schema"`, or `"regex"`) | Leave at `"auto"`; it picks `"structural_tag"` on xgrammar-capable backends and `"regex"` otherwise |
 | `generation.structured_generation.use_single_sequence` | `false` | Match exactly one sequence when `max_sequences_per_example` is 1 | Leave at default |
-| `generation.enforce_timeseries_fidelity` | `false` | Enforce time series order, intervals, and timestamps | Enable for time series data |
 | `generation.attention_backend` | `"auto"` | vLLM attention backend | Leave at `"auto"` |
 
 Advanced group-by validation knobs live under `generation.validation`:
@@ -293,25 +299,31 @@ for the full API reference.
 PII replacement runs before training and changes only the training split. It
 is on by default; set `replace_pii: null`, pass `--no-replace-pii`, or call
 `.with_replace_pii(enable=False)` to turn it off. For what it does, see
-[PII Replacement](../product-overview/pii_replacement.md); for editing plans and
-setting up samplers, see [Customizing PII Replacement](customize-pii-replacement.md).
+[PII Replacement](../product-overview/pii_replacement.md); for reviewing column
+settings and setting up samplers, see
+[Customizing PII Replacement](customize-pii-replacement.md).
+
+Which columns are replaced, and how each one is written, are per-column
+settings in [`data.columns`](#per-column-settings): `entity_type`, `pattern`,
+`replace`, `depends_on` and `sampler_values`. PII replacement replaces exactly
+the columns whose `replace` is true. The `replace_pii` section sets only how new
+values are generated:
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `replace_pii.replacement_plan` | `"auto_discovery"` | `"auto_discovery"`, an inline plan, or the path of a plan YAML file (relative to the configuration file) | Run `--plan-only` first, review the plan, then point this at the plan file |
-| `replace_pii.locale` | `"en_US"` | Locale of generated values and of the Nemotron-Personas dataset | Must match the downloaded `datasets/<locale>.parquet` |
-| `replace_pii.seed` | `null` | Seed for generated values, not for plan discovery, whose LLM can return a different plan on each run; when unset, each run draws a random seed and saves it in the run's `safe-synthesizer-config.yaml` | Leave unset; to repeat a run's replacements, reuse its saved configuration, which also fixes the plan. Anyone who knows the seed can test guesses for original values in the replaced data, so keep that configuration as private as the input data |
+| `replace_pii.seed` | `null` | Seed for generated values, not for LLM classification, which can answer differently on each run; when unset, each run draws a random seed and saves it in the run's `safe-synthesizer-config.yaml` | Leave unset; to repeat a run's replacements, reuse its saved configuration, which also fixes the column settings. Anyone who knows the seed can test guesses for original values in the replaced data, so keep that configuration as private as the input data |
 | `replace_pii.sampler.backend` | unset | `nemotron-personas` or `faker`; unset uses Nemotron-Personas when downloaded, else Faker | Set `faker` for locales without a Nemotron-Personas dataset |
 | `replace_pii.sampler.nemotron_personas_path` | `NSS_NEMOTRON_PERSONAS_PATH` or `~/.data-designer/managed-assets` | Directory containing `datasets/` | Leave at default |
-| `replace_pii.llm.model_id` | `null` | Planning model; without an endpoint, selects a local planning model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
-| `replace_pii.llm.max_workers` | `8` | Concurrent planning requests | Leave at default; lower it if a hosted service rate-limits requests |
 | `replace_pii.free_text_detection.entity_thresholds` | tuned per type | Minimum GLiNER2 confidence per entity type | Lower one type to catch more of it |
 | `replace_pii.free_text_detection.name_exclusion_thresholds` | tuned labels | Labels for terms often mistaken for names; a name overlapping one is not replaced | Labels you set merge into the defaults; `null` drops a label |
 | `replace_pii.free_text_detection.find_and_replace` | `true` | Also replace known values the detector missed (`en_US` only) | Leave on |
 | `replace_pii.free_text_detection.batch_size` | `8` | GLiNER2 batch size | Reduce on GPU out-of-memory |
 
-The planning endpoint and API key are set at runtime, never in YAML;
-see [Environment Variables -- PII Replacement](environment.md#pii-replacement).
+Generated names and addresses follow `data.locale`, or `en_US` when it is
+unset; it must match the downloaded Nemotron-Personas `datasets/<locale>.parquet`.
+The classification model is set in [`column_classification`](#column-classification),
+and its endpoint and API key are set at runtime, never in YAML; see
+[Environment Variables -- PII Replacement](environment.md#pii-replacement).
 See [`ReplacePiiConfig`][nemo_safe_synthesizer.config.replace_pii.ReplacePiiConfig]
 for the full field list, including the free-text model, revision, and chunking
 settings.
@@ -326,7 +338,7 @@ learn about any individual record. Safe Synthesizer implements DP-SGD
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `privacy.dp_enabled` | `false` | Enable DP-SGD training | Enable for formal privacy guarantees |
+| `privacy.dp_enabled` | `false` | Enable DP-SGD training; the only switch, since `privacy` can't be `null` | Enable for formal privacy guarantees; the fields below default to recommended values |
 | `privacy.epsilon` | `8.0` | Privacy budget -- lower values give stronger privacy | 4.0--12.0 typical; values below 4.0 may make convergence difficult |
 | `privacy.delta` | `"auto"` | Privacy failure probability (`"auto"` or float) | Leave at `"auto"` |
 | `privacy.per_sample_max_grad_norm` | `1.0` | Max L2 norm for per-sample gradients | Leave at 1.0 |
@@ -350,11 +362,182 @@ for the full field list. For DP error diagnostics, see
 | `data.max_holdout` | `2000` | Upper cap on holdout size | Leave at default for most datasets |
 | `data.random_state` | `null` | Random seed -- auto-generated if `null`; set an explicit integer for reproducible splits | Set to a fixed integer for reproducibility |
 | `data.group_training_examples_by` | `null` | Column to group records by | Use for multi-row entities (e.g. patient ID, session ID) |
-| `data.order_training_examples_by` | `null` | Column to order within groups (requires `data.group_training_examples_by`) | In time-series mode, prefer `time_series.timestamp_column`; if both are set they must match |
+| `data.order_training_examples_by` | `null` | Column to order within groups (requires `data.group_training_examples_by` outside time-series mode) | In time-series mode, this is the timestamp column |
 | `data.max_sequences_per_example` | `"auto"` | Max sequences per example (`1` for DP, `null` for time series, `10` otherwise). `null` lets each example fill the context window. DP and time-series mode cannot be enabled together. | Leave at `"auto"` |
+| `data.locale` | `null` | The dataset's locale, such as `en_US` or `de_DE`: whether `01/02/2024` is read day or month first, which separators numbers use, and the locale of generated names and addresses | Set it when dates are ambiguous or numbers use `,` for decimals; PII replacement uses `en_US` when unset |
+| `data.columns` | `{}` | Per-column settings, inline or as the path of a YAML file; see [Per-Column Settings](#per-column-settings) | List a column only to change something about it |
+| `data.is_timeseries`, `data.timestamp_interval_seconds` | off | Time-series mode; see [Time Series](#time-series) | |
 
 See [`DataParameters`][nemo_safe_synthesizer.config.data.DataParameters]
 for the full field list.
+
+---
+
+## Per-Column Settings
+
+`data.columns` holds the settings of individual columns, by column name. Every
+field defaults to `auto`: Safe Synthesizer infers it from the data and from the
+fields you did set, exactly as for a column you don't list. A field you set
+wins. So you list a column to change one thing and write only that field. For
+example, `doctor: {replace: false}` keeps the real doctor names, while the
+column's value type, entity type and flags are still inferred.
+
+```yaml
+schema_version: 4                  # optional; the current version
+data:
+  locale: en_US                    # the dataset's locale, for dates, numbers and PII replacement
+  columns:                         # inline, or the path of a YAML file
+    zip:
+      value_type: text             # a code, not a number
+    visit_date:
+      pattern: "%d/%m/%Y"          # day first
+    amount_billed:
+      pattern: "$#,##0.00"         # write generated amounts as $1,234.50
+    patient_id:
+      value_type: text             # the mask writes letters, so not integer
+      entity_type: unique_identifier
+      pattern: "PT-######"         # fake IDs follow this mask
+    full_name:
+      depends_on: [sex]            # draw names that match each row's sex
+    sex:
+      sampler_values:              # dataset values to the PII sampler's values
+        F: [female]
+        M: [male]
+    rating:
+      enum_values: [1, 2, 3, 4, 5] # allow a rating the training data lacks
+    age:
+      max_value: 120               # never generate an older age
+    doctor:
+      replace: false               # keep real doctor names
+    notes:
+      entity_type: free_text       # free text the rules missed
+      evaluate_quality: false      # leave it out of the quality score
+column_classification:
+  use_llm: true                    # false: rules only, no LLM
+```
+
+| Field | `auto` means | Values |
+|-------|--------------|--------|
+| `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime` or `empty`; a ZIP code with a leading zero stays `text` |
+| `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
+| `pattern` | Detected for dates and numbers; inferred for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
+| `categorical` | From the entity type and the counts of distinct values; never for the time-series timestamp column | `true` makes generation keep to `enum_values` and evaluation compare each value's share; a categorical column takes no bounds |
+| `replace` | From the entity type: names and contact details are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
+| `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` column that isn't categorical is an error, because no metric scores those yet |
+| `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
+| `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest of a text column's values | On a column others depend on: the PII sampler's values each dataset value stands for |
+| `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
+| `min_value`, `max_value` | The training range, or none for a categorical column | Bounds of an `integer`, `decimal` or `datetime` column that isn't categorical; a date is written in the column's pattern or as ISO 8601, a column of times of day, such as `11:25:00`, takes times, and a two-digit year, as in `23.10.55`, reads 00 to 68 as 2000 to 2068, so a date bound on such a column must fall in 1969 to 2068 |
+| `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value, or none for a categorical column | Length bounds of a `text` column that isn't categorical |
+
+A column name the data lacks is an error. `null` on an allowed-value field
+removes that bound. LLM classification runs whether PII replacement is on or
+off, and skips the columns whose `entity_type` you set; see
+[`column_classification`](#column-classification).
+
+### Combinations Safe Synthesizer rejects
+
+Some settings can't hold together. A combination you set is a configuration
+error. One that mixes a field you set with one inferred from a field you left
+`auto` is an error too, and the message names the inferred value. An entity
+type that doesn't fit the value type is handled as the table says.
+
+| Combination | Why |
+|-------------|-----|
+| `categorical: true` with `replace: true` | A replaced column holds only fake values, so there are no labels to keep |
+| `evaluate_quality: true` on a `datetime` column that isn't categorical | No quality metric scores these columns yet; metrics for dates are planned |
+| `enum_values` with `replace: true` | The listed values would be real data in the generation schema |
+| `enum_values` with `categorical: false` | `enum_values` makes a column categorical |
+| An entity type with a value type it can't have, such as `phone_number` on an `integer` column | Names, emails, addresses, phone numbers, national IDs, card numbers and ZIP codes are `text`; IDs and coded gender or ethnicity may be `integer`; dates of birth may be `datetime` if the values have a date, not only a time of day. A column read from a CSV whose `value_type` is `auto` becomes `text` instead, as a column of phone numbers does |
+| `replace: true` with an entity type replacement can't generate, such as `gender` or `other` | Set the entity type to what the column holds |
+| `pattern` on a `text` column whose entity type takes none | Set an entity type that does, such as `unique_identifier` for an ID mask |
+| `depends_on` or `sampler_values` on an entity type that doesn't use them | Only names and emails depend on other columns; only gender, ethnicity, names and organizations condition them |
+| `min_value`/`max_value` on a `text` column, or string lengths on a non-`text` column | The bound doesn't apply to the value type |
+| `min_value`, `max_value` or string lengths on a categorical column, whether `categorical: true`, `enum_values` or inferred | A categorical column's values are its `enum_values`, so it takes no bounds; remove the bound, or set `categorical: false` |
+
+Each column with a PII entity type and `replace: false` gets a preflight
+warning, such as `doctor (full_name) is kept, not replaced`.
+
+### Review the settings with `--plan-only`
+
+`safe-synthesizer run replace-pii --plan-only` resolves every column's settings
+on the full input without replacing, training or generating, and writes them to
+`column_settings.yaml` next to a configuration whose `data.columns` names that
+file. Every column is listed with every field written out, so a run of that
+configuration classifies nothing again and starts no LLM. Edit the file and rerun:
+
+```bash
+safe-synthesizer run replace-pii --plan-only --data-source patients.csv
+# edit safe-synthesizer-artifacts/.../column_settings.yaml, then
+safe-synthesizer run --config safe-synthesizer-artifacts/.../safe-synthesizer-config.yaml --data-source patients.csv
+```
+
+The allowed values (`enum_values`, `min_value`, `max_value` and the string
+lengths) stay `auto` in this file unless you set them. A run measures them on
+its training split after replacement, so a value found only in the holdout
+never limits what generation writes. A full run writes the same two files to
+its run directory, with the allowed values it measured. The allowed values and
+`sampler_values` hold values from the data, so keep the file as private as the
+data.
+
+### `replace_pii: null`
+
+`replace_pii: null` only skips running replacement. Each column's `replace`
+setting keeps its value, so `categorical` and `evaluate_quality` come out the
+same whether replacement is on or off, and you turn replacement back on without
+editing `data.columns`. Safe Synthesizer logs: *replace_pii: null skips
+replacement and leaves the replace field in the data.columns section as
+written.* No replacement dependencies or sampler value mappings are chosen, so
+`depends_on` of replaced columns and `sampler_values` stay `auto` in the saved
+`column_settings.yaml`.
+
+### Moving from earlier configurations
+
+Configuration `schema_version: 4` moved every per-column setting into
+`data.columns` and replaced or removed a few other settings. The number
+continues the earlier `replace_pii.schema_version`, which was 3. Older
+configurations are rejected, not translated, with an error that names each
+changed field's new place or what replaced it:
+
+| Before version 4 | Version 4 |
+|-----------|-----------|
+| `replace_pii.replacement_plan: auto_discovery` | Leave `data.columns` out, or list only the columns to change |
+| `replace_pii.replacement_plan.columns_to_replace` entry | A `data.columns` entry with its `entity_type`, `pattern`, `replace: true`, and `depends_on` as a list of column names |
+| `replace_pii.replacement_plan.data_to_sampler_value_mapping` | `sampler_values` on each conditioning column |
+| A plan file (`pii_replacement_plan.yaml`) | A column settings file (`column_settings.yaml`), named by `data.columns` |
+| `replace_pii.locale` | `data.locale` (PII replacement uses `en_US` when unset) |
+| `replace_pii.llm` | `column_classification` (`model_id`, `max_workers`, and the new `use_llm`) |
+| `replace_pii.schema_version` | The top-level `schema_version` |
+| The top-level `time_series` section, or `data.time_series` | `data.is_timeseries` and `data.timestamp_interval_seconds`, set directly in `data` |
+| `time_series.timestamp_column` | `data.order_training_examples_by` |
+| `time_series.timestamp_format` | The timestamp column's `pattern` in `data.columns` |
+| `time_series.start_timestamp`, `stop_timestamp` | The timestamp column's `min_value` and `max_value` in `data.columns` |
+| `privacy: null` | `privacy.dp_enabled: false` (the default) |
+| `training.quantize_model` and `training.quantization_scheme` | `training.quantization`: `none`, `bnb-4bit`, or `bnb-8bit` (`fp8`, `nvfp4`, and `mxfp4` could not train and were removed) |
+| `training.peft_implementation: QLORA` | `training.peft_implementation: lora`. QLORA didn't quantize by itself: set `training.quantization` as for `quantize_model`, `none` if it was false or unset, else the old `quantization_scheme` (`bnb-8bit` if unset) |
+| `evaluation.mandatory_columns` | `evaluate_quality` on the column in `data.columns` |
+| `evaluation.pii_replay_columns`, `evaluation.pii_replay_entities` | The `entity_type` of each column in `data.columns`; PII replay checks those columns whether or not PII replacement is on |
+| `generation.enforce_timeseries_fidelity` | Nothing: time-series generation always checks record order, interval, and time range |
+| `SafeSynthesizer.plan_pii_replacement()` | `SafeSynthesizer.plan_columns()` |
+
+---
+
+## Column Classification
+
+`column_classification` sets how Safe Synthesizer decides each column's entity
+type. Rule-based classification always runs; LLM classification then decides
+every column whose `entity_type` is `auto`. *Changes in #865.* It runs whether
+PII replacement is on or off, because entity types also decide which columns
+are categorical and which are scored.
+
+| Field | Default | Description | Guidance |
+|-------|---------|-------------|----------|
+| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | With `false`, set the `entity_type` of any PII column the rules miss in `data.columns` |
+| `column_classification.model_id` | `null` | Classification model; without an endpoint, selects a local model (default Nemotron 3.5 Lightning) | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
+| `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
+
+LLM classification doesn't run when `use_llm` is false, when every column's
+entity type is set in `data.columns`, or in a `--validate` run.
 
 ---
 
@@ -366,32 +549,42 @@ for the full field list.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `time_series.is_timeseries` | `false` | Enable time series mode | Enable for datasets with sequential time-ordered records |
-| `time_series.timestamp_column` | `null` | Timestamp field | Required unless an interval is provided |
-| `time_series.timestamp_interval_seconds` | `null` | Interval in seconds; must match the data when set | Required without a timestamp field; leave unset for irregular intervals |
-| `time_series.timestamp_format` | `null` | strftime or `"elapsed_seconds"` | Leave `null` to use the format found at load |
-| `time_series.start_timestamp` | `null` | Override start timestamp for all groups (inferred from data if `null`) | Leave `null` to infer from data |
-| `time_series.stop_timestamp` | `null` | Override stop timestamp for all groups (inferred from data if `null`) | Leave `null` to infer from data |
+| `data.is_timeseries` | `false` | Enable time series mode, with `data.order_training_examples_by` as the timestamp column | Enable for datasets with sequential time-ordered records |
+| `data.timestamp_interval_seconds` | `null` | Interval in seconds; must match the data when set | Required without an order column; leave unset for irregular intervals |
 
-Groups do not need equal lengths, common start and stop timestamps, or a
-consistent interval; Safe Synthesizer adapts to differently shaped groups
-automatically. Null, unparseable, or otherwise invalid timestamps remain data
+```yaml
+data:
+  group_training_examples_by: patient_id
+  order_training_examples_by: visit_date   # the timestamp column
+  is_timeseries: true
+  timestamp_interval_seconds: 86400        # optional
+```
+
+The timestamp column's format is its `pattern` in `data.columns`, which value
+type detection finds when every timestamp is written one way. Set it when dates
+are ambiguous, such as `data.columns.visit_date.pattern: "%d/%m/%Y"`. A
+timestamp column whose values are numbers holds elapsed seconds. A timestamp
+column that is neither dates nor numbers stops the run before any LLM starts.
+
+The time range generation covers is the timestamp column's `min_value` and
+`max_value`: its earliest and latest training timestamps unless you set them in
+`data.columns`. Groups do not need equal lengths, common start and stop
+timestamps, or a consistent interval; Safe Synthesizer adapts to differently
+shaped groups automatically, and then ignores `min_value` and `max_value` for
+the range. Null, unparseable, or otherwise invalid timestamps remain data
 errors.
 
-In time-series mode, `time_series.timestamp_column` and
-`data.order_training_examples_by` play the same role: both name the column
-that orders records within a group. You can set either one, or both if they
-are identical; differing values are a configuration error. Prefer
-`timestamp_column`, which also works for a single ungrouped series;
-`order_training_examples_by` requires `data.group_training_examples_by`. When
-only `order_training_examples_by` is set together with
-`timestamp_interval_seconds`, that column is treated as the timestamp.
+In time-series mode, `data.order_training_examples_by` is the timestamp column.
+It needs no `data.group_training_examples_by`: a single ungrouped series is
+grouped automatically. Without an order column, set
+`data.timestamp_interval_seconds`, and Safe Synthesizer adds a column of
+elapsed seconds with that spacing.
 
-`time_series.timestamp_interval_seconds` is an assertion: if the spacing of
+`data.timestamp_interval_seconds` is an assertion: if the spacing of
 your timestamps does not match it, the run fails with
 `timestamp_interval_mismatch`. Leave it unset to allow irregular intervals.
 
-See [`TimeSeriesParameters`][nemo_safe_synthesizer.config.time_series.TimeSeriesParameters]
+See [`DataParameters`][nemo_safe_synthesizer.config.data.DataParameters]
 for the full schema. For detailed descriptions and constraints, see the
 [Time Series README](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/src/nemo_safe_synthesizer/TIMESERIES_README.md).
 
@@ -405,12 +598,11 @@ for the full schema. For detailed descriptions and constraints, see the
 | `evaluation.mia_enabled` | `true` | Membership Inference Attack (MIA) -- privacy risk assessment | Disable to speed up evaluation if privacy assessment is not needed |
 | `evaluation.mia_excluded_columns` | `null` | Columns to leave out of the MIA | Useful when identifiers were already replaced outside Safe Synthesizer, or are expected to repeat verbatim in the synthetic data |
 | `evaluation.aia_enabled` | `true` | Attribute Inference Attack (AIA) -- measures whether an attacker can infer a sensitive attribute from quasi-identifiers in the synthetic data | Disable to speed up evaluation if AIA is not needed |
-| `evaluation.pii_replay_enabled` | `true` | PII replay detection -- checks whether PII from training appears in synthetic data | With PII replacement off, evaluation still runs PII planning to find the PII, on the local planning model or at `NSS_INFERENCE_ENDPOINT`; set to `false` to skip it |
+| `evaluation.pii_replay_enabled` | `true` | PII replay detection -- checks whether PII from training appears in synthetic data | `false` turns off only this metric. Column classification, which can use an LLM, runs either way; to start no LLM, set `column_classification.use_llm: false` |
 | `evaluation.sqs_report_columns` | `250` | Max columns in the Synthetic Quality Score (SQS) report | Increase if your dataset has more columns |
 | `evaluation.sqs_report_rows` | `5000` | Max rows in the SQS report | Increase for larger datasets (impacts report generation time) |
 | `evaluation.quasi_identifier_count` | `3` | Number of quasi-identifiers sampled for AIA (auto-reduced for small datasets) | Leave at default |
-| `evaluation.mandatory_columns` | `null` | Number of mandatory columns that must be used in evaluation | Leave at default |
-| `evaluation.time_series.enabled` | `null` | Add time-series metrics to evaluation and the HTML report. `null` follows `time_series.is_timeseries` | Set `false` to skip in time-series mode; `true` requires `time_series.is_timeseries: true` |
+| `evaluation.time_series.enabled` | `null` | Add time-series metrics to evaluation and the HTML report. `null` follows `data.is_timeseries` | Set `false` to skip in time-series mode; `true` requires `data.is_timeseries: true` |
 | `evaluation.time_series.autocorrelation.value_columns` | `null` | Numeric columns included in Autocorrelation Similarity | Leave `null` for inferred numeric columns or provide an explicit list |
 | `evaluation.time_series.autocorrelation.max_lag` | `20` | Largest positive lag requested | Select a horizon relevant to the downstream use case |
 | `evaluation.time_series.autocorrelation.min_points` | `4` | Minimum finite observations required per sequence | Leave at default unless short sequences must be excluded |
@@ -498,9 +690,10 @@ safe-synthesizer run --config config.yaml --data-source data.csv \
 | `training` | `with_train()` | [`TrainingHyperparams`][nemo_safe_synthesizer.config.training.TrainingHyperparams] |
 | `generation` | `with_generate()` | [`GenerateParameters`][nemo_safe_synthesizer.config.generate.GenerateParameters] |
 | `evaluation` | `with_evaluate()` | [`EvaluationParameters`][nemo_safe_synthesizer.config.evaluate.EvaluationParameters] |
+| `column_classification` | `with_column_classification()` | [`ColumnClassificationParameters`][nemo_safe_synthesizer.config.column_classification.ColumnClassificationParameters] |
 | `replace_pii` (`null` to disable) | `with_replace_pii()` | [`ReplacePiiConfig`][nemo_safe_synthesizer.config.replace_pii.ReplacePiiConfig] |
-| `privacy` (`null` to disable) | `with_differential_privacy()` | [`DifferentialPrivacyHyperparams`][nemo_safe_synthesizer.config.differential_privacy.DifferentialPrivacyHyperparams] |
-| `time_series` | `with_time_series()` | [`TimeSeriesParameters`][nemo_safe_synthesizer.config.time_series.TimeSeriesParameters] |
+| `privacy` (`dp_enabled: true` to enable) | `with_differential_privacy()` | [`DifferentialPrivacyHyperparams`][nemo_safe_synthesizer.config.differential_privacy.DifferentialPrivacyHyperparams] |
+| `data.columns` | `with_data(columns=...)` | [`ColumnSettings`][nemo_safe_synthesizer.config.columns.ColumnSettings] |
 
 ---
 

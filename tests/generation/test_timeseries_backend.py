@@ -17,7 +17,6 @@ from nemo_safe_synthesizer.config import (
     DataParameters,
     GenerateParameters,
     SafeSynthesizerParameters,
-    TimeSeriesParameters,
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
@@ -43,6 +42,7 @@ from nemo_safe_synthesizer.llm.metadata import (
     ModelMetadata,
     TimeseriesMetadata,
 )
+from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
 
 PROMPT_TEMPLATE = "[INST] {instruction} {schema} [/INST]{prefill}"
 
@@ -74,16 +74,39 @@ def timeseries_model_metadata(fixture_session_cache_dir, fixture_tokenizer, fixt
         workdir=mock_workdir,
     )
     metadata.timeseries_group_values = ["group_A", "group_B"]
+    return _with_resolved_timestamps(
+        metadata, timestamp_format="%Y-%m-%d %H:%M:%S", start="2024-01-01 00:00:00", stop="2024-01-01 03:00:00"
+    )
+
+
+@pytest.fixture
+def timeseries_elapsed_metadata(timeseries_model_metadata):
+    """The model metadata of a run whose timestamps are elapsed seconds."""
+    return _with_resolved_timestamps(
+        timeseries_model_metadata, timestamp_format="elapsed_seconds", start="0", stop="10800"
+    )
+
+
+def _with_resolved_timestamps(
+    metadata: ModelMetadata, *, timestamp_format: str, start: str | int | None, stop: str | int | None
+) -> ModelMetadata:
+    """Set the timestamp format and range training preprocessing resolves into the model's time-series metadata."""
+    saved = metadata.timeseries_metadata or TimeseriesMetadata(source_columns=())
+    metadata.timeseries_metadata = saved.model_copy(
+        update={"timestamp_format": timestamp_format, "start_timestamp": start, "stop_timestamp": stop}
+    )
     return metadata
 
 
 @pytest.fixture
 def timeseries_base_params():
     """Create basic SafeSynthesizerParameters for timeseries testing."""
-    return SafeSynthesizerParameters(
+    params = SafeSynthesizerParameters(
         data=DataParameters(
             group_training_examples_by="group_id",
             order_training_examples_by="timestamp",
+            is_timeseries=True,
+            timestamp_interval_seconds=3600,
         ),
         training=TrainingHyperparams(
             num_input_records_to_sample=100,
@@ -91,7 +114,6 @@ def timeseries_base_params():
             gradient_accumulation_steps=4,
             validation_ratio=0.0,
             pretrained_model="test-model",
-            quantize_model=False,
             lora_r=16,
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
@@ -99,24 +121,19 @@ def timeseries_base_params():
         generation=GenerateParameters(
             num_records=100,
         ),
-        time_series=TimeSeriesParameters(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            timestamp_format="%Y-%m-%d %H:%M:%S",
-            timestamp_interval_seconds=3600,
-            start_timestamp="2024-01-01 00:00:00",
-            stop_timestamp="2024-01-01 03:00:00",
-        ),
     )
+    return params
 
 
 @pytest.fixture
 def timeseries_elapsed_params():
     """Create params for elapsed time format testing."""
-    return SafeSynthesizerParameters(
+    params = SafeSynthesizerParameters(
         data=DataParameters(
             group_training_examples_by="group_id",
             order_training_examples_by="elapsed_seconds",
+            is_timeseries=True,
+            timestamp_interval_seconds=3600,
         ),
         training=TrainingHyperparams(
             num_input_records_to_sample=100,
@@ -124,7 +141,6 @@ def timeseries_elapsed_params():
             gradient_accumulation_steps=4,
             validation_ratio=0.0,
             pretrained_model="test-model",
-            quantize_model=False,
             lora_r=16,
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
@@ -132,15 +148,8 @@ def timeseries_elapsed_params():
         generation=GenerateParameters(
             num_records=100,
         ),
-        time_series=TimeSeriesParameters(
-            is_timeseries=True,
-            timestamp_column="elapsed_seconds",
-            timestamp_format="elapsed_seconds",
-            timestamp_interval_seconds=3600,
-            start_timestamp="0",
-            stop_timestamp="10800",
-        ),
     )
+    return params
 
 
 @pytest.fixture
@@ -163,9 +172,12 @@ def mock_workdir(fixture_session_cache_dir):
 def create_timeseries_backend(config: SafeSynthesizerParameters, model_metadata, workdir, schema=None):
     """Helper to create a TimeseriesBackend instance with patched file dependencies."""
     if schema is None:
-        timestamp_column = config.time_series.timestamp_column
+        timestamp_column = config.data.timestamp_column
         assert timestamp_column is not None
-        timestamp_type = "integer" if config.time_series.timestamp_format == "elapsed_seconds" else "string"
+        assert model_metadata.timeseries_metadata is not None
+        timestamp_type = (
+            "integer" if model_metadata.timeseries_metadata.timestamp_format == "elapsed_seconds" else "string"
+        )
         schema = {
             "properties": {
                 "group_id": {"type": "string"},
@@ -178,9 +190,9 @@ def create_timeseries_backend(config: SafeSynthesizerParameters, model_metadata,
     processor = TimeSeriesDataProcessor(
         schema=schema,
         config=config.generation.validation,
-        time_column=config.time_series.timestamp_column,
-        interval_seconds=config.time_series.timestamp_interval_seconds,
-        time_format=config.time_series.timestamp_format,
+        time_column=config.data.timestamp_column,
+        interval_seconds=config.data.timestamp_interval_seconds,
+        time_format=model_metadata.timeseries_metadata.timestamp_format if model_metadata.timeseries_metadata else None,
     )
 
     with (
@@ -214,9 +226,9 @@ class TestParseTimestampSeconds:
         assert result is not None
         assert isinstance(result, int)
 
-    def test_parses_elapsed_time_format(self, timeseries_elapsed_params, timeseries_model_metadata, mock_workdir):
+    def test_parses_elapsed_time_format(self, timeseries_elapsed_params, timeseries_elapsed_metadata, mock_workdir):
         """Test parsing elapsed time values (int, str, float)."""
-        backend = create_timeseries_backend(timeseries_elapsed_params, timeseries_model_metadata, mock_workdir)
+        backend = create_timeseries_backend(timeseries_elapsed_params, timeseries_elapsed_metadata, mock_workdir)
 
         # Test integer input
         assert backend._parse_timestamp_seconds(3600) == 3600
@@ -277,6 +289,33 @@ class TestHasReachedStopTime:
 class TestComputeExpectedRecordsPerGroup:
     """Tests for the _compute_expected_records_per_group method."""
 
+    def test_day_first_start_and_stop_from_preprocessing_drive_generation(
+        self, timeseries_model_metadata, mock_workdir
+    ):
+        """Preprocessing writes start and stop in the timestamp pattern, which generation parses them with."""
+        # A job holds a DATETIME column as datetimes.
+        days = list(pd.to_datetime(["03/04/2024", "04/04/2024", "05/04/2024"], format="%d/%m/%Y"))
+        df = pd.DataFrame({"group_id": ["group_A"] * 3 + ["group_B"] * 3, "timestamp": days * 2, "value": range(6)})
+        config = SafeSynthesizerParameters.from_params(
+            group_training_examples_by="group_id",
+            is_timeseries=True,
+            order_training_examples_by="timestamp",
+            columns={"timestamp": {"value_type": "datetime", "pattern": "%d/%m/%Y", "min_value": "02/04/2024"}},
+            rope_scaling_factor=1,
+        )
+        _, config, resolved = process_timeseries_data(df, config)
+        assert resolved is not None
+        assert (resolved.start_timestamp, resolved.stop_timestamp) == ("02/04/2024", "05/04/2024")
+        timeseries_model_metadata.timeseries_metadata = resolved
+
+        backend = create_timeseries_backend(config, timeseries_model_metadata, mock_workdir)
+
+        assert backend._compute_expected_records_per_group() == 4
+        assert backend._has_reached_stop_time([{"timestamp": "05/04/2024"}])
+        assert not backend._has_reached_stop_time([{"timestamp": "04/04/2024"}])
+        # The prefix is JSON, which writes "/" as "\\/"; the start it seeds is in the pattern.
+        assert '"timestamp":"02\\/04\\/2024"' in backend._group_prefixes["group_A"]
+
     def test_computes_expected_records(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Test expected records calculation: (stop - start) / interval + 1."""
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
@@ -285,9 +324,9 @@ class TestComputeExpectedRecordsPerGroup:
         result = backend._compute_expected_records_per_group()
         assert result == 4
 
-    def test_with_elapsed_time(self, timeseries_elapsed_params, timeseries_model_metadata, mock_workdir):
+    def test_with_elapsed_time(self, timeseries_elapsed_params, timeseries_elapsed_metadata, mock_workdir):
         """Test calculation with elapsed time format."""
-        backend = create_timeseries_backend(timeseries_elapsed_params, timeseries_model_metadata, mock_workdir)
+        backend = create_timeseries_backend(timeseries_elapsed_params, timeseries_elapsed_metadata, mock_workdir)
 
         # 10800 seconds / 3600 interval + 1 = 4 records
         result = backend._compute_expected_records_per_group()
@@ -297,8 +336,13 @@ class TestComputeExpectedRecordsPerGroup:
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
     ):
         """One-record groups remain bounded when no interval can be inferred."""
-        timeseries_base_params.time_series.timestamp_interval_seconds = None
-        timeseries_base_params.time_series.stop_timestamp = timeseries_base_params.time_series.start_timestamp
+        timeseries_base_params.data.timestamp_interval_seconds = None
+        _with_resolved_timestamps(
+            timeseries_model_metadata,
+            timestamp_format="%Y-%m-%d %H:%M:%S",
+            start="2024-01-01 00:00:00",
+            stop="2024-01-01 00:00:00",
+        )
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
 
         assert backend._compute_expected_records_per_group() == 1
@@ -334,6 +378,19 @@ class TestSortDataframe:
             "2024-01-01 02:00:00",
         ]
 
+    def test_sorts_day_first_timestamps_by_date_not_text(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        _with_resolved_timestamps(
+            timeseries_model_metadata, timestamp_format="%d/%m/%Y", start="01/04/2024", stop="30/05/2024"
+        )
+        backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+        df = pd.DataFrame({"group_id": ["A", "A", "A"], "timestamp": ["02/05/2024", "03/04/2024", "10/04/2024"]})
+
+        df_sorted = backend._sort_dataframe(df)
+
+        assert list(df_sorted["timestamp"]) == ["03/04/2024", "10/04/2024", "02/05/2024"]
+
     def test_removes_pseudo_group_column(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Test that PSEUDO_GROUP_COLUMN is removed from output."""
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
@@ -361,8 +418,9 @@ class TestSortDataframe:
 
     def test_restores_source_column_order(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Generated output should match the user's input column order."""
-        timeseries_model_metadata.timeseries_metadata = TimeseriesMetadata(
-            source_columns=("value", "group_id", "timestamp")
+        assert timeseries_model_metadata.timeseries_metadata is not None
+        timeseries_model_metadata.timeseries_metadata = timeseries_model_metadata.timeseries_metadata.model_copy(
+            update={"source_columns": ("value", "group_id", "timestamp")}
         )
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
         df = pd.DataFrame(
@@ -416,8 +474,7 @@ class TestInitGroupState:
     @pytest.mark.parametrize(
         ("attribute", "expected_name"),
         [
-            pytest.param("timestamp_column", "timestamp column", id="timestamp-column"),
-            pytest.param("start_timestamp", "start timestamp", id="start-timestamp"),
+            pytest.param("order_training_examples_by", "timestamp column", id="timestamp-column"),
             pytest.param("group_training_examples_by", "group column", id="group-column"),
         ],
     )
@@ -429,15 +486,25 @@ class TestInitGroupState:
         expected_name,
     ):
         """Generation rejects configs that skipped time-series preprocessing."""
-        target = (
-            timeseries_base_params.data
-            if attribute == "group_training_examples_by"
-            else timeseries_base_params.time_series
-        )
-        setattr(target, attribute, None)
+        setattr(timeseries_base_params.data, attribute, None)
 
         with pytest.raises(GenerationError, match=expected_name):
             _ResolvedTimeseriesSettings.from_config(timeseries_base_params, timeseries_model_metadata)
+
+    def test_requires_a_resolved_start(self, timeseries_base_params, timeseries_model_metadata):
+        """Generation rejects a model whose time-series metadata has no start timestamp."""
+        _with_resolved_timestamps(timeseries_model_metadata, timestamp_format="%Y-%m-%d", start=None, stop=None)
+
+        with pytest.raises(GenerationError, match="start timestamp"):
+            _ResolvedTimeseriesSettings.from_config(timeseries_base_params, timeseries_model_metadata)
+
+    def test_reads_resolved_timestamps_from_the_model_metadata(self, timeseries_base_params, timeseries_model_metadata):
+        """The resolved timestamps are saved with the model, not in the configuration."""
+        settings = _ResolvedTimeseriesSettings.from_config(timeseries_base_params, timeseries_model_metadata)
+
+        assert settings.timestamp_format == "%Y-%m-%d %H:%M:%S"
+        assert settings.start_timestamp == "2024-01-01 00:00:00"
+        assert settings.stop_timestamp == "2024-01-01 03:00:00"
 
     def test_requires_group_registry(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Artifacts without typed group values must be retrained."""
@@ -790,7 +857,12 @@ class TestGenerateParallelGroups:
     ):
         sensitive_group = "ACCT-SENSITIVE-1234"
         timeseries_base_params.generation.patience = 2
-        timeseries_base_params.time_series.stop_timestamp = timeseries_base_params.time_series.start_timestamp
+        _with_resolved_timestamps(
+            timeseries_model_metadata,
+            timestamp_format="%Y-%m-%d %H:%M:%S",
+            start="2024-01-01 00:00:00",
+            stop="2024-01-01 00:00:00",
+        )
         timeseries_model_metadata.timeseries_group_values = [sensitive_group]
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
         backend.llm = MagicMock()
@@ -838,7 +910,12 @@ class TestGenerateParallelGroups:
         fixture_tokenizer,
     ):
         sensitive_group = "ACCT-SENSITIVE-1234"
-        timeseries_base_params.time_series.stop_timestamp = timeseries_base_params.time_series.start_timestamp
+        _with_resolved_timestamps(
+            timeseries_model_metadata,
+            timestamp_format="%Y-%m-%d %H:%M:%S",
+            start="2024-01-01 00:00:00",
+            stop="2024-01-01 00:00:00",
+        )
         timeseries_model_metadata.timeseries_group_values = [sensitive_group]
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
         backend.llm = MagicMock()
@@ -991,12 +1068,11 @@ def _enable_flexible_timeseries(
             source_timestamp_format="elapsed_seconds" if source_timestamp_column is not None else None,
             source_interval_seconds=source_interval_seconds,
         ),
+        timestamp_format="elapsed_seconds",
+        start_timestamp=0,
+        stop_timestamp=max_records - 1,
     )
-    params.time_series.timestamp_column = "_time_idx"
-    params.time_series.timestamp_format = "elapsed_seconds"
-    params.time_series.timestamp_interval_seconds = 1
-    params.time_series.start_timestamp = 0
-    params.time_series.stop_timestamp = max_records - 1
+    params.data.timestamp_interval_seconds = 1
     params.data.order_training_examples_by = "_time_idx"
 
 
@@ -1689,6 +1765,9 @@ class TestFlexibleTimeseries:
                 source_timestamp_column="ts",
                 source_timestamp_format="%Y-%m-%d",
             ),
+            timestamp_format="elapsed_seconds",
+            start_timestamp=0,
+            stop_timestamp=9,
         )
         backend = create_timeseries_backend(
             timeseries_base_params, timeseries_model_metadata, mock_workdir, self._timestamped_schema()
@@ -1960,8 +2039,7 @@ class TestGenerationMaxTokensPlumbing:
         pems_df = fixture_pems_sf_sample_dataset.to_pandas()
         timeseries_elapsed_params.data.group_training_examples_by = "e_id"
         timeseries_elapsed_params.data.order_training_examples_by = "s_index"
-        timeseries_elapsed_params.time_series.timestamp_column = "s_index"
-        timeseries_elapsed_params.time_series.stop_timestamp = "4"
+        _with_resolved_timestamps(timeseries_model_metadata, timestamp_format="elapsed_seconds", start="0", stop="4")
         timeseries_model_metadata.max_tokens_per_example = None
         saved_prefill = " " + pems_df.head(3).to_json(orient="records", lines=True)
         timeseries_model_metadata.timeseries_group_values = [0]

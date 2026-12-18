@@ -155,19 +155,16 @@ class EvaluationDatasets(BaseModel):
         synthetic: pd.DataFrame,
         test: pd.DataFrame | None = None,
         target_column_count: int = DEFAULT_SQS_REPORT_COLUMNS,
-        mandatory_columns: list[str] | None = None,
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None]:
         """Reduce dataframes to shared columns, optionally subsampling columns.
 
-        Mandatory columns are always included. A fixed random seed ensures
-        reproducible column selection across evaluation components.
+        A fixed random seed ensures reproducible column selection across evaluation components.
 
         Args:
             training: Training dataframe.
             synthetic: Synthetic dataframe.
             test: Optional holdout dataframe.
             target_column_count: Maximum number of columns to keep.
-            mandatory_columns: Columns that must be included regardless.
 
         Returns:
             Tuple of (training, synthetic, test) dataframes restricted to the
@@ -176,8 +173,6 @@ class EvaluationDatasets(BaseModel):
         Raises:
             ValueError: If training and synthetic share no columns.
         """
-        if mandatory_columns is None:
-            mandatory_columns = []
         # Check and subsample columns. Columns keep the training order: set order follows string hashes, which
         # change between processes, and attribute inference picks its quasi-identifiers by column order.
         synthetic_columns = set(synthetic.columns)
@@ -187,19 +182,12 @@ class EvaluationDatasets(BaseModel):
                 "Training and Synthetic dataframes contain no columns in common. Please check dataframes for mismatch."
             )
         if target_column_count < len(shared_columns):
-            logger.info(
-                f"Found {len(shared_columns)} shared columns. Attempting to sample down to {target_column_count} columns. Will include {len(mandatory_columns)} mandatory columns."
-            )
-            col_set = set()
-            col_set.update([col for col in mandatory_columns if col in shared_columns])
-
-            if len(col_set) < target_column_count:
-                # Use a fixed seed for reproducibility. In particular, we want to sample the
-                # same columns for correlation and everything else.
-                r = random.Random()
-                r.seed(2112)
-                shared_columns = [col for col in shared_columns if col not in mandatory_columns]
-                col_set.update(r.sample(shared_columns, k=(target_column_count - len(col_set))))
+            logger.info(f"Found {len(shared_columns)} shared columns. Sampling down to {target_column_count} columns.")
+            # Use a fixed seed for reproducibility. In particular, we want to sample the
+            # same columns for correlation and everything else.
+            r = random.Random()
+            r.seed(2112)
+            col_set = set(r.sample(shared_columns, k=target_column_count))
             selected_columns = [col for col in training.columns if col in col_set]
         else:
             # Even without sampling, we only want to use shared columns.
@@ -245,7 +233,6 @@ class EvaluationDatasets(BaseModel):
         column_statistics: dict[str, ColumnStatistics] | None = None,
         rows: int = DEFAULT_RECORD_COUNT,
         cols: int = DEFAULT_SQS_REPORT_COLUMNS,
-        mandatory_columns: list[str] | None = None,
         enable_sampling: bool = True,
         dataset_profile: DatasetProfile | None = None,
     ) -> EvaluationDatasets:
@@ -262,7 +249,6 @@ class EvaluationDatasets(BaseModel):
             column_statistics: Per-column PII entity metadata.
             rows: Target row count for subsampling.
             cols: Target column count for subsampling.
-            mandatory_columns: Columns to always include in subsampling.
             enable_sampling: When ``False``, skip all subsampling.
             dataset_profile: The job's dataset profile. Columns it lacks, or every column when it is
                 None, are profiled from ``training``.
@@ -280,9 +266,7 @@ class EvaluationDatasets(BaseModel):
 
         # Sample while we have config params in hand.
         if enable_sampling:
-            training, synthetic, test = EvaluationDatasets.subsample_columns(
-                training, synthetic, test, cols, mandatory_columns
-            )
+            training, synthetic, test = EvaluationDatasets.subsample_columns(training, synthetic, test, cols)
             training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic, rows)
 
         return EvaluationDatasets(

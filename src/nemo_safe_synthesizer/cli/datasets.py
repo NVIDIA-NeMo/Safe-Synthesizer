@@ -18,6 +18,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ..data_processing.csv_source import CsvSource, redact_url
+from ..errors import ParameterError
 from ..observability import get_logger
 
 logger = get_logger(__name__)
@@ -25,6 +26,20 @@ logger = get_logger(__name__)
 
 # Compression and archive suffixes pandas recognizes in a file name and undoes while reading.
 _ARCHIVE_EXTENSIONS = frozenset({"gz", "bz2", "xz", "zst", "zip", "tar"})
+
+# pd.read_json guesses types by default: "02054" becomes 2054, and numbers in a column named like a date
+# become datetimes. JSON is read without guessing, so its strings go through the text rules as a CSV's cells do.
+_JSON_TEXT_READ_ARGS: dict[str, Any] = {"dtype": False, "convert_dates": False}
+_JSON_TYPES = "Set the column's value_type in data.columns instead."
+_JSON_DATES = "Set the column's value_type: datetime, and its pattern for the date format, in data.columns instead."
+_TYPED_READ_JSON_ARGS: dict[str, str] = {
+    "convert_dates": _JSON_DATES,
+    "date_unit": _JSON_DATES,
+    "dtype": _JSON_TYPES,
+    "dtype_backend": _JSON_TYPES,
+    "keep_default_dates": _JSON_DATES,
+}
+"""``pd.read_json`` options that make pandas type values, each with what replaces it."""
 
 
 def file_extension(url: str) -> str:
@@ -121,11 +136,15 @@ class DatasetInfo(BaseModel):
         """Fetch the dataset and return a pandas DataFrame.
 
         Infers the file format from the URL extension and merges any ``load_args`` on top of per-format defaults.
+        JSON and JSONL are read without type guessing (``dtype=False, convert_dates=False``): a string such
+        as ``"02054"`` stays a string, for value type detection to type, while JSON numbers stay numbers.
 
         Returns:
             The dataset as a DataFrame.
 
         Raises:
+            ParameterError: If a JSON or JSONL dataset's ``load_args`` has an option that makes pandas type
+                values, such as ``dtype`` or ``convert_dates``; the message names what replaces each one.
             ValueError: If the file extension is not supported.
         """
         url = self.get_url()
@@ -141,10 +160,12 @@ class DatasetInfo(BaseModel):
                 default_load_args: dict[str, Any] = {}
             case "json":
                 reader = _dynamic_callable(pd.read_json)
-                default_load_args = {}
+                default_load_args = dict(_JSON_TEXT_READ_ARGS)
+                _reject_typed_json_read(self.load_args)
             case "jsonl":
                 reader = _dynamic_callable(pd.read_json)
-                default_load_args = {"lines": True}
+                default_load_args = {**_JSON_TEXT_READ_ARGS, "lines": True}
+                _reject_typed_json_read(self.load_args)
             case "parquet":
                 reader = _dynamic_callable(pd.read_parquet)
                 default_load_args = {}
@@ -167,23 +188,34 @@ class DatasetInfo(BaseModel):
             raise
 
     def fetch_csv_source(self) -> CsvSource | None:
-        """Read a CSV or TXT dataset's bytes once, so its typed and text forms parse the same content.
+        """Read a CSV or TXT dataset's bytes once, to be parsed as text.
 
-        ``fetch`` infers column types, which changes how some cells are written back out:
-        ``"02054"`` becomes the integer ``2054``, an integer column with blanks becomes float so
-        ``"7"`` is written as ``"7.0"``, and ``"N/A"`` becomes an empty cell. Callers that write
-        unchanged cells back out use ``CsvSource.read_text`` to keep them exactly as they appeared,
-        parsed from the same bytes as ``CsvSource.read`` even if the file changes later.
+        ``CsvSource.read_text`` keeps every cell as the file wrote it, such as ``"02054"`` and
+        ``"N/A"``, where ``fetch`` would type the columns; value type detection types each column
+        from that text, and unchanged cells are written back out exactly as they appeared.
 
         Returns:
             The file's bytes with this dataset's ``load_args``, or ``None`` for formats other
             than CSV and TXT.
+
+        Raises:
+            ParameterError: If ``load_args`` has an option that makes pandas type values; see ``CsvSource.load``.
         """
         url = self.get_url()
         if file_extension(url) not in {"csv", "txt"}:
             return None
         logger.info(f"Reading dataset from {redact_url(url)}")
         return CsvSource.load(url, self.load_args)
+
+
+def _reject_typed_json_read(load_args: dict[str, Any] | None) -> None:
+    """Raise when ``load_args`` would make ``pd.read_json`` type values; column types come from ``data.columns``."""
+    if typed := [name for name in _TYPED_READ_JSON_ARGS if name in (load_args or {})]:
+        reasons = " ".join(f"{name}: {_TYPED_READ_JSON_ARGS[name]}" for name in typed)
+        raise ParameterError(
+            f"JSON load options {typed!r} aren't supported: Safe Synthesizer reads JSON without type guessing "
+            f'and types each column itself, so a ZIP code such as "02054" stays as written. {reasons}'
+        )
 
 
 class DatasetRegistry(BaseModel):

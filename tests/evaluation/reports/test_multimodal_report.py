@@ -14,7 +14,6 @@ from jinja2 import Environment, FunctionLoader, select_autoescape
 from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.evaluate import EvaluationParameters, TimeSeriesEvaluationParameters
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from nemo_safe_synthesizer.evaluation.components.data_privacy_score import DataPrivacyScore
@@ -71,7 +70,7 @@ def _time_series_config(
     time_series_enabled: bool | None = None,
 ) -> SafeSynthesizerParameters:
     return SafeSynthesizerParameters(
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(is_timeseries=True, order_training_examples_by="time"),
         evaluation=EvaluationParameters(
             enabled=evaluation_enabled,
             mia_enabled=False,
@@ -514,30 +513,6 @@ def test_pii_card_says_why_replay_was_not_run() -> None:
     assert "No PII was found" not in html
 
 
-def test_pii_card_keeps_the_detection_failure_with_configured_replay_columns(
-    fixture_training_df, fixture_synthetic_df
-) -> None:
-    config = SafeSynthesizerParameters(
-        replace_pii=None,
-        evaluation=EvaluationParameters(
-            mia_enabled=False, aia_enabled=False, pii_replay_columns=[fixture_training_df.columns[0]]
-        ),
-    )
-
-    report = MultimodalReport.from_dataframes(
-        training=fixture_training_df,
-        synthetic=fixture_synthetic_df,
-        config=config,
-        pii_replay_skipped_reason="PII could not be detected (no GPU)",
-    )
-
-    pii = _context(report)["pii_replacement"]
-    assert pii["groups"]
-    assert pii["replay_note"] == (
-        "Only the columns in evaluation.pii_replay_columns were checked: PII could not be detected (no GPU)."
-    )
-
-
 def test_pii_card_says_no_pii_was_found_when_detection_found_none() -> None:
     report = _replacement_off_report({}, PIIReplay())
 
@@ -674,8 +649,11 @@ def test_time_series_report_charts_carry_no_training_values() -> None:
     synthetic = training.copy()
     synthetic["value"] = np.round(rng.normal(100, 15, 300), 6)
     config = SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by="g"),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by="g",
+            is_timeseries=True,
+            order_training_examples_by="time",
+        ),
         evaluation=EvaluationParameters(
             mia_enabled=False,
             aia_enabled=False,

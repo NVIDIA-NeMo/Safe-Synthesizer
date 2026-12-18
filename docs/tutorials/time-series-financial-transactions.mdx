@@ -121,8 +121,7 @@ Create the Safe Synthesizer builder and configure it for financial transaction t
 
 - `with_replace_pii(enable=False)` turns off PII replacement for this dataset, so the model trains on the original account IDs and cardholder names, and the synthetic data reuses them.
 - `with_evaluate(pii_replay_enabled=False)` turns off the PII replay check, which would only confirm that and would otherwise start a separate LLM to find PII columns. The other privacy and quality checks in the evaluation report still run.
-- `with_time_series` enables time-series mode and uses `timestamp` as the chronological column.
-- `with_data` tells the synthesizer that rows sharing the same `acct_id` belong to one account history, ordered by `timestamp`.
+- `with_data` enables time-series mode and tells the synthesizer that rows sharing the same `acct_id` belong to one account history, ordered by the `timestamp` column, which holds the times.
 - `with_train` sets demo-specific training hyperparameters for the `HuggingFaceTB/SmolLM3-3B` base model.
 
 Because account histories have different lengths and time ranges, Safe Synthesizer automatically selects flexible time-series processing. During training it adds an internal sequence index and final-row marker; generation uses those controls to learn when each account history ends, then removes them from the returned data. No padding or user-managed transaction index is required.
@@ -139,14 +138,11 @@ builder = (
     .with_data_source(source_df)
     .with_replace_pii(enable=False)
     .with_evaluate(pii_replay_enabled=False)
-    .with_time_series(
-        is_timeseries=True,
-        timestamp_column="timestamp",
-    )
     .with_data(
         holdout=0,
         group_training_examples_by="acct_id",
         order_training_examples_by="timestamp",
+        is_timeseries=True,
     )
     .with_train(
         pretrained_model="HuggingFaceTB/SmolLM3-3B",

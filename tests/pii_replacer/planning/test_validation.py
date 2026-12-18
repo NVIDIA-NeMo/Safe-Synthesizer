@@ -47,7 +47,7 @@ class TestValidatePlan:
                     column_name="email",
                     entity_type=EntityType.EMAIL,
                     pattern="{first}@{domain}",
-                    depends_on=[ConditioningColumn(column_name="name")],
+                    depends_on=[ConditioningColumn(column_name="name", entity_type=EntityType.FULL_NAME)],
                 ),
                 PiiColumnPlan(
                     column_name="phone",

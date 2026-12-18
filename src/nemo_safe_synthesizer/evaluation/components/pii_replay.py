@@ -11,6 +11,7 @@ from numbers import Integral, Real
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from ...config.data import DEFAULT_REPLACEMENT_LOCALE
 from ...config.parameters import SafeSynthesizerParameters
 from ...config.replace_pii import EntityType
 from ...evaluation.components.component import Component
@@ -73,48 +74,35 @@ class PIIReplay(Component):
     def from_evaluation_datasets(
         evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
     ) -> PIIReplay:
-        """Compute PII replay counts from classified entity metadata."""
-        pii_replay_entities = config.get("pii_replay_entities") if config else None
-        pii_replay_columns = config.get("pii_replay_columns") if config else None
-        locale = config.get("replace_pii.locale") if config else None
+        """Compute PII replay counts from the PII found in each column of the training data.
+
+        The columns and entity types come from ``evaluation_datasets.column_statistics``, which PII replacement,
+        or detection when replacement is off, reports for the columns ``data.columns`` gives an entity type.
+        """
+        # Phone numbers without a country code are read as PII replacement reads them: in data.locale, else en_US.
+        locale = (config.get("data.locale") or DEFAULT_REPLACEMENT_LOCALE) if config else None
         region = phone_region(locale) if isinstance(locale, str) else None
         statistics = evaluation_datasets.column_statistics or {}
-        if not statistics and not pii_replay_columns:
+        if not statistics:
             logger.warning("No classified entities, skipping PII Replay.")
             return PIIReplay(score=EvaluationScore())
 
         # Build up a list of keys of tuple(col_name, entity_type)
         classified_entities: list[tuple[str, str, str]] = []
         for col, column_statistics in statistics.items():
-            entity_names = column_statistics.detected_entity_counts.keys()
             entity_assigned_type = column_statistics.assigned_type or UNKNOWN_ENTITY
-            # Scope down to user supplied set of entities if there is one
-            if pii_replay_entities:
-                entity_names = set(entity_names).intersection(set(pii_replay_entities))
-            classified_entities += [(col, entity_name, entity_assigned_type) for entity_name in entity_names]
-        # Add user-specified columns without detected PII, comparing the whole column. Columns missing from
-        # either dataset are skipped.
-        if pii_replay_columns:
-            for user_specified_col in sorted(set(pii_replay_columns).difference(statistics.keys())):
-                if (
-                    user_specified_col in evaluation_datasets.training.columns
-                    and user_specified_col in evaluation_datasets.synthetic.columns
-                ):
-                    classified_entities.append((user_specified_col, UNKNOWN_ENTITY, UNKNOWN_ENTITY))
+            classified_entities += [
+                (col, entity_name, entity_assigned_type) for entity_name in column_statistics.detected_entity_counts
+            ]
 
         pii_replay_data = []
         for col, entity_name, entity_assigned_type in classified_entities:
-            # UNKNOWN_ENTITY case, use the entire column
-            training_entity_count = len(evaluation_datasets.training[col])
-            training_entity_unique_values = evaluation_datasets.training[col].unique()
+            # The count of detected entities in training for that (col, entity_type), and the set of unique
+            # values tagged with that entity type.
+            training_entity_count = statistics[col].detected_entity_counts[entity_name]
+            training_entity_unique_values = statistics[col].detected_entity_values[entity_name]
 
-            if entity_name != UNKNOWN_ENTITY:
-                # Ideal case, use the count of detected entities in training for that (col, entity_type).
-                # Also get the set of unique values tagged with that entity type.
-                training_entity_count = statistics[col].detected_entity_counts[entity_name]
-                training_entity_unique_values = statistics[col].detected_entity_values[entity_name]
-
-            substring_match = entity_name != UNKNOWN_ENTITY and statistics[col].assigned_entity == EntityType.FREE_TEXT
+            substring_match = statistics[col].assigned_entity == EntityType.FREE_TEXT
             # Values that differ only in letter case, or in how a number is written, count once. So does one
             # phone number written in several ways, in a column of whole phone numbers.
             key_of = (

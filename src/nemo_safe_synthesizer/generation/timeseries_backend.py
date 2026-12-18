@@ -55,10 +55,12 @@ class _ResolvedTimeseriesSettings:
     @classmethod
     def from_config(cls, config: SafeSynthesizerParameters, metadata: ModelMetadata) -> Self:
         """Validate and extract the time-series values required by generation."""
-        timestamp_column = config.time_series.timestamp_column
+        data_config = config.data
+        timestamp_column = data_config.timestamp_column
         group_column = config.data.group_training_examples_by
-        start_timestamp = config.time_series.start_timestamp
-        if timestamp_column is None or group_column is None or start_timestamp is None:
+        saved = metadata.timeseries_metadata
+        start_timestamp = saved.start_timestamp if saved is not None else None
+        if saved is None or timestamp_column is None or group_column is None or start_timestamp is None:
             missing = [
                 name
                 for name, value in (
@@ -76,10 +78,10 @@ class _ResolvedTimeseriesSettings:
             timestamp_column=timestamp_column,
             group_column=group_column,
             start_timestamp=start_timestamp,
-            stop_timestamp=config.time_series.stop_timestamp,
-            timestamp_interval_seconds=config.time_series.timestamp_interval_seconds,
-            timestamp_format=config.time_series.timestamp_format or "",
-            timeseries_metadata=metadata.timeseries_metadata,
+            stop_timestamp=saved.stop_timestamp,
+            timestamp_interval_seconds=data_config.timestamp_interval_seconds,
+            timestamp_format=saved.timestamp_format or "",
+            timeseries_metadata=saved,
         )
 
 
@@ -1081,13 +1083,25 @@ class TimeseriesBackend(VllmBackend):
             group_state.last_timestamp_seconds = timestamp_seconds
 
     def _sort_internal_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Sort accepted rows while preserving flexible time-series control columns."""
+        """Sort accepted rows by group, then by time, while preserving flexible time-series control columns.
+
+        Timestamps sort by the moment they name, read with the timestamp format, not by their text:
+        with ``%d/%m/%Y``, 03/04/2024 comes before 02/05/2024. A timestamp that doesn't parse sorts last.
+        """
         if df.empty:
             return df
         sort_columns = [
             column for column in (self._group_column, self._time_column) if column is not None and column in df.columns
         ]
-        return df.sort_values(by=sort_columns).reset_index(drop=True) if sort_columns else df
+        if not sort_columns:
+            return df
+        return df.sort_values(by=sort_columns, key=self._sort_key, kind="stable").reset_index(drop=True)
+
+    def _sort_key(self, values: pd.Series) -> pd.Series:
+        """Return the values ``_sort_internal_dataframe`` sorts a column by: seconds for the timestamp column."""
+        if values.name != self._time_column or self._time_format is None:
+            return values
+        return pd.to_numeric(values.map(self._parse_timestamp_seconds), errors="coerce")
 
     def _write_internal_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Persist accepted flexible time-series rows before internal-column cleanup."""
@@ -1449,7 +1463,7 @@ class TimeseriesBackend(VllmBackend):
             states_to_remove = []
             for state in active_states:
                 batch = group_batches[state.group_id]
-                if self.config.time_series.timestamp_interval_seconds is not None:
+                if self.config.data.timestamp_interval_seconds is not None:
                     self._check_chronological_for_group(batch, state)
                 outcomes = self._evaluate_responses(state, batch, batches)
                 selected_index = self._select_response(outcomes)

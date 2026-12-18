@@ -17,6 +17,8 @@ from pydantic import Field
 from rich.console import Console
 from transformers import PretrainedConfig, PreTrainedTokenizerBase
 
+from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.evaluate import (
     AutocorrelationSimilarityParameters,
@@ -26,9 +28,8 @@ from nemo_safe_synthesizer.config.evaluate import (
 )
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.replace_pii import LLMConfig, PiiReplacementPlan
-from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
-from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
+from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.config.training import Quantization, TrainingHyperparams
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.llm.utils import ModelRef
@@ -41,6 +42,7 @@ from nemo_safe_synthesizer.preflight import (
     GroupbyColumnCheck,
     HFModelAvailabilityCheck,
     InferenceModelCheck,
+    KeptPiiCheck,
     MiaExcludedColumnsCheck,
     OrderbyColumnCheck,
     OversamplingCheck,
@@ -173,7 +175,7 @@ class TestVRAMHeadroomCheck:
     def test_ample_vram_is_silent(self, default_config):
         """Same config on an 80 GiB GPU must not warn (bf16 ~15 GiB base + overhead).
 
-        The default config has quantize_model=False, so bytes_per_base_weight is
+        The default config has quantization=none, so bytes_per_base_weight is
         2.0 (bf16) and the ~8B base weights estimate ~15 GiB; 80 GiB leaves ample
         headroom for both the low_vram warning and the hard-fail threshold.
         """
@@ -225,8 +227,8 @@ class TestVRAMHeadroomCheck:
         assert any(i.code == expected_code and i.severity == expected_severity for i in issues)
         assert not any(i.code == opposite_code for i in issues)
 
-    @pytest.mark.parametrize("quantization_scheme", (QuantizationScheme.BNB_4BIT, QuantizationScheme.BNB_8BIT))
-    def test_quantized_load_can_reduce_full_vram_check_below_warning(self, default_config, quantization_scheme):
+    @pytest.mark.parametrize("quantization", (Quantization.BNB_4BIT, Quantization.BNB_8BIT))
+    def test_quantized_load_can_reduce_full_vram_check_below_warning(self, default_config, quantization):
         """Runtime quantization settings affect the complete VRAM preflight path."""
         metadata = self._metadata(autoconfig=self._autoconfig())
         fake_props = MagicMock(total_memory=14 * 1024**3)
@@ -235,10 +237,9 @@ class TestVRAMHeadroomCheck:
             patch("nemo_safe_synthesizer.llm.utils.get_max_vram", return_value={0: 1.0}),
             patch("torch.cuda.get_device_properties", return_value=fake_props),
         ):
-            default_config.training.quantize_model = True
-            default_config.training.quantization_scheme = quantization_scheme
+            default_config.training.quantization = quantization
             quantized_issues = VRAMHeadroomCheck().run(make_ctx(config=default_config, metadata=metadata))
-            default_config.training.quantize_model = False
+            default_config.training.quantization = Quantization.NONE
             unquantized_issues = VRAMHeadroomCheck().run(make_ctx(config=default_config, metadata=metadata))
 
         assert not any(i.code in {"low_vram", "vram_exceeds_capacity"} for i in quantized_issues)
@@ -294,21 +295,11 @@ class TestVRAMHeadroomCheck:
         n, method = result
         assert method == "approximate"
         assert n > 7e9  # Llama-3-8B shape ~8B params
-        default_config.training.quantize_model = False
+        default_config.training.quantization = Quantization.NONE
         bpw_unquantized = bytes_per_base_weight(default_config.training)
-        default_config.training.quantize_model = True
-        default_config.training.quantization_scheme = QuantizationScheme.BNB_4BIT
+        default_config.training.quantization = Quantization.BNB_4BIT
         bpw_quantized = bytes_per_base_weight(default_config.training)
         assert bpw_unquantized > bpw_quantized
-
-    def test_qlora_peft_label_without_quantize_model_uses_unquantized_base_weights(self, default_config):
-        """Only quantize_model controls k-bit base-weight memory."""
-        from nemo_safe_synthesizer.preflight.checks.environment import bytes_per_base_weight
-
-        default_config.training.peft_implementation = "QLORA"
-        default_config.training.quantize_model = False
-
-        assert bytes_per_base_weight(default_config.training) == 2.0
 
     def test_vram_component_estimate_falls_back_without_activation_shape(self, default_config):
         from nemo_safe_synthesizer.preflight.checks.environment import estimate_training_vram_components
@@ -393,17 +384,22 @@ class TestVRAMHeadroomCheck:
         )
 
 
+def _inference_ctx(config: SafeSynthesizerParameters, columns: tuple[str, ...] = ("name", "age")) -> PreflightContext:
+    """A context whose data has ``columns``, which LLM classification classifies unless ``data.columns`` sets them."""
+    return make_ctx(config=config, data=pd.DataFrame({name: ["x"] for name in columns}))
+
+
 @pytest.mark.unit
 class TestInferenceModelCheck:
-    def test_explicit_plan_skips_inference_environment(self, default_config):
-        default_config.replace_pii = default_config.replace_pii.with_plan(PiiReplacementPlan())
+    def test_rules_only_classification_skips_inference_environment(self, default_config):
+        default_config.column_classification = ColumnClassificationParameters(use_llm=False)
 
         with patch.dict(
             "os.environ",
             {"NSS_INFERENCE_MODEL": "", "NSS_INFERENCE_ENDPOINT": "not-a-url"},
             clear=True,
         ):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
         assert issues == []
 
     @pytest.mark.parametrize(
@@ -423,10 +419,10 @@ class TestInferenceModelCheck:
         ],
     )
     def test_explicit_endpoint_validates_inference_environment(self, default_config, environ, expected_codes):
-        default_config.replace_pii.llm = LLMConfig(model_id="local-model")
+        default_config.column_classification = ColumnClassificationParameters(model_id="local-model")
 
         with patch.dict("os.environ", environ, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == expected_codes
         assert all(issue.severity == "error" for issue in issues)
@@ -442,29 +438,45 @@ class TestInferenceModelCheck:
         ],
     )
     def test_invalid_request_settings_have_their_own_code(self, default_config, environ):
-        default_config.replace_pii.llm = LLMConfig(model_id="model")
+        default_config.column_classification = ColumnClassificationParameters(model_id="model")
 
         with patch.dict("os.environ", environ, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == ["inference_request_settings_invalid"]
 
     def test_explicit_endpoint_without_model_is_an_error(self, default_config):
-        default_config.replace_pii.llm = LLMConfig()
+        default_config.column_classification = ColumnClassificationParameters()
 
         with patch.dict("os.environ", {"NSS_INFERENCE_ENDPOINT": "http://localhost:8000/v1"}, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == ["inference_model_missing"]
 
-    def test_explicit_plan_skips_inference_checks(self, default_config):
-        default_config.replace_pii.llm = LLMConfig()
-        default_config.replace_pii = default_config.replace_pii.with_plan(PiiReplacementPlan())
+    def test_an_entity_type_on_every_column_skips_inference_checks(self, default_config):
+        # As --plan-only writes them; replace doesn't matter, because LLM classification only decides entity types.
+        default_config.data.columns = {
+            "name": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
+            "age": ColumnSettings(entity_type=EntityType.OTHER),
+        }
 
         with patch.dict("os.environ", {"NSS_INFERENCE_TIMEOUT": "soon"}, clear=True):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert issues == []
+
+    def test_a_column_left_auto_runs_inference_checks(self, default_config):
+        # data.columns sets entity types on some columns only; LLM classification classifies email.
+        default_config.data.columns = {
+            "name": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
+            "age": ColumnSettings(entity_type=EntityType.OTHER, replace=False),
+        }
+        ctx = _inference_ctx(default_config, columns=("name", "age", "email"))
+
+        with patch.dict("os.environ", {"NSS_INFERENCE_TIMEOUT": "soon"}, clear=True):
+            issues = InferenceModelCheck().run(ctx)
+
+        assert [issue.code for issue in issues] == ["inference_request_settings_invalid"]
 
     @pytest.mark.parametrize(
         ("environ", "runtime_problem", "expected_codes"),
@@ -479,7 +491,7 @@ class TestInferenceModelCheck:
     def test_managed_local_server_replaces_endpoint_validation(
         self, default_config, environ, runtime_problem, expected_codes
     ):
-        default_config.replace_pii.llm = LLMConfig()
+        default_config.column_classification = ColumnClassificationParameters()
 
         with (
             patch.dict("os.environ", environ, clear=True),
@@ -488,14 +500,14 @@ class TestInferenceModelCheck:
                 return_value=runtime_problem,
             ),
         ):
-            issues = InferenceModelCheck().run(make_ctx(config=default_config))
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
         assert [issue.code for issue in issues] == expected_codes
 
     def test_inference_passed_in_code_is_checked_in_place_of_the_environment(self, default_config):
-        default_config.replace_pii.llm = LLMConfig()
+        default_config.column_classification = ColumnClassificationParameters()
         ctx = replace(
-            make_ctx(config=default_config),
+            _inference_ctx(default_config),
             inference=InferenceEnvironment(endpoint="https://gateway.example/v1", model_id="gateway-model"),
         )
         environ = {
@@ -514,9 +526,9 @@ class TestInferenceModelCheck:
         runtime_problem.assert_not_called()
 
     def test_invalid_inference_passed_in_code_is_reported(self, default_config):
-        default_config.replace_pii.llm = LLMConfig()
+        default_config.column_classification = ColumnClassificationParameters()
         ctx = replace(
-            make_ctx(config=default_config), inference=InferenceEnvironment(endpoint="not-a-url", model_id="m")
+            _inference_ctx(default_config), inference=InferenceEnvironment(endpoint="not-a-url", model_id="m")
         )
 
         with patch.dict("os.environ", {}, clear=True):
@@ -833,16 +845,18 @@ class TestOrderbyColumnCheck:
         issues = OrderbyColumnCheck().run(make_ctx(config=config, data=sample_df))
         assert any(i.code == "column_not_found" for i in issues)
 
-    def test_timeseries_with_generated_timestamp_rejects_missing_order_by(self, sample_df):
+    def test_timeseries_order_column_is_left_to_the_timestamp_check(self, sample_df):
         config = SafeSynthesizerParameters(
             data=DataParameters(
                 group_training_examples_by="category",
                 order_training_examples_by="generated_ts",
-            ),
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
+                is_timeseries=True,
+                timestamp_interval_seconds=60,
+            )
         )
-        issues = OrderbyColumnCheck().run(make_ctx(config=config, data=sample_df))
-        assert any(i.code == "column_not_found" and "generated_ts" in i.message for i in issues)
+        assert not OrderbyColumnCheck().run(make_ctx(config=config, data=sample_df))
+        issues = TimestampColumnCheck().run(make_ctx(config=config, data=sample_df))
+        assert any(i.code == "timestamp_not_found" and "generated_ts" in i.message for i in issues)
 
 
 @pytest.mark.unit
@@ -853,24 +867,24 @@ class TestTimestampColumnCheck:
 
     def test_enabled_for_timeseries(self):
         config = SafeSynthesizerParameters(
-            data=DataParameters(group_training_examples_by="grp"),
-            time_series=TimeSeriesParameters(
+            data=DataParameters(
+                group_training_examples_by="grp",
                 is_timeseries=True,
-                timestamp_column="ts",
+                order_training_examples_by="ts",
                 timestamp_interval_seconds=60,
-            ),
+            )
         )
         assert TimestampColumnCheck().enabled(make_ctx(config=config)) is True
 
     def test_missing_column_reports_error(self):
         df = pd.DataFrame({"val": [1, 2, 3]})
         config = SafeSynthesizerParameters(
-            data=DataParameters(group_training_examples_by="grp"),
-            time_series=TimeSeriesParameters(
+            data=DataParameters(
+                group_training_examples_by="grp",
                 is_timeseries=True,
-                timestamp_column="missing_ts",
+                order_training_examples_by="missing_ts",
                 timestamp_interval_seconds=60,
-            ),
+            )
         )
         issues = TimestampColumnCheck().run(make_ctx(config=config, data=df))
         assert any(i.code == "timestamp_not_found" and i.severity == "error" for i in issues)
@@ -885,7 +899,7 @@ class TestTimeSeriesValueColumnCheck:
         evaluation_enabled: bool = True,
     ) -> SafeSynthesizerParameters:
         return SafeSynthesizerParameters(
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
+            data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60),
             evaluation=EvaluationParameters(
                 enabled=evaluation_enabled,
                 time_series=TimeSeriesEvaluationParameters(
@@ -899,9 +913,7 @@ class TestTimeSeriesValueColumnCheck:
         assert TimeSeriesValueColumnCheck().enabled(make_ctx(config=default_config)) is False
 
     def test_enabled_by_default_in_time_series_mode(self):
-        config = SafeSynthesizerParameters(
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
-        )
+        config = SafeSynthesizerParameters(data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60))
 
         assert TimeSeriesValueColumnCheck().enabled(make_ctx(config=config)) is True
 
@@ -931,8 +943,11 @@ class TestTimeSeriesValueColumnCheck:
     @pytest.mark.parametrize("column", ["time", "series", PSEUDO_GROUP_COLUMN])
     def test_timestamp_and_grouping_columns_are_rejected(self, column):
         config = SafeSynthesizerParameters(
-            data=DataParameters(group_training_examples_by="series"),
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+            data=DataParameters(
+                group_training_examples_by="series",
+                is_timeseries=True,
+                order_training_examples_by="time",
+            ),
             evaluation=EvaluationParameters(
                 time_series=TimeSeriesEvaluationParameters(
                     enabled=True,
@@ -958,7 +973,7 @@ class TestTimeSeriesValueColumnCheck:
             fake: FakeMetricParameters = Field(default_factory=FakeMetricParameters)
 
         config = SafeSynthesizerParameters(
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
+            data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60),
             evaluation=EvaluationParameters(
                 time_series=TwoMetricParameters(
                     enabled=True,
@@ -979,18 +994,46 @@ class TestTimeSeriesValueColumnCheck:
 @pytest.mark.unit
 class TestTimeSeriesDataShapeCheck:
     @staticmethod
-    def _make_config(**time_series_overrides):
+    def _make_config(timestamp_format: str | None = None, **time_series_overrides):
+        """Time-series config on ``ts``; ``timestamp_format`` becomes the column's settings in ``data.columns``.
+
+        A strftime format is a DATETIME column's pattern; ``"elapsed_seconds"`` is a numeric timestamp column.
+        """
+        columns: dict[str, ColumnSettings] = {}
+        if timestamp_format == "elapsed_seconds":
+            columns["ts"] = ColumnSettings(value_type=ValueType.INTEGER)
+        elif timestamp_format is not None:
+            columns["ts"] = ColumnSettings(value_type=ValueType.DATETIME, pattern=timestamp_format)
         return SafeSynthesizerParameters(
-            data=DataParameters(group_training_examples_by="grp"),
-            time_series=TimeSeriesParameters(
+            data=DataParameters(
+                group_training_examples_by="grp",
+                columns=columns,
                 is_timeseries=True,
-                timestamp_column="ts",
+                order_training_examples_by="ts",
                 **time_series_overrides,
-            ),
+            )
         )
 
     def test_disabled_when_not_timeseries(self, default_config):
         assert TimeSeriesDataShapeCheck().enabled(make_ctx(config=default_config)) is False
+
+    def test_waits_for_the_timestamp_column_settings(self):
+        """The pass before column resolution skips the check; the timestamp format comes from data.columns."""
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
+        check = TimeSeriesDataShapeCheck()
+
+        assert check.enabled(make_ctx(config=self._make_config(), data=df)) is False
+        assert check.enabled(make_ctx(config=self._make_config("%Y-%m-%d"), data=df)) is True
+
+    def test_waits_for_a_datetime_timestamp_columns_pattern(self):
+        """A timestamp column set to value_type datetime alone gets its pattern when columns are resolved."""
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
+        datetime_only = self._make_config().model_copy(deep=True)
+        datetime_only.data.columns["ts"] = ColumnSettings(value_type=ValueType.DATETIME)
+        check = TimeSeriesDataShapeCheck()
+
+        assert check.enabled(make_ctx(config=datetime_only, data=df)) is False
+        assert check.enabled(make_ctx(config=self._make_config("elapsed_seconds"), data=df)) is True
 
     def test_missing_timestamp_prerequisite_omits_shape_from_full_preflight(self):
         df = pd.DataFrame({"grp": ["A", "A"], "value": [1, 2]})
@@ -1004,9 +1047,7 @@ class TestTimeSeriesDataShapeCheck:
 
     def test_empty_timeseries_reports_structured_error(self):
         df = pd.DataFrame({"value": []})
-        config = SafeSynthesizerParameters(
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
-        )
+        config = SafeSynthesizerParameters(data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60))
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
@@ -1020,29 +1061,16 @@ class TestTimeSeriesDataShapeCheck:
                 "ts": ["2024-01-01", "2024-01-02"],
             }
         )
-        config = self._make_config()
+        config = self._make_config("%Y-%m-%d")
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
         assert any(i.code == "timeseries_no_value_columns" and i.severity == "error" for i in issues)
 
-    def test_mixed_timestamp_formats_report_parse_failure(self):
-        df = pd.DataFrame(
-            {
-                "grp": ["A", "A", "B", "B"],
-                "ts": ["01/01/2024", "01/02/2024", "01/01/2024", "01/2024"],
-                "value": [1, 2, 3, 4],
-            }
-        )
-        config = self._make_config(timestamp_format="%m/%d/%Y")
-
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
-
-        assert any(i.code == "timestamp_parse_failed" and i.severity == "error" for i in issues)
-
-    def test_explicit_timestamp_format_mismatch_reports_error(self):
-        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
-        config = self._make_config(timestamp_format="%m/%d/%Y")
+    def test_text_timestamp_column_reports_format_mismatch(self):
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["soon", "later"], "value": [1, 2]})
+        config = self._make_config()
+        config.data.columns["ts"] = ColumnSettings(value_type=ValueType.TEXT)
 
         issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
 
@@ -1081,13 +1109,8 @@ class TestTimeSeriesDataShapeCheck:
         df = pd.DataFrame(
             {
                 "grp": ["A", "A", "A", "B", "B"],
-                "ts": [
-                    "2024-01-01",
-                    "2024-01-02",
-                    "2024-01-03",
-                    "2024-01-02",
-                    "2024-01-04",
-                ],
+                # A job holds a DATETIME column as datetimes.
+                "ts": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-02", "2024-01-04"]),
                 "value": [1, 2, 3, 4, 5],
             }
         )
@@ -1129,17 +1152,15 @@ class TestTimeSeriesDataShapeCheck:
             data=DataParameters(
                 group_training_examples_by="grp",
                 order_training_examples_by="source_order",
-            ),
-            time_series=TimeSeriesParameters(
                 is_timeseries=True,
                 timestamp_interval_seconds=1,
-            ),
+            )
         )
 
         report = run_preflight(df, config, MagicMock(spec=ModelMetadata), stages=frozenset({PreflightStage.DATAFRAME}))
 
         assert any(
-            issue.check == "columns.orderby" and issue.code == "column_nulls" and issue.severity == "error"
+            issue.check == "timeseries.timestamp" and issue.code == "timestamp_nulls" and issue.severity == "error"
             for issue in report.issues
         )
         assert not any(issue.code == "preflight.check_crash" for issue in report.issues)
@@ -1160,6 +1181,30 @@ class TestTimeSeriesDataShapeCheck:
         error = next(issue for issue in issues if issue.code == "duplicate_columns")
         assert error.severity == "error"
         assert "Rename or remove duplicate columns" in error.message
+
+
+@pytest.mark.unit
+class TestKeptPiiCheck:
+    def test_pii_column_kept_by_the_user_is_warned_about(self):
+        config = SafeSynthesizerParameters(
+            data=DataParameters(
+                columns={
+                    "doctor": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=False),
+                    "patient": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
+                    "sex": ColumnSettings(entity_type=EntityType.GENDER, replace=False),
+                }
+            )
+        )
+
+        issues = KeptPiiCheck().run(make_ctx(config=config))
+
+        assert [(issue.code, issue.severity) for issue in issues] == [("pii_column_kept", "warning")]
+        assert issues[0].message.startswith("doctor (full_name) is kept, not replaced")
+
+    def test_settings_still_auto_are_skipped(self):
+        config = SafeSynthesizerParameters(data=DataParameters(columns={"doctor": ColumnSettings(replace=False)}))
+
+        assert KeptPiiCheck().run(make_ctx(config=config)) == []
 
 
 @pytest.mark.unit
@@ -1268,8 +1313,11 @@ class TestTokenBudgetCheck:
         context windows, so individual groups exceeding `max_new_tokens` are valid.
         """
         config = SafeSynthesizerParameters(
-            data=DataParameters(group_training_examples_by="device_id"),
-            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="timestamp"),
+            data=DataParameters(
+                group_training_examples_by="device_id",
+                is_timeseries=True,
+                order_training_examples_by="timestamp",
+            )
         )
         df = pd.DataFrame(
             {

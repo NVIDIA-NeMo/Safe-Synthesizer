@@ -8,13 +8,17 @@ Derives the JSON schema that structured generation uses to validate generated re
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import suppress
+from typing import cast
 
 import numpy as np
 import pandas as pd
 
-from ..config.columns import ValueType
-from .dataset_profile import DatasetProfile, build_profile
+from ..config.columns import ALLOWED_VALUE_FIELDS, ColumnSettings, ValueType
+from ..config.types import AUTO_STR
+from ..errors import InternalError
+from .dataset_profile import ColumnProfile, DatasetProfile, build_profile, format_datetimes
 
 JSON_TYPES = {
     ValueType.TEXT: ["string"],
@@ -63,33 +67,34 @@ def _handle_enum_value(v: object) -> None | int | float | bool | str:
         return str(v)
 
 
-def _enum_schema(series: pd.Series) -> dict:
-    """Return an enum schema listing every value of ``series``, with ``None`` for a blank, sorted."""
-    value_counts = series.value_counts(dropna=False)
-    return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]}
-
-
 def make_json_schema(
     df: pd.DataFrame,
     profile: DatasetProfile | None = None,
-    string_length_multiple: float = STRING_LENGTH_MULTIPLE,
+    settings: Mapping[str, ColumnSettings] | None = None,
 ) -> dict:
     """Generate a JSON schema from the given DataFrame.
 
     A column the dataset profile marks categorical gets an enum of the values in ``df``, so
     generation accepts only values seen in training. Other columns get the JSON type of their
-    value type (``JSON_TYPES``), plus ``null`` when they have blanks, and, without blanks, a
-    numeric range or string length bounds. See https://json-schema.org for the schema
-    specification.
+    value type (``JSON_TYPES``), plus ``null`` when they have blanks, and a numeric range or
+    string length bounds, which constrain only the values that aren't blank. See
+    https://json-schema.org for the schema specification.
+
+    The enum and bounds are the allowed values in ``settings`` (``data.columns``), where a run
+    measured them on the training split (``column_settings.fill_allowed_values``): a list in
+    ``enum_values`` is the enum, ``min_value`` and ``max_value`` bound a number column,
+    ``min_str_length`` and ``max_str_length`` a text column, and ``null`` drops the bound. Columns
+    ``settings`` lacks, such as time-series control columns, are measured on ``df`` the same way
+    (``computed_allowed_values``). A DATETIME column's bounds are
+    dates, which generation checks against the column's pattern instead (see
+    ``record_utils.DATETIME_BOUNDS_KEY``), so its text gets length bounds measured on ``df``.
 
     Args:
         df: DataFrame to derive a JSON schema from, such as the replaced training split.
         profile: The job's dataset profile, which gives each column's value type and says which
             columns are categorical. Columns it lacks, or every column when it is None, are
             profiled from ``df``.
-        string_length_multiple: Multiplier applied to observed string lengths
-            to set ``minLength`` (divided) and ``maxLength`` (multiplied)
-            bounds in the schema.
+        settings: The run's resolved ``data.columns``, by column name, with every allowed value filled in.
 
     Returns:
         A dictionary representing the JSON schema with ``type``, ``properties``,
@@ -98,41 +103,123 @@ def make_json_schema(
     schema = {"type": "object", "properties": {}, "required": []}
     df, built = build_profile(df, profile)
 
-    for col, column in zip(df.columns, built.columns, strict=True):
+    settings = settings or {}
+    for col, profiled in zip(df.columns, built.columns, strict=True):
         series = df[col]
-        col_schema = _enum_schema(series) if column.categorical else {}
-
-        if not col_schema:
-            col_types = list(JSON_TYPES[column.value_type])
-            if series.isna().any():
-                col_types.append("null")
-
-            if set(col_types).issubset(["integer", "number"]):
-                col_schema.update(
-                    {
-                        "type": col_types[0],
-                        "minimum": float(series.min()),
-                        "maximum": float(series.max()),
-                    }
-                )
-            elif col_types == ["string"]:
-                str_length = series.astype(str).apply(len)
-                col_schema.update(
-                    {
-                        "type": "string",
-                        "minLength": round(str_length.min() / string_length_multiple),
-                        "maxLength": round(string_length_multiple * str_length.max()),
-                    }
-                )
-            else:
-                col_schema.update({"type": col_types})
-
+        allowed = _allowed_values(series, str(col), settings.get(str(col)), profiled)
+        if isinstance(allowed["enum_values"], list):
+            col_schema: dict = {"enum": list(allowed["enum_values"])}
+        else:
+            col_schema = _typed_schema(series, allowed, profiled.value_type)
         schema["properties"][col] = col_schema
 
         if not series.isna().any():
             schema["required"].append(col)
 
     return schema
+
+
+def _allowed_values(
+    series: pd.Series, name: str, column: ColumnSettings | None, profiled: ColumnProfile
+) -> dict[str, object]:
+    """Return a column's allowed values: those ``column`` holds, or, without settings, those measured on ``series``.
+
+    Raises:
+        InternalError: If ``column`` leaves an allowed value ``auto``, which ``fill_allowed_values`` measures first.
+    """
+    if column is None:
+        return computed_allowed_values(series, profiled)
+    held = {field: getattr(column, field) for field in ALLOWED_VALUE_FIELDS}
+    if unset := [field for field, value in held.items() if value == AUTO_STR]:
+        raise InternalError(f"data.columns.{name} leaves {', '.join(unset)} auto when the generation schema is built")
+    return held
+
+
+def _typed_schema(series: pd.Series, allowed: Mapping[str, object], value_type: ValueType) -> dict:
+    """Return a non-enum column's JSON type, from its value type, with the bounds in ``allowed`` that apply.
+
+    A column with blanks also allows ``null``; its bounds still apply to its other values. A
+    DATETIME column, written as text, gets length bounds measured on ``series``: its allowed
+    values are dates, which generation checks against its pattern.
+    """
+    col_types = list(JSON_TYPES[value_type])
+    if series.isna().any():
+        col_types.append("null")
+    col_schema: dict[str, object] = {"type": col_types[0] if len(col_types) == 1 else col_types}
+    if value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+        for field, keyword in (("min_value", "minimum"), ("max_value", "maximum")):
+            if isinstance(allowed[field], int | float) and not isinstance(allowed[field], bool):
+                col_schema[keyword] = float(cast(float, allowed[field]))
+    elif value_type == ValueType.DATETIME:
+        lengths = series.dropna().astype(str).str.len()
+        if not lengths.empty:
+            col_schema["minLength"] = round(int(lengths.min()) / STRING_LENGTH_MULTIPLE)
+            col_schema["maxLength"] = round(STRING_LENGTH_MULTIPLE * int(lengths.max()))
+    elif value_type == ValueType.TEXT:
+        for field, keyword in (("min_str_length", "minLength"), ("max_str_length", "maxLength")):
+            if allowed[field] is not None:
+                col_schema[keyword] = int(cast(int, allowed[field]))
+    return col_schema
+
+
+def computed_allowed_values(values: pd.Series, column: ColumnProfile) -> dict[str, object]:
+    """Return the allowed values the training ``values`` give a column, in ``column_settings.yaml``'s form.
+
+    A categorical column lists its distinct values, sorted, with ``None`` for a blank. Otherwise an
+    INTEGER or DECIMAL column gets its smallest and largest value, a DATETIME column its earliest and
+    latest value written with its pattern, and a TEXT column the length bounds generation allows:
+    ``STRING_LENGTH_MULTIPLE`` times shorter and longer than any training value. Fields that don't
+    apply are ``None``.
+    """
+    result: dict[str, object] = dict.fromkeys(ALLOWED_VALUE_FIELDS)
+    present = values.dropna()
+    if column.categorical is True:
+        if column.value_type == ValueType.DATETIME:
+            # Generation writes and checks dates as text in the column's pattern, so the enum lists them that way.
+            values = _dates_as_text(values, column)
+        result["enum_values"] = _enum_values(values)
+        return result
+    if present.empty:
+        return result
+    match column.value_type:
+        case ValueType.INTEGER:
+            result["min_value"], result["max_value"] = int(present.min()), int(present.max())
+        case ValueType.DECIMAL:
+            result["min_value"], result["max_value"] = float(present.min()), float(present.max())
+        case ValueType.DATETIME:
+            result["min_value"], result["max_value"] = _date_bounds(present, column)
+        case ValueType.TEXT:
+            lengths = present.astype(str).str.len()
+            result["min_str_length"] = round(int(lengths.min()) / STRING_LENGTH_MULTIPLE)
+            result["max_str_length"] = round(STRING_LENGTH_MULTIPLE * int(lengths.max()))
+    return result
+
+
+def _date_bounds(present: pd.Series, column: ColumnProfile) -> tuple[object, object]:
+    """Return a DATETIME column's earliest and latest values, written as ``_dates_as_text`` writes them."""
+    earliest, latest = _dates_as_text(pd.Series([present.min(), present.max()]), column)
+    return earliest, latest
+
+
+def _dates_as_text(values: pd.Series, column: ColumnProfile) -> pd.Series:
+    """Return a DATETIME column's values as text: with its pattern (``format_datetimes``), or ISO 8601.
+
+    Times of day, and values with a UTC offset, are written as ``format_datetimes`` writes them. A
+    column with no pattern is written as ISO 8601. Blanks stay blank.
+    """
+    if column.pattern is not None:
+        return format_datetimes(values, column.pattern)
+    return values.map(lambda value: value.isoformat() if pd.notna(value) else None)
+
+
+def _enum_values(values: pd.Series) -> list[object]:
+    """Return every distinct value of ``values`` as a JSON scalar, sorted, with ``None`` for a blank."""
+    counts = values.value_counts(dropna=False)
+    try:
+        ordered = list(counts.index.sort_values())
+    except TypeError:
+        ordered = sorted(counts.index, key=str)
+    return [_handle_enum_value(value) for value in ordered]
 
 
 def relax_numeric_bounds(schema: dict) -> dict:

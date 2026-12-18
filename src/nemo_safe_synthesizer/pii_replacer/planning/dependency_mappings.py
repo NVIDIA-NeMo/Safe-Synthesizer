@@ -70,8 +70,6 @@ def conditioner_columns(plan: PiiReplacementPlan) -> dict[str, EntityType]:
     for spec in plan.columns_to_replace:
         for dependency in spec.depends_on:
             entity_type = dependency.entity_type
-            if entity_type is None:
-                raise ParameterError(f"dependency column {dependency.column_name!r} is missing its entity type")
             prior = columns.get(dependency.column_name)
             if prior is not None and prior is not entity_type:
                 raise ParameterError(
@@ -140,16 +138,14 @@ def validate_data_to_sampler_value_mapping(
     for column_name in plan.data_to_sampler_value_mapping:
         if column_name not in columns:
             raise ParameterError(
-                f"data_to_sampler_value_mapping column {column_name!r} is not used as a dependency "
-                "in the replacement plan"
+                f"data.columns.{column_name}.sampler_values is set, but no replaced column depends on {column_name!r}"
             )
     problems = _mapping_problems(plan, catalog)
     if problems:
         raise ParameterError(
-            f"data_to_sampler_value_mapping does not match the {sampler_name} sampler: {'; '.join(problems)}. "
-            "The plan may have been written for another sampler or locale; change these entries, rerun discovery "
-            "with replace_pii.replacement_plan set to auto_discovery, or set replace_pii.sampler and "
-            "replace_pii.locale to the ones the plan was written for"
+            f"sampler_values in data.columns don't match the {sampler_name} sampler: {'; '.join(problems)}. "
+            "They may have been written for another sampler or locale; change these entries, set sampler_values "
+            "to auto to map them again, or set replace_pii.sampler and data.locale to the ones they were written for"
         )
 
 

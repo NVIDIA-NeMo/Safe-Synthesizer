@@ -272,7 +272,9 @@ class ConfigCheck(PreflightCheck[ConfigView]):
 
     @override
     def _narrow(self, ctx: PreflightContext) -> ConfigView:
-        return ConfigView(config=ctx.config, inference=ctx.inference)
+        return ConfigView(
+            config=ctx.config, inference=ctx.inference, column_names=tuple(str(name) for name in ctx.data.columns)
+        )
 
 
 class DataFrameCheck(PreflightCheck[DataFrameView]):

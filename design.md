@@ -333,9 +333,10 @@ This section records how it is implemented.
 
 Plans and sampler mappings are resolved against the full input. Holdout runs
 next, and only the training split is replaced, so evaluation keeps the original
-training and test data. `ReplacePiiConfig.schema_version` is `3`; an omitted
-version is read as `3`, and the version is written whenever the configuration
-is serialized. v2 `globals` and `steps` are rejected.
+training and test data. The top-level `schema_version` is `4`, continuing the
+earlier `replace_pii.schema_version` (`3`); an omitted version is read as `4`,
+and the version is written whenever the configuration is serialized. v2
+`globals` and `steps` are rejected.
 
 ### Discovery requests
 
@@ -348,12 +349,16 @@ Automatic discovery sends four kinds of LLM request, in this order:
    columns are context only: they are never planned for replacement. The
    grouping column can be replaced; its original values still decide which rows
    share a group.
-2. Patterns. For unprotected columns whose entity type has a pattern syntax,
-   the model proposes a pattern from the profile, entity type, and grammar.
-   Skipped when no column qualifies. Keeping pattern rules out of the type
-   request leaves the model's reasoning for the types.
-3. Dependencies. Safe Synthesizer derives the replacement columns and every
-   permitted dependency candidate from the classifications. This request sees
+2. Patterns. Safe Synthesizer then resolves every column's settings and builds
+   the replacement plan from them, once. For each replaced text column whose
+   entity type has a pattern syntax and that has no pattern, the model proposes
+   one from the profile, entity type, and grammar. Skipped when no column
+   qualifies. Keeping pattern rules out of the type request leaves the model's
+   reasoning for the types.
+3. Dependencies. Safe Synthesizer derives every permitted dependency candidate
+   of the replaced columns whose `depends_on` is `auto` from the resolved entity
+   types; a replaceable column is a candidate only when it is replaced too.
+   Skipped when PII replacement is off. This request sees
    column names, entity types, proposed patterns, and, for each replacement
    column, up to three sample rows of that column and its candidate columns,
    each value limited to 64 characters. Each row shows a different value of the
@@ -382,8 +387,8 @@ server's `Retry-After` delay, or else an exponential, jittered delay capped at
 stop immediately. Retry feedback names the columns or dependency conflicts that
 made the previous response invalid.
 
-A proposed pattern the column cannot use (unclassified or protected column,
-entity type without a pattern syntax, or blank) is ignored. A pattern that
+A proposed pattern the column cannot use (entity type without a pattern syntax,
+or blank) is ignored. A pattern that
 follows its grammar but covers less than 99% of non-null values is dropped with
 a warning and no repair, since a mixed-format column has no single pattern.
 Patterns that break their grammar get up to three focused repair requests; if

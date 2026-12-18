@@ -19,15 +19,16 @@ from typing import Annotated, Any, Literal, TypeVar, cast
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSchema, create_model
 
+from ...config.column_classification import ColumnClassificationParameters
 from ...config.replace_pii import (
     ENTITIES,
     ENTITY_BY_TYPE,
     EXCLUSIVE_DEPENDS_ON_GROUPS,
     DataToSamplerValueMapping,
     EntityType,
-    LLMConfig,
     PiiColumnPlan,
     PiiReplacementPlan,
+    is_columns_to_replace_type,
 )
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
@@ -47,9 +48,8 @@ from .plan_builder import (
     DependencyCandidate,
     apply_dependencies,
     derive_dependency_candidates,
-    plan_from_classifications,
 )
-from .resolver import ColumnProfile, PlanDiscoveryInput, PlanEnhancer
+from .resolver import ColumnProfile, PlanCompletion, PlanDiscoveryInput, PlanEnhancer
 from .validation import column_pattern_issue, column_pattern_syntax_issue, identifier_mask_capacity_issue
 
 __all__ = [
@@ -303,23 +303,12 @@ def _quoted(names: Sequence[str]) -> str:
     return ", ".join(repr(name) for name in names)
 
 
-def _usable_pattern(
-    column_name: str,
-    entity_type: EntityType | None,
-    pattern: str | None,
-    protected_columns: Set[str],
-) -> str | None:
+def _usable_pattern(column_name: str, entity_type: EntityType | None, pattern: str | None) -> str | None:
     """Return the proposed pattern, or ``None`` when NSS could not use it for this column.
 
-    Unclassified columns, protected columns, and entity types without a pattern
-    syntax never take a pattern, so dropping one loses nothing.
+    Entity types without a pattern syntax never take a pattern, so dropping one loses nothing.
     """
-    if (
-        pattern is None
-        or not pattern.strip()
-        or column_name in protected_columns
-        or _pattern_syntax(entity_type) is None
-    ):
+    if pattern is None or not pattern.strip() or _pattern_syntax(entity_type) is None:
         if pattern is not None:
             logger.debug("Ignoring an LLM-proposed pattern the column cannot use", extra={"column": column_name})
         return None
@@ -762,13 +751,12 @@ def _raise_if_invalid_output_exhausted(purpose: str, attempt: int) -> None:
 
 
 class LLMPlanEnhancer(PlanEnhancer):
-    """Discover plans and sampler mappings through bounded structured requests.
+    """Classify columns, complete replacement plans and map sampler values through bounded structured requests.
 
-    Pass one classifies every column's entity type and optional pattern. NSS
-    then derives replacement membership and all permitted dependency
-    candidates deterministically, and pass two only selects useful candidate
-    IDs. Invalid optional patterns get focused repair requests. A separate
-    request maps dependency values to sampler values on demand.
+    ``classify`` asks for entity types only. Once NSS has resolved the column settings and built
+    the replacement plan from them, ``complete_plan`` asks for the patterns the plan lacks, repairs
+    a proposed pattern that doesn't fit the data, and selects dependencies among the candidates
+    NSS derives. A separate request maps dependency values to sampler values on demand.
 
     Args:
         config: Persisted LLM behavior.
@@ -788,7 +776,7 @@ class LLMPlanEnhancer(PlanEnhancer):
 
     def __init__(
         self,
-        config: LLMConfig,
+        config: ColumnClassificationParameters,
         *,
         settings: InferenceSettings | None = None,
         transport: LLMTransport | None = None,
@@ -798,33 +786,75 @@ class LLMPlanEnhancer(PlanEnhancer):
         self._transport = transport or OpenAICompatibleTransport(self.settings)
         self._sleep = sleep
 
-    def enhance(
-        self,
-        discovery_input: PlanDiscoveryInput,
-        baseline: PiiReplacementPlan,
-    ) -> PiiReplacementPlan:
-        """Return a semantically classified, deterministically assembled plan.
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+        """Return the entity type of each column in ``discovery_input.classify``, or None for no known entity."""
+        batches = _profile_batches(discovery_input.profiles_to_classify)
+        if not batches:
+            return {}
+        classify = partial(self._classify_batch, discovery_input)
+        return {
+            name: entity_type for batch in self._map_batches(classify, batches) for name, entity_type in batch.items()
+        }
 
-        ``baseline`` is not sent to the model. The heuristic discoverer returns an empty plan, and a hint that always
-        says nothing reads as a negative signal, so prompts carry no heuristic classifications or dependency choices.
+    def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+        """Return ``completion.plan`` with proposed patterns and selected dependencies.
+
+        Each column in ``completion.propose_patterns`` gets a proposed pattern, repaired or dropped
+        when it doesn't fit the data, before dependency selection, so selection sees each target's
+        final pattern. Each target in ``completion.select_dependencies`` gets dependencies chosen
+        among the candidates its entity type allows; a column may depend on a replaceable column
+        only if that column is replaced too.
         """
-        classifications = self._classify_columns(discovery_input)
-        expected_columns = {profile.column_name for profile in discovery_input.column_profiles}
-        plan = plan_from_classifications(
-            classifications,
-            expected_columns=expected_columns,
-            protected_columns=discovery_input.protected_columns,
+        plan = self._with_proposed_patterns(completion)
+        if not completion.select_dependencies:
+            return plan
+        classifications = [
+            ColumnClassification(column_name=name, entity_type=entity_type)
+            for name, entity_type in completion.entity_types.items()
+        ]
+        targets = {spec.column_name for spec in plan.columns_to_replace}
+        candidates = [
+            candidate
+            for candidate in derive_dependency_candidates(
+                classifications, expected_columns=set(completion.entity_types)
+            )
+            if candidate.target_column in completion.select_dependencies
+            and (
+                not is_columns_to_replace_type(completion.entity_types[candidate.source_column])
+                or candidate.source_column in targets
+            )
+        ]
+        if not candidates:
+            return plan
+        return self._select_dependencies(plan, candidates, classifications, completion.dataframe)
+
+    def _with_proposed_patterns(self, completion: PlanCompletion) -> PiiReplacementPlan:
+        """Return the plan with a proposed pattern for each column in ``propose_patterns``, repaired to fit the data."""
+        plan = completion.plan
+        wanted = {name: completion.entity_types[name] for name in completion.propose_patterns}
+        if not wanted:
+            return plan
+        batches = _profile_batches(completion.column_profiles)
+        propose = partial(self._propose_patterns, entity_types=wanted)
+        patterns = {name: pattern for batch in self._map_batches(propose, batches) for name, pattern in batch.items()}
+        proposed = plan.model_copy(
+            update={
+                "columns_to_replace": [
+                    spec.model_copy(
+                        update={
+                            "pattern": _usable_pattern(
+                                spec.column_name, spec.entity_type, patterns.get(spec.column_name)
+                            )
+                        }
+                    )
+                    if spec.column_name in wanted
+                    else spec
+                    for spec in plan.columns_to_replace
+                ]
+            }
         )
-        # Repair first so dependency selection sees each target's final pattern.
-        plan = self._repair_invalid_patterns(discovery_input, plan)
-        candidates = derive_dependency_candidates(
-            classifications,
-            expected_columns=expected_columns,
-            protected_columns=discovery_input.protected_columns,
-        )
-        if candidates:
-            plan = self._select_dependencies(plan, candidates, classifications, discovery_input.dataframe)
-        return plan
+        profiles = {profile.column_name: profile for profile in completion.column_profiles}
+        return self._repair_invalid_patterns(completion.dataframe, profiles, proposed)
 
     def discover_data_to_sampler_value_mapping(
         self,
@@ -892,13 +922,6 @@ class LLMPlanEnhancer(PlanEnhancer):
             parse=parse,
         )
 
-    def _classify_columns(self, discovery_input: PlanDiscoveryInput) -> list[ColumnClassification]:
-        batches = _profile_batches(discovery_input.column_profiles)
-        if not batches:
-            return []
-        classify = partial(self._classify_batch, discovery_input)
-        return [classification for batch in self._map_batches(classify, batches) for classification in batch]
-
     def _map_batches(self, request: Callable[[BatchT], ResultT], batches: Sequence[BatchT]) -> list[ResultT]:
         """Run one request per batch, concurrently up to ``max_workers``, preserving batch order."""
         if len(batches) == 1:
@@ -915,10 +938,9 @@ class LLMPlanEnhancer(PlanEnhancer):
         self,
         discovery_input: PlanDiscoveryInput,
         batch: list[dict[str, object]],
-    ) -> list[ColumnClassification]:
-        """Classify a batch's entity types, then ask for patterns of the columns whose type takes one."""
+    ) -> dict[str, EntityType | None]:
+        """Return the entity type of each column in the batch."""
         expected = [str(profile["column_name"]) for profile in batch]
-        protected = discovery_input.protected_columns.intersection(expected)
 
         def parse_types(response: _ClassificationResponse) -> dict[str, EntityType | None]:
             actual = _submitted_names(expected, [item.column_name for item in response.classifications])
@@ -926,37 +948,26 @@ class LLMPlanEnhancer(PlanEnhancer):
                 raise _RejectedResponseError(issue)
             return {name: item.entity_type for name, item in zip(actual, response.classifications)}
 
-        entity_types = self._request_structured(
+        return self._request_structured(
             purpose="PII column classification",
             messages=_classification_messages(discovery_input, batch),
             response_model=_ClassificationResponse,
             parse=parse_types,
         )
-        patterns = self._propose_patterns(batch, entity_types, protected)
-        return [
-            ColumnClassification(
-                column_name=name,
-                entity_type=entity_types[name],
-                pattern=_usable_pattern(name, entity_types[name], patterns.get(name), protected),
-            )
-            for name in expected
-        ]
 
     def _propose_patterns(
         self,
         batch: Sequence[Mapping[str, object]],
         entity_types: Mapping[str, EntityType | None],
-        protected: Set[str],
     ) -> dict[str, str | None]:
-        """Return proposed patterns for unprotected columns whose entity type has a pattern syntax.
+        """Return proposed patterns for the batch's columns whose entity type has a pattern syntax.
 
         No request is made when no column in the batch can take a pattern.
         """
         columns = [
             {**profile, "entity_type": entity_type.value, "pattern_syntax": syntax}
             for profile in batch
-            if (name := str(profile["column_name"])) not in protected
-            and (entity_type := entity_types[name]) is not None
+            if (entity_type := entity_types[str(profile["column_name"])]) is not None
             and (syntax := _pattern_syntax(entity_type)) is not None
         ]
         if not columns:
@@ -1082,13 +1093,20 @@ class LLMPlanEnhancer(PlanEnhancer):
 
     def _repair_invalid_patterns(
         self,
-        discovery_input: PlanDiscoveryInput,
+        dataframe: pd.DataFrame,
+        profiles: Mapping[str, ColumnProfile],
         plan: PiiReplacementPlan,
     ) -> PiiReplacementPlan:
-        dataframe = discovery_input.dataframe
-        profiles = {profile.column_name: profile for profile in discovery_input.column_profiles}
+        """Repair or drop each proposed pattern, of the columns in ``profiles``, that doesn't fit the data.
+
+        Any other pattern, such as one the user set, is checked against the data by plan validation, never
+        rewritten.
+        """
         repaired_specs: list[PiiColumnPlan] = []
         for spec in plan.columns_to_replace:
+            if spec.column_name not in profiles or spec.pattern is None:
+                repaired_specs.append(spec)
+                continue
             issue = column_pattern_issue(dataframe, spec) or identifier_mask_capacity_issue(dataframe, spec)
             if issue is None:
                 repaired_specs.append(spec)

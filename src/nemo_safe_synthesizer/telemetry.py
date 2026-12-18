@@ -284,9 +284,10 @@ class NSSTrainingAndGenerationEvent(BaseModel):
         default="undefined",
         serialization_alias="piiPlanSource",
         description=(
-            "How the PII replacement plan was supplied: 'auto_discovery', or 'provided' for an inline plan or "
-            "plan file. 'undefined' when PII replacement is disabled, or when the run loaded a saved config "
-            "(such as 'run generate') and did not plan."
+            "Who decided the replaced columns' entity types: 'auto_discovery' when LLM classification decided "
+            "some, or 'provided' when data.columns and rule-based classification decided them all. 'undefined' "
+            "when PII replacement is disabled, or when the run loaded a saved config (such as 'run generate') "
+            "and did not classify."
         ),
     )
     pii_replaced_columns_bucket: str = Field(

@@ -16,10 +16,10 @@ from nemo_safe_synthesizer.config import (
     GenerateParameters,
     PreflightParameters,
     SafeSynthesizerParameters,
-    TimeSeriesParameters,
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.configurator.parameters import Parameters
+from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.sdk.config_builder import ConfigBuilder
 
@@ -32,8 +32,8 @@ from nemo_safe_synthesizer.sdk.config_builder import ConfigBuilder
         pytest.param("with_train", TrainingHyperparams, {"batch_size": 4}, "batch_size", 4, id="train"),
         pytest.param("with_generate", GenerateParameters, {"num_records": 12}, "num_records", 12, id="generate"),
         pytest.param(
-            "with_time_series",
-            TimeSeriesParameters,
+            "with_data",
+            DataParameters,
             {"is_timeseries": True, "timestamp_interval_seconds": 60},
             "is_timeseries",
             True,
@@ -67,17 +67,28 @@ def test_builder_methods_accept_typed_and_mapping_sources(
         "with_data": "_data_config",
         "with_train": "_training_config",
         "with_generate": "_generation_config",
-        "with_time_series": "_time_series_config",
         "with_differential_privacy": "_privacy_config",
         "with_evaluate": "_evaluation_config",
     }[method_name]
+    section = builder
+    for name in section_name.split("."):
+        section = getattr(section, name)
 
-    assert getattr(getattr(builder, section_name), field) == expected
+    assert getattr(section, field) == expected
+
+
+def test_with_column_classification_sets_the_section():
+    builder = ConfigBuilder().with_column_classification(use_llm=False, max_workers=2)
+    builder.with_data_source(pd.DataFrame({"value": [1, 2]})).resolve()
+
+    assert builder._nss_config is not None
+    assert builder._nss_config.column_classification.use_llm is False
+    assert builder._nss_config.column_classification.max_workers == 2
 
 
 @pytest.mark.parametrize(
     "method_name",
-    ["with_data", "with_train", "with_generate", "with_time_series", "with_differential_privacy", "with_evaluate"],
+    ["with_data", "with_train", "with_generate", "with_differential_privacy", "with_evaluate"],
 )
 def test_builder_methods_reject_wrong_typed_model(method_name: str):
     wrong = GenerateParameters() if method_name != "with_generate" else DataParameters()
@@ -172,12 +183,12 @@ def test_with_generate_keeps_the_rest_of_the_loaded_section(
 
 
 def test_with_replace_pii_keywords_keep_the_rest_of_the_loaded_section():
-    config = SafeSynthesizerParameters.from_config_source({"replace_pii": {"locale": "fr_FR"}})
+    config = SafeSynthesizerParameters.from_config_source({"replace_pii": {"sampler": {"backend": "faker"}}})
 
     builder = ConfigBuilder(config).with_replace_pii(seed=7)
 
     assert builder._replace_pii_config is not None
-    assert builder._replace_pii_config.locale == "fr_FR"
+    assert builder._replace_pii_config.sampler.backend == "faker"
     assert builder._replace_pii_config.seed == 7
 
 
@@ -186,7 +197,7 @@ def test_with_replace_pii_keywords_after_disabling_start_from_the_defaults():
 
     assert builder._replace_pii_config is not None
     assert builder._replace_pii_config.seed == 7
-    assert builder._replace_pii_config.locale == "en_US"
+    assert builder._replace_pii_config.sampler.backend == "nemotron-personas"
 
 
 def test_with_replace_pii_can_be_disabled():
@@ -218,14 +229,14 @@ def test_resolve_runs_top_level_validation_for_direct_typed_assembly():
 
 
 def test_resolved_config_is_independent_of_mapping_source():
-    entities = ["email"]
-    source = {"pii_replay_entities": entities}
+    columns = ["email"]
+    source = {"mia_excluded_columns": columns}
 
     builder = ConfigBuilder().with_data_source(pd.DataFrame({"value": [1]})).with_evaluate(config=source).resolve()
-    entities.append("phone_number")
+    columns.append("phone_number")
 
     assert builder._nss_config is not None
-    assert builder._nss_config.evaluation.pii_replay_entities == ["email"]
+    assert builder._nss_config.evaluation.mia_excluded_columns == ["email"]
 
 
 def test_resolve_preserves_preflight_from_existing_config():
@@ -255,6 +266,8 @@ def test_typed_file_paths_are_read_with_their_own_reader(tmp_path, file_name, wr
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["visits"].tolist() == [3, 4]
+    # JSON is read without type guessing too, so the ZIP code keeps its leading zero in every format.
+    assert builder._data_source["zip"].tolist() == ["02054", "10001"]
     assert builder._data_source_csv is None
 
 
@@ -291,43 +304,98 @@ def test_typed_file_extensions_ignore_letter_case(tmp_path):
     assert builder._data_source["zip"].tolist() == ["02054"]
 
 
-def test_csv_decimal_and_thousands_options_read_numbers(tmp_path):
+def test_csv_numbers_with_a_decimal_comma_read_through_the_locale(tmp_path):
     path = tmp_path / "prices.csv"
     path.write_text("price;qty\n1,5;1.000\n2,25;20\n")
-    builder = ConfigBuilder().with_data_source(str(path))
+    builder = ConfigBuilder().with_data_source(CsvSource.load(str(path), {"sep": ";"})).with_data(locale="de_DE")
 
-    builder._resolve_datasource(sep=";", decimal=",", thousands=".")
+    builder.resolve()
 
+    assert builder._data_source is not None
+    assert _converted(builder)["price"].tolist() == [1.5, 2.25]
+    assert _converted(builder)["qty"].tolist() == [1000, 20]
+
+
+def _converted(builder: ConfigBuilder) -> pd.DataFrame:
+    """Return the builder's input as value type detection converted it."""
     assert isinstance(builder._data_source, pd.DataFrame)
-    assert builder._data_source["price"].tolist() == [1.5, 2.25]
-    assert builder._data_source["qty"].tolist() == [1000, 20]
+    return builder._data_source
 
 
-def test_profile_timestamp_format_survives_a_config_rebuild(tmp_path):
+def test_with_data_columns_merges_into_the_current_settings_field_by_field():
+    builder = ConfigBuilder().with_data(columns={"a": {"entity_type": "email"}, "b": {"replace": False}})
+
+    builder.with_data(columns={"a": {"replace": True}})
+
+    columns = builder._data_config.columns
+    assert (columns["a"].entity_type, columns["a"].replace) == ("email", True)
+    assert columns["b"].replace is False
+    assert builder._user_column_settings == columns
+
+
+def test_a_changed_value_type_reads_the_csv_again_from_its_text(tmp_path):
+    path = tmp_path / "codes.csv"
+    path.write_text("code\n123\n456\n")
+    builder = ConfigBuilder().with_data_source(str(path))
+    builder.resolve()
+    assert _converted(builder)["code"].tolist() == [123, 456]
+
+    builder.with_data(columns={"code": {"value_type": "text"}}).resolve()
+
+    assert _converted(builder)["code"].tolist() == ["123", "456"]
+
+
+def test_a_changed_value_type_converts_the_dataframe_as_given_again():
+    builder = ConfigBuilder().with_data_source(pd.DataFrame({"code": ["123", "456"]}))
+    builder.with_data(columns={"code": {"value_type": "text"}}).resolve()
+    assert _converted(builder)["code"].tolist() == ["123", "456"]
+
+    builder.with_data(columns={"code": {"value_type": "integer"}}).resolve()
+
+    assert _converted(builder)["code"].tolist() == [123, 456]
+
+
+def test_a_changed_locale_reads_the_input_again_and_unchanged_settings_reuse_it():
+    builder = ConfigBuilder().with_data_source(pd.DataFrame({"amount": ["1.234,5", "2,5"]}))
+    builder.with_data(locale="en_US").resolve()
+    assert _converted(builder)["amount"].tolist() == ["1.234,5", "2,5"]
+
+    builder.with_data(locale="de_DE").resolve()
+    converted = _converted(builder)
+    builder.resolve()
+
+    assert converted["amount"].tolist() == [1234.5, 2.5]
+    assert builder._data_source is converted
+
+
+def test_resolved_column_settings_survive_a_config_rebuild(tmp_path):
     from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
     dataframe = pd.DataFrame({"day": ["01/02/2024", "13/02/2024", "14/02/2024"], "value": ["1", "2", "3"]})
     builder = (
         SafeSynthesizer(save_path=tmp_path)
         .with_data_source(dataframe)
-        .with_time_series(is_timeseries=True, timestamp_column="day")
+        .with_data(is_timeseries=True, order_training_examples_by="day")
+        .with_column_classification(use_llm=False)
+        .with_replace_pii(enable=False)
     )
-    builder.resolve()
-    builder._use_profile_timestamp_format()
+    builder.plan_columns()
 
-    # PII planning calls resolve() again, which rebuilds the config from its sections.
+    # Later steps call resolve() again, which rebuilds the config from its sections.
     builder.resolve()
 
     assert builder._nss_config is not None
-    assert builder._nss_config.time_series.timestamp_format == "%d/%m/%Y"
+    day = builder._nss_config.data.columns["day"]
+    assert (day.value_type, day.pattern) == ("datetime", "%d/%m/%Y")
+    assert builder._nss_config.data.timestamp_column == "day"
 
 
 def test_csv_na_filter_false_keeps_empty_cells_as_values(tmp_path):
     path = tmp_path / "notes.csv"
     path.write_text("note,n\nhello,1\n,2\n")
-    builder = ConfigBuilder().with_data_source(str(path))
+    builder = ConfigBuilder().with_data_source(CsvSource.load(str(path), {"na_filter": False}))
 
-    builder._resolve_datasource(na_filter=False)
+    builder._resolve_datasource()
 
     assert isinstance(builder._data_source, pd.DataFrame)
     assert builder._data_source["note"].tolist() == ["hello", ""]

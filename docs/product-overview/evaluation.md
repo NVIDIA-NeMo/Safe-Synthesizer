@@ -52,9 +52,9 @@ The first three metrics apply to numeric and categorical columns; the last two a
 
 Each column's type is decided once, before the data is split. Generation and evaluation both read it, so the training and synthetic copies of a column are always treated alike.
 
-- Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced. Otherwise, replaced columns, unique identifiers, free text, and empty columns never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
+- Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced or it's the time-series timestamp column. Otherwise, replaced columns, unique identifiers, free text, empty columns, and the time-series timestamp column never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - Numeric: other whole-number and decimal columns. The metrics compare histograms.
-- Free text: text columns that the PII replacement plan marks as free text, or whose values average more than two spaces. The text metrics score them. *Changes in #867.*
+- Free text: text columns whose entity type is `free_text`. The text metrics score them. *Changes in #867.*
 
 By default, the quality metrics don't score:
 
@@ -63,7 +63,7 @@ By default, the quality metrics don't score:
 - other text columns, such as names, codes, and short labels with too many distinct values to be categorical; *Changes in #867.*
 - date and time columns that aren't categorical.
 
-The privacy metrics still use these columns. Without PII replacement, no column is marked as an identifier, so a column of numeric IDs is scored as numeric. *Changes in #865.*
+The privacy metrics still use these columns.
 
 ### Column Correlation Stability
 
@@ -121,7 +121,7 @@ You should expect some PII replay, and it is often not a cause for concern. We t
 
 ## Time-Series Metrics (beta)
 
-Time-series metrics compare the temporal properties of synthetic and training sequences. They run by default when `time_series.is_timeseries` is true and appear in a Time-Series Metrics panel in the Synthetic Quality section of the report. Their scores do not yet contribute to the overall Synthetic Quality Score (SQS) calculation. Set `evaluation.time_series.enabled: false` to skip them.
+Time-series metrics compare the temporal properties of synthetic and training sequences. They run by default when `data.is_timeseries` is true and appear in a Time-Series Metrics panel in the Synthetic Quality section of the report. Their scores do not yet contribute to the overall Synthetic Quality Score (SQS) calculation. Set `evaluation.time_series.enabled: false` to skip them.
 
 Each time-series metric measures one specific temporal property, and not every property matters for every use case. Before treating a low score as a sign that a run or its synthetic data is bad, review what the metric measures and consider whether that property matters for how you plan to use the data. A low score on one metric can coexist with values, distributions, and column relationships that match well. In the end, how well the synthetic data performs in its intended use case is the final measure of its quality.
 
