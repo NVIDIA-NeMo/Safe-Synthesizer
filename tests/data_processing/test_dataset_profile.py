@@ -635,7 +635,7 @@ class TestProfileShape:
         column = profile["c"]
         assert (column.entity_type, column.categorical, column.evaluate_quality) == (EntityType.OTHER, False, True)
 
-    def test_stored_form_leaves_out_counts_and_holds_json(self) -> None:
+    def test_stored_form_leaves_out_only_the_counts(self) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
         changed = profile.model_copy(
             update={
@@ -648,8 +648,8 @@ class TestProfileShape:
         )
         (stored,) = changed.stored_form().values()
         column = json.loads(stored)["columns"][0]
-        assert set(column) == set(ColumnProfile.model_fields) - {"stats", "holds_json"}
-        assert (column["entity_type"], column["categorical"]) == ("gender", True)
+        assert set(column) == set(ColumnProfile.model_fields) - {"stats"}
+        assert (column["entity_type"], column["categorical"], column["holds_json"]) == ("gender", True, True)
 
 
 @pytest.mark.unit

@@ -287,8 +287,8 @@ class ColumnProfile(BaseModel):
         default=False,
         description=(
             "Whether the column is TEXT and every non-blank value is a JSON array or object, such as a JSONL "
-            "column of lists or a CSV column of JSON text. Set by value type detection and not saved with the "
-            "run, since only steps before the save read it: quality scoring and classification, in later PRs."
+            "column of lists or a CSV column of JSON text. Set by value type detection and saved with the run, "
+            "so a resumed run's evaluation gives the same reason for skipping the column."
         ),
     )
     stats: ColumnStats | None = Field(
@@ -405,10 +405,10 @@ class DatasetProfile(BaseModel):
     def stored_form(self) -> dict[bytes, bytes]:
         """Return the profile as Parquet schema metadata for ``write_parquet``, saved with the training split.
 
-        Every field is saved but each column's counts (``stats``) and ``holds_json``, which only
-        steps before the save read; see ``read_saved_profile``.
+        Every field is saved but each column's counts (``stats``), which only classification reads,
+        before the save; see ``read_saved_profile``.
         """
-        stored = self.model_dump(mode="json", exclude={"columns": {"__all__": {"stats", "holds_json"}}})
+        stored = self.model_dump(mode="json", exclude={"columns": {"__all__": {"stats"}}})
         return {PROFILE_METADATA_KEY: json.dumps(stored).encode()}
 
 
@@ -420,8 +420,8 @@ def read_saved_profile(path: Path) -> DatasetProfile | None:
     """Rebuild the dataset profile of a saved run from its training split.
 
     The profile is the one the run decided, entity types and flags included, as
-    ``DatasetProfile.stored_form`` saved it. It has no counts or ``holds_json``, which only
-    classification and the column flags read, and those run before a run is saved.
+    ``DatasetProfile.stored_form`` saved it. It has no counts, which only classification reads,
+    and classification runs before a run is saved.
 
     Args:
         path: The run's ``training.parquet``.
