@@ -23,7 +23,6 @@ from transformers import PreTrainedTokenizer
 from .. import utils
 from ..config.parameters import SafeSynthesizerParameters
 from ..data_processing.dataset_profile import format_datetimes
-from ..data_processing.parquet_io import dataset_to_pandas
 from ..data_processing.record_utils import extract_records_from_jsonl_string, records_to_jsonl
 from ..data_processing.stats import (
     RunningStatistics,
@@ -88,6 +87,17 @@ def _get_max_tokens_action(rope_scaling_factor: float | None) -> str:
             "group_training_examples_by parameter."
         )
         return max_tokens_action
+
+
+def _group_column(dataset: Dataset, group_by: str) -> pd.Series:
+    """Read only the group column of ``dataset`` into pandas, for a grouped split.
+
+    Raises:
+        ParameterError: If ``group_by`` is not a column of ``dataset``.
+    """
+    if group_by not in dataset.column_names:
+        raise ParameterError(f"Group by column '{group_by}' not found in input dataset columns.")
+    return dataset.select_columns([group_by]).with_format("pandas")[group_by]
 
 
 def _maybe_add_row_indices(dataset: Dataset | None, column: str) -> Dataset | None:
@@ -466,12 +476,10 @@ class TrainingExampleAssembler(ABC):
     def _apply_train_test_split(self, dataset: Dataset) -> None:
         """Split the dataset into training and test sets."""
         if self.test_size is not None and self.test_size > 0:
-            training_df, test_df = naive_train_test_split(
-                dataset_to_pandas(dataset), test_size=self.test_size, random_state=self.seed
-            )
-            self.training_dataset = Dataset.from_pandas(training_df)
-            assert test_df is not None
-            self.validation_dataset = Dataset.from_pandas(test_df)
+            training, test = naive_train_test_split(len(dataset), test_size=self.test_size, random_state=self.seed)
+            self.training_dataset = dataset.select(training)
+            assert test is not None
+            self.validation_dataset = dataset.select(test)
             self.validation_dataset.info.description += "is_val"
 
         else:
@@ -1016,28 +1024,20 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
             self.validation_dataset = None
             return
 
-        group_column = self.group_by_column
-        subset = dataset.select_columns([group_column]).to_pandas().copy()
-        subset["__record_idx__"] = range(len(subset))
-        training_df, test_df = grouped_train_test_split(
-            subset,
-            group_by=group_column,
-            test_size=self.test_size,
-            random_state=self.seed,
+        training, test = grouped_train_test_split(
+            _group_column(dataset, self.group_by_column), test_size=self.test_size, random_state=self.seed
         )
 
-        train_indices = training_df["__record_idx__"].tolist()
-        training_dataset = dataset.select(train_indices).flatten_indices()
+        training_dataset = dataset.select(training).flatten_indices()
         # Re-sort needed: GroupShuffleSplit shuffles indices, losing chronological order
         training_dataset = self._sort_dataset_by_group_and_order(training_dataset)
         self.training_dataset = _maybe_add_row_indices(training_dataset, self._ROW_INDEX_COLUMN)
 
-        if test_df is None or len(test_df) == 0:
+        if test is None:
             self.validation_dataset = None
             return
 
-        test_indices = test_df["__record_idx__"].tolist()
-        validation_dataset = dataset.select(test_indices).flatten_indices()
+        validation_dataset = dataset.select(test).flatten_indices()
         # Re-sort needed: GroupShuffleSplit shuffles indices, losing chronological order
         validation_dataset = self._sort_dataset_by_group_and_order(validation_dataset)
         validation_dataset.info.description += "is_val"
@@ -1308,25 +1308,19 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         if keep_columns:
             required_columns = list(set(required_columns + keep_columns))
 
-        # We need to split the dataset first so that the grouping column is still present when we invoke
-        # `utils.grouped_train_test_split`. After the split we tokenize and perform the (potentially expensive) grouping step independently for
-        # train and test.
+        # Split first, while the grouping column is still present. After the split we tokenize and perform
+        # the (potentially expensive) grouping step independently for train and test.
+        test_raw: Dataset | None = None
         if test_size is not None and test_size > 0:
-            df_dataset = dataset_to_pandas(dataset)
-            assert isinstance(df_dataset, pd.DataFrame)
-            train_raw, test_raw = grouped_train_test_split(
-                df_dataset,
-                group_by=self.group_by[0],
-                test_size=test_size,
-                random_state=seed,
+            training, test = grouped_train_test_split(
+                _group_column(dataset, self.group_by[0]), test_size=test_size, random_state=seed
             )
-            train_raw = Dataset.from_pandas(train_raw)
-            if isinstance(test_raw, pd.DataFrame):
-                test_raw = Dataset.from_pandas(test_raw)
+            train_raw = dataset.select(training)
+            if test is not None:
+                test_raw = dataset.select(test)
                 test_raw.info.description += "is_val"
         else:
             train_raw = dataset
-            test_raw = None
 
         super().__init__(
             dataset=train_raw,
