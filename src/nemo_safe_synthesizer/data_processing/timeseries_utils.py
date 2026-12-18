@@ -24,8 +24,6 @@ def stable_sort_within_groups(
     data: pd.DataFrame,
     group_column: str,
     order_column: str | None,
-    *,
-    normalized_order: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Sort groups deterministically while retaining source position as the final tie-breaker."""
     working = data.copy()
@@ -38,14 +36,8 @@ def stable_sort_within_groups(
     working[source_position_column] = range(len(working))
     temporary_columns.append(source_position_column)
 
-    sort_order_column = order_column
-    if normalized_order is not None:
-        sort_order_column = unused_column_name("__nss_source_order", list(working.columns))
-        working[sort_order_column] = normalized_order
-        temporary_columns.append(sort_order_column)
-
     sort_columns = [group_column]
-    if sort_order_column is not None and sort_order_column != group_column:
-        sort_columns.append(sort_order_column)
+    if order_column is not None and order_column != group_column:
+        sort_columns.append(order_column)
     sort_columns.append(source_position_column)
     return working.sort_values(sort_columns, kind="mergesort").drop(columns=temporary_columns).reset_index(drop=True)

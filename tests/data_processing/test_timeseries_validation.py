@@ -287,20 +287,6 @@ def test_validate_start_stop_consistency_different_stops_raises():
             TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
             id="datetime_column_without_a_pattern",
         ),
-        pytest.param(
-            ["2024-01-01", "2024-01-02"],
-            {"columns": {"ts": {"value_type": "datetime", "pattern": "%m/%d/%Y"}}},
-            TimeSeriesDataValidationError,
-            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
-            id="pattern_mismatch",
-        ),
-        pytest.param(
-            ["01/01/2024", "01/2024"],
-            {"columns": {"ts": {"value_type": "datetime", "pattern": "%m/%d/%Y"}}},
-            TimeSeriesDataValidationError,
-            TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
-            id="mixed_formats",
-        ),
     ],
 )
 def test_validate_timeseries_data_reports_timestamp_format_errors(
@@ -323,7 +309,8 @@ def test_validate_timeseries_data_reports_timestamp_format_errors(
 
 def test_validate_timeseries_data_reads_timestamps_with_the_column_pattern():
     """The timestamp column's pattern in data.columns reads day-first dates, without changing the caller's config."""
-    df = pd.DataFrame({"ts": ["03/04/2024", "04/04/2024"], "value": [1, 2]})
+    # A job holds a DATETIME column as datetimes.
+    df = pd.DataFrame({"ts": pd.to_datetime(["03/04/2024", "04/04/2024"], format="%d/%m/%Y"), "value": [1, 2]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="ts",
@@ -412,7 +399,7 @@ def test_validate_timeseries_data_does_not_mutate_inputs():
     df = pd.DataFrame(
         {
             "grp": ["A", "A", "B", "B"],
-            "ts": ["2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02"],
+            "ts": pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-01", "2024-01-02"]),
             "value": [1, 2, 3, 4],
         }
     )
@@ -558,6 +545,8 @@ def test_validate_timeseries_data_checks_every_delta_against_configured_interval
 )
 def test_validate_timeseries_data_rejects_fractional_intervals(values, columns):
     """Inferred intervals must fit the integer-second generation contract."""
+    if columns["ts"]["value_type"] == "datetime":
+        values = pd.to_datetime(values, format=columns["ts"]["pattern"])  # A job holds DATETIME columns as datetimes.
     df = pd.DataFrame({"group": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,

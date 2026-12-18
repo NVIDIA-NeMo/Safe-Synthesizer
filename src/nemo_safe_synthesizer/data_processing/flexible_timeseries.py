@@ -10,7 +10,6 @@ import pandas as pd
 from ..config.parameters import SafeSynthesizerParameters
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..llm.metadata import FlexibleTimeseriesMetadata
-from .actions.dates import strptime_pattern
 from .dataset_profile import format_datetimes
 from .timeseries_utils import stable_sort_within_groups, unused_column_name
 from .validation import (
@@ -113,30 +112,11 @@ def prepare_flexible_timeseries_data(
     else:
         check_groupby_column(working, group_column)
 
-    order_column = _source_order_column(working, config)
-    normalized_order = None
-    timestamps_are_datetimes = data_config.timestamp_column in working.columns and pd.api.types.is_datetime64_any_dtype(
-        working[data_config.timestamp_column]
-    )
-    if (
-        order_column is not None
-        and order_column == data_config.timestamp_column
-        and source_timestamp_format != "elapsed_seconds"
-        and not timestamps_are_datetimes
-    ):
-        normalized_order = pd.to_datetime(
-            working[order_column],
-            format=strptime_pattern(source_timestamp_format),
-        )
-    working = stable_sort_within_groups(
-        working,
-        group_column,
-        order_column,
-        normalized_order=normalized_order,
-    )
-    if timestamps_are_datetimes:
+    # A job keeps a DATETIME timestamp column as datetimes, so it sorts by date as it is.
+    working = stable_sort_within_groups(working, group_column, _source_order_column(working, config))
+    timestamp_column = data_config.timestamp_column
+    if timestamp_column in working.columns and pd.api.types.is_datetime64_any_dtype(working[timestamp_column]):
         # Training writes the source timestamps as text, as the input wrote them.
-        timestamp_column = data_config.timestamp_column
         working[timestamp_column] = format_datetimes(working[timestamp_column], source_timestamp_format)
 
     _assign_sequence_controls(working, group_column, metadata)

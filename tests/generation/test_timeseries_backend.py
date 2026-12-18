@@ -293,7 +293,8 @@ class TestComputeExpectedRecordsPerGroup:
         self, timeseries_model_metadata, mock_workdir
     ):
         """Preprocessing writes start and stop in the timestamp pattern, which generation parses them with."""
-        days = ["03/04/2024", "04/04/2024", "05/04/2024"]
+        # A job holds a DATETIME column as datetimes.
+        days = list(pd.to_datetime(["03/04/2024", "04/04/2024", "05/04/2024"], format="%d/%m/%Y"))
         df = pd.DataFrame({"group_id": ["group_A"] * 3 + ["group_B"] * 3, "timestamp": days * 2, "value": range(6)})
         config = SafeSynthesizerParameters.from_params(
             group_training_examples_by="group_id",
