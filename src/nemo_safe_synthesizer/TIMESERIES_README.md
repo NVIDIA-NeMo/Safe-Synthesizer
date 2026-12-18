@@ -231,7 +231,7 @@ The `SequentialExampleAssembler` in `src/nemo_safe_synthesizer/data_processing/a
    - Training records are not copied into production generation prompts.
 
 6. Train/Test Split
-   - Split is done by group boundaries using `grouped_train_test_split`.
+   - Split is done by group boundaries using `grouped_train_test_split`, which reads only the group column and returns row positions; the dataset is then split with `Dataset.select`.
    - Entire groups go to train OR validation, never split across.
    - Re-sort after split since GroupShuffleSplit shuffles indices.
    - Row indices are added to detect dataset restart boundaries.

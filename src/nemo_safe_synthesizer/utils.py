@@ -15,21 +15,14 @@ import os
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
-from pandas import DataFrame
 from typing_extensions import TypeIs
 
 from .data_processing.stats import Statistics
 from .observability import get_logger
-
-if TYPE_CHECKING:
-    # Annotation-only. Imported here to keep the CLI import chain free of
-    # `datasets` (which pulls huggingface_hub, caching HF_HUB_OFFLINE at import
-    # time). See cli.utils._propagate_runtime_settings_to_env.
-    from datasets import Dataset
 
 logger = get_logger(__name__)
 
@@ -184,39 +177,6 @@ def time_function(func: Callable[..., Any]) -> Callable[..., Any]:
         return result
 
     return time_closure
-
-
-def grouped_train_test_split(
-    dataset: Dataset,
-    test_size: float,
-    group_by: str,
-    seed: int | None = None,
-) -> tuple[DataFrame, DataFrame | None]:
-    """Split a HuggingFace Dataset preserving group membership.
-
-    Currently unused. Converts the dataset to a pandas ``DataFrame`` and
-    delegates to ``holdout.grouped_train_test_split``.
-
-    Args:
-        dataset: The HuggingFace ``Dataset`` to split.
-        test_size: Fraction of groups to hold out, in ``(0, 1)``.
-        group_by: Column name defining groups.
-        seed: Random state for reproducibility.
-
-    Returns:
-        Tuple of ``(training_df, test_df)``, or ``(training_df, None)`` on
-        failure.
-    """
-    # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
-    from .data_processing.parquet_io import dataset_to_pandas
-
-    # Convert to pandas for group operations
-    df = dataset_to_pandas(dataset)
-    assert isinstance(df, pd.DataFrame)
-    # importing like this to avoid a dep for testing on the sdk side
-    from .holdout import holdout as nss_holdout
-
-    return nss_holdout.grouped_train_test_split(input_df=df, test_size=test_size, group_by=group_by, random_state=seed)
 
 
 class DataActionsFn(Protocol):
