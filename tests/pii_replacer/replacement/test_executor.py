@@ -213,17 +213,14 @@ def _span(
 def _target(
     column_name: str,
     entity_type: EntityType,
-    *dependencies: tuple[str, EntityType | None],
+    *dependencies: tuple[str, EntityType],
     pattern: str | None = None,
 ) -> PiiColumnPlan:
     return PiiColumnPlan(
         column_name=column_name,
         entity_type=entity_type,
         depends_on=[
-            ConditioningColumn(column_name=name)
-            if dependency_type is None
-            else ConditioningColumn(column_name=name, entity_type=dependency_type)
-            for name, dependency_type in dependencies
+            ConditioningColumn(column_name=name, entity_type=dependency_type) for name, dependency_type in dependencies
         ],
         pattern=pattern,
     )
@@ -264,7 +261,7 @@ def _execute(
 class TestPlanCompiler:
     def test_stable_topological_order_preserves_independent_plan_order(self) -> None:
         plan = _plan(
-            _target("email", EntityType.EMAIL, ("first", None)),
+            _target("email", EntityType.EMAIL, ("first", EntityType.FIRST_NAME)),
             _target("unrelated", EntityType.UNIQUE_IDENTIFIER),
             _target("first", EntityType.FIRST_NAME),
         )
@@ -329,7 +326,7 @@ class TestReplacementExecutor:
     def test_passes_the_full_name_pattern_to_columns_that_depend_on_it(self) -> None:
         dataframe = pd.DataFrame({"full_name": ["Lovelace, Ada"], "first_name": ["Ada"]})
         full_name = PiiColumnPlan(column_name="full_name", entity_type=EntityType.FULL_NAME, pattern="{Last}, {First}")
-        plan = _plan(full_name, _target("first_name", EntityType.FIRST_NAME, ("full_name", None)))
+        plan = _plan(full_name, _target("first_name", EntityType.FIRST_NAME, ("full_name", EntityType.FULL_NAME)))
         generator = _ScriptedNameGenerator("Hopper, Grace", "Grace")
 
         _execute(dataframe, plan, generator)
@@ -358,7 +355,7 @@ class TestReplacementExecutor:
         )
         original = dataframe.copy(deep=True)
         plan = _plan(
-            _target("email", EntityType.EMAIL, ("first", None)),
+            _target("email", EntityType.EMAIL, ("first", EntityType.FIRST_NAME)),
             _target("first", EntityType.FIRST_NAME),
         )
         generator = _RecordingGenerator()
@@ -731,7 +728,7 @@ class TestReplacementExecutor:
         dataframe = pd.DataFrame({"full_name": ["John Smith"], "first_name": ["John"]})
         plan = _plan(
             _target("full_name", EntityType.FULL_NAME),
-            _target("first_name", EntityType.FIRST_NAME, ("full_name", None)),
+            _target("first_name", EntityType.FIRST_NAME, ("full_name", EntityType.FULL_NAME)),
         )
 
         result = _execute(dataframe, plan, _DependentFirstNameGenerator("John Brown"))

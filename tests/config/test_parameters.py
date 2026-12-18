@@ -130,7 +130,7 @@ def test_emit_telemetry_from_yaml_uses_env_when_unset(monkeypatch):
 )
 def test_replace_pii_v2_fields_raise_schema_compatibility_error(payload: dict[str, object], field: str):
     message = "configuration uses the PII replacement v2 schema.*Set per-column settings in data.columns instead"
-    pattern = rf"{message}.*{field}"
+    pattern = rf"{field}.*{message}"
     with pytest.raises((ParameterError, ValidationError), match=pattern):
         SafeSynthesizerParameters.model_validate({"replace_pii": payload})
     with pytest.raises((ParameterError, ValidationError), match=message):

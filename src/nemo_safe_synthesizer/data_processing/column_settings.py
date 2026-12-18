@@ -447,10 +447,7 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
                     entity_type=entity_types[name],
                     pattern=pattern,
                     depends_on=[
-                        ConditioningColumn(
-                            column_name=source,
-                            entity_type=None if source in targets else entity_types[source],
-                        )
+                        ConditioningColumn(column_name=source, entity_type=entity_types[source])
                         for source in depends_on
                     ],
                 )

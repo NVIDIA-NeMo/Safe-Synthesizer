@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from nemo_safe_synthesizer.cli.artifact_structure import Workdir
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
-from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
+from nemo_safe_synthesizer.config.columns import SETTING_FIELDS, ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.replace_pii import (
     EntityType,
@@ -447,7 +447,7 @@ class TestProcessDataPiiSeparation:
         settings_file = (fixture_workdir.run_dir / "column_settings.yaml").read_text()
         assert settings_file.startswith("# Column settings for this dataset")
         # Every field is measured after replacement, so none is left auto.
-        assert all(column.is_resolved() for column in persisted.data.columns.values())
+        assert all(column.user_set() == frozenset(SETTING_FIELDS) for column in persisted.data.columns.values())
 
     @patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT)
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")

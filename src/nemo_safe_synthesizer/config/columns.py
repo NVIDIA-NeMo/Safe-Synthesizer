@@ -37,7 +37,7 @@ from pydantic import Field, field_validator, model_validator
 
 from ..errors import ParameterError
 from .base import NSSBaseModel
-from .replace_pii import ALLOWED_DEPENDS_ON, ENTITY_BY_TYPE, EntityAction, EntityType
+from .replace_pii import ALLOWED_DEPENDS_ON, ENTITY_BY_TYPE, EntityAction, EntityType, check_sampler_values
 from .types import AUTO_STR, AutoBoolParam, AutoStrL
 from .unknown_fields import normalize_unknown_fields
 
@@ -45,7 +45,6 @@ __all__ = [
     "BANNED_COMBINATIONS",
     "BannedCombination",
     "ColumnSettings",
-    "ColumnSettingsMap",
     "ENTITY_VALUE_TYPES",
     "JsonScalar",
     "SETTING_FIELDS",
@@ -91,23 +90,6 @@ _Length: TypeAlias = Annotated[int, Field(ge=0)]
 
 Bound: TypeAlias = int | float | str
 """A ``min_value`` or ``max_value``: a number, or for a DATETIME column a date written in the column's pattern."""
-
-SETTING_FIELDS: tuple[str, ...] = (
-    "value_type",
-    "entity_type",
-    "pattern",
-    "categorical",
-    "replace",
-    "evaluate_quality",
-    "depends_on",
-    "sampler_values",
-    "enum_values",
-    "min_value",
-    "max_value",
-    "min_str_length",
-    "max_str_length",
-)
-"""Every field of ``ColumnSettings``, in the order ``column_settings.yaml`` writes them."""
 
 ALLOWED_VALUE_FIELDS: tuple[str, ...] = ("enum_values", "min_value", "max_value", "min_str_length", "max_str_length")
 """The fields that hold a column's allowed values, which generation's schema checks records against."""
@@ -288,19 +270,8 @@ class ColumnSettings(NSSBaseModel):
     @classmethod
     def _validate_sampler_values(cls, value: str | dict[str, list[str]]) -> str | dict[str, list[str]]:
         """Reject blank or duplicate values, which ignoring case would otherwise merge silently."""
-        if not isinstance(value, dict):
-            return value
-        seen: set[str] = set()
-        for source, targets in value.items():
-            if not source.strip():
-                raise ParameterError("sampler_values dataset values must be non-empty")
-            if source.casefold() in seen:
-                raise ParameterError(f"sampler_values has dataset value {source!r} twice, ignoring case")
-            seen.add(source.casefold())
-            if not targets or any(not target.strip() for target in targets):
-                raise ParameterError(f"sampler_values for {source!r} must list non-empty sampler values")
-            if len({target.casefold() for target in targets}) != len(targets):
-                raise ParameterError(f"sampler_values for {source!r} lists a sampler value twice, ignoring case")
+        if isinstance(value, dict):
+            check_sampler_values(value, "sampler_values")
         return value
 
     @model_validator(mode="after")
@@ -325,13 +296,9 @@ class ColumnSettings(NSSBaseModel):
         """Return the names of the fields that hold a value instead of ``auto``."""
         return frozenset(name for name in SETTING_FIELDS if getattr(self, name) != AUTO_STR)
 
-    def is_resolved(self) -> bool:
-        """Whether every field holds a concrete value."""
-        return self.user_set() == frozenset(SETTING_FIELDS)
 
-
-ColumnSettingsMap: TypeAlias = dict[str, ColumnSettings]
-"""``data.columns`` once loaded: each listed column's settings, by column name."""
+SETTING_FIELDS: tuple[str, ...] = tuple(ColumnSettings.model_fields)
+"""Every field of ``ColumnSettings``, in the order ``column_settings.yaml`` writes them."""
 
 
 def _both_set(first: object, second: object) -> bool:
@@ -341,9 +308,6 @@ def _both_set(first: object, second: object) -> bool:
 @dataclass(frozen=True, slots=True)
 class BannedCombination:
     """One rule of settings that can't hold together, such as ``categorical: true`` on a replaced column."""
-
-    name: str
-    """Short identifier used in logs and tests."""
 
     fields: tuple[str, ...]
     """The ``ColumnSettings`` fields the rule reads; it is checked only when none of them is ``auto``."""
@@ -377,7 +341,6 @@ def _entity_action(settings: ColumnSettings) -> EntityAction:
 
 BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
     BannedCombination(
-        name="categorical_replaced",
         fields=("categorical", "replace"),
         applies=lambda s: s.categorical is True and s.replace is True,
         explain=lambda s: (
@@ -386,7 +349,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="evaluate_quality_unscored",
         fields=("evaluate_quality", "value_type", "categorical"),
         applies=lambda s: s.evaluate_quality is True and s.value_type == ValueType.DATETIME and s.categorical is False,
         explain=lambda s: (
@@ -395,7 +357,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="enum_values_replaced",
         fields=("enum_values", "replace"),
         applies=lambda s: isinstance(s.enum_values, list) and s.replace is True,
         explain=lambda s: (
@@ -404,13 +365,11 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="enum_values_not_categorical",
         fields=("enum_values", "categorical"),
         applies=lambda s: isinstance(s.enum_values, list) and s.categorical is False,
         explain=lambda s: "enum_values on a column with categorical: false; enum_values makes a column categorical",
     ),
     BannedCombination(
-        name="entity_value_type",
         fields=("entity_type", "value_type"),
         applies=lambda s: ValueType(cast(str, s.value_type)) not in ENTITY_VALUE_TYPES[cast(EntityType, s.entity_type)],
         explain=lambda s: (
@@ -420,7 +379,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="replace_identify_only",
         fields=("replace", "entity_type"),
         applies=lambda s: s.replace is True and _entity_action(s) is EntityAction.IDENTIFY_ONLY,
         explain=lambda s: (
@@ -430,7 +388,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="text_pattern_entity",
         fields=("pattern", "entity_type", "value_type"),
         applies=lambda s: (
             s.value_type == ValueType.TEXT
@@ -444,7 +401,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="depends_on_entity",
         fields=("depends_on", "entity_type"),
         applies=lambda s: bool(s.depends_on) and not ALLOWED_DEPENDS_ON.get(cast(EntityType, s.entity_type)),
         explain=lambda s: (
@@ -453,7 +409,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="sampler_values_entity",
         fields=("sampler_values", "entity_type"),
         applies=lambda s: bool(s.sampler_values) and not ENTITY_BY_TYPE[cast(EntityType, s.entity_type)].can_condition,
         explain=lambda s: (
@@ -462,7 +417,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="value_bounds_type",
         fields=("min_value", "max_value", "value_type"),
         applies=lambda s: (
             (s.min_value is not None or s.max_value is not None)
@@ -474,7 +428,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="string_lengths_type",
         fields=("min_str_length", "max_str_length", "value_type"),
         applies=lambda s: (
             (s.min_str_length is not None or s.max_str_length is not None) and s.value_type != ValueType.TEXT
@@ -484,7 +437,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="enum_values_bounds",
         fields=("enum_values", *_BOUND_FIELDS),
         applies=lambda s: isinstance(s.enum_values, list) and bool(_set_bounds(s)),
         explain=lambda s: (
@@ -493,7 +445,6 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
-        name="categorical_bounds",
         fields=("categorical", *_BOUND_FIELDS),
         applies=lambda s: s.categorical is True and bool(_set_bounds(s)),
         explain=lambda s: (

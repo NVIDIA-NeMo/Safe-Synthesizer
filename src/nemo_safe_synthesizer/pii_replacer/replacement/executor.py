@@ -770,8 +770,6 @@ def _effective_dependencies(
 ) -> EffectiveDependencyTuple:
     dependencies: list[tuple[EntityType, CanonicalValue | None]] = []
     for dependency in spec.depends_on:
-        if dependency.entity_type is None:
-            raise InternalError("resolved replacement dependency is missing its entity type")
         column_position = dataframe.columns.get_loc(dependency.column_name)
         if not isinstance(column_position, int):
             raise ParameterError(f"dependency column {dependency.column_name!r} is duplicated in the dataframe")

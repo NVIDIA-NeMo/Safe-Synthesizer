@@ -31,34 +31,22 @@ def raise_if_removed_legacy_fields(
     *,
     path: tuple[str, ...] = (),
 ) -> None:
-    """Raise when a mapping uses fields a model has explicitly retired or moved.
+    """Raise when a mapping uses fields the model's ``removed_legacy_fields`` lists.
 
-    A field in the model's ``moved_legacy_fields`` map raises an error that names each such field's new
-    place, or says what replaced it, all at once, so a user rewriting an old configuration sees every change
-    together.
+    The error names every such field and says what replaced each one, all at once, so a user
+    rewriting an old configuration sees every change together.
     """
-    names = list(names)
-    moved: Mapping[str, str] = getattr(model_type, "moved_legacy_fields", None) or {}
-    if found_moved := sorted(name for name in names if name in moved):
-        raise ParameterError(
-            "This configuration uses settings that moved or were removed in configuration schema_version 4, and NSS "
-            "doesn't translate them: "
-            + "; ".join(moved[name] for name in found_moved)
-            + ". See docs/user-guide/configuration.md#per-column-settings."
-        )
-    removed = getattr(model_type, "removed_legacy_fields", None)
-    if not removed:
-        return
+    removed: Mapping[str, str] = getattr(model_type, "removed_legacy_fields", None) or {}
     found = sorted(name for name in names if name in removed)
     if not found:
         return
     locations = ", ".join(repr(".".join((*path, name)) if path else name) for name in found)
-    message = getattr(
-        model_type,
-        "removed_legacy_fields_message",
-        "Removed configuration field(s) are no longer valid.",
+    messages = dict.fromkeys(removed[name] for name in found)
+    raise ParameterError(
+        f"Configuration field(s) {locations} were moved or removed, and NSS doesn't translate them: "
+        + "; ".join(messages)
+        + ". See docs/user-guide/configuration.md for the current settings."
     )
-    raise ParameterError(f"{message} Unrecognized field(s): {locations}.")
 
 
 def normalize_unknown_fields(

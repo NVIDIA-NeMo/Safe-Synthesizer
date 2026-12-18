@@ -12,8 +12,6 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from ...config.columns import SETTING_FIELDS
-
 if TYPE_CHECKING:
     from ...config.columns import ColumnSettings
     from ...config.parameters import SafeSynthesizerParameters
@@ -54,7 +52,9 @@ def save_column_settings(settings: Mapping[str, ColumnSettings], path: str | Pat
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     chunks: list[str] = []
     for name, column in settings.items():
-        chunks.append(yaml.safe_dump({name: _settings_document(column)}, sort_keys=False, allow_unicode=True).rstrip())
+        chunks.append(
+            yaml.safe_dump({name: column.model_dump(mode="json")}, sort_keys=False, allow_unicode=True).rstrip()
+        )
     settings_path.write_text(_HEADER + "\n" + ("\n".join(chunks) if chunks else "{}") + "\n")
     return settings_path
 
@@ -87,15 +87,11 @@ def save_config(
         written = save_column_settings(config.data.columns, column_settings_path)
         document["data"]["columns"] = _path_from(config_path.parent, written)
     else:
-        document["data"]["columns"] = {name: _settings_document(column) for name, column in config.data.columns.items()}
+        document["data"]["columns"] = {
+            name: column.model_dump(mode="json") for name, column in config.data.columns.items()
+        }
     config_path.write_text(yaml.safe_dump(document, sort_keys=False, allow_unicode=True))
     return config_path
-
-
-def _settings_document(column: ColumnSettings) -> dict[str, object]:
-    """Return one column's settings as YAML data, every field in ``SETTING_FIELDS`` order."""
-    values = column.model_dump(mode="json")
-    return {name: values[name] for name in SETTING_FIELDS}
 
 
 def _path_from(directory: Path, path: Path) -> str:
