@@ -721,7 +721,8 @@ def _builder_with_mock_results(tmp_path: Path) -> SafeSynthesizer:
     nss._dataset_profile = build_profile(_SMALL_DF)[1]
     nss.results = MagicMock()
     nss.results.synthetic_data = _SMALL_DF
-    nss._typed_synthetic_data = _SMALL_DF
+    nss.generator = MagicMock()
+    nss.generator.gen_results.df = _SMALL_DF
     nss.results.evaluation_report_html = _REPORT_HTML
     nss.results.evaluation_report_data = _report_data()
     nss.results.summary.model_dump_json.return_value = _METRICS_JSON
@@ -772,8 +773,8 @@ class TestSaveResults:
         converted, profile = read_columns(pd.DataFrame({"price": ["$1,234.50", "$7.00"]}), from_text=False)
         nss = _builder_with_mock_results(tmp_path)
         nss._dataset_profile = profile
-        nss._typed_synthetic_data = apply_value_types(converted, profile)
-        nss.results.synthetic_data = restore_input_dtypes(nss._typed_synthetic_data, profile)
+        nss.generator.gen_results.df = apply_value_types(converted, profile)
+        nss.results.synthetic_data = restore_input_dtypes(nss.generator.gen_results.df, profile)
         assert nss.results.synthetic_data["price"].tolist() == ["$1,234.50", "$7.00"]
 
         nss.save_results()
