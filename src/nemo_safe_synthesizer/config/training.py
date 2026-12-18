@@ -302,11 +302,11 @@ class TrainingHyperparams(Parameters):
 
     validation_ratio: Annotated[
         float,
-        ValueValidator(value_func=lambda v: 0 <= v <= 1),
+        ValueValidator(value_func=lambda v: 0 <= v < 1),
         Field(
             title="validation_ratio",
             description=(
-                "The fraction of the training data used for validation. Must be in [0, 1]. "
+                "The fraction of the training data used for validation. Must be in [0, 1). "
                 "If set to 0, no validation will be performed. "
                 "If set larger than 0, validation loss will be computed and reported "
                 "throughout training."

@@ -967,6 +967,62 @@ class TestLoadFromSavePath:
         assert builder._nss_config.generation.num_records == 3000
 
     @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
+    def test_load_resumes_saved_holdout_row_count_from_cached_split(
+        self,
+        mock_metadata_cls,
+        tmp_path,
+        fixture_sample_patient_dataframe,
+        fixture_sample_patient_redacted_dataframe,
+    ):
+        """A row-count ``data.holdout`` from earlier releases resumes with the fraction the cached split holds out."""
+        workdir, train_split, test_split = self._prepare_workdir(
+            tmp_path,
+            fixture_sample_patient_dataframe,
+            fixture_sample_patient_redacted_dataframe,
+        )
+        saved_config = SafeSynthesizerParameters().model_dump(mode="json")
+        saved_config["data"]["holdout"] = 500.0
+        workdir.config.write_text(json.dumps(saved_config))
+        mock_metadata_cls.from_metadata_json.return_value = MagicMock()
+
+        builder = SafeSynthesizer(config=SafeSynthesizerParameters(), workdir=workdir)
+        with patch("nemo_safe_synthesizer.sdk.library_builder.logger") as mock_logger:
+            builder.load_from_save_path()
+
+        warning_messages = [call.args[0] for call in mock_logger.user.warning.call_args_list]
+        assert any("row count 500" in message for message in warning_messages)
+        assert builder._nss_config is not None
+        assert builder._nss_config.data.holdout == pytest.approx(len(test_split) / (len(train_split) + len(test_split)))
+        assert builder._original_training_df is not None
+        pd.testing.assert_frame_equal(builder._original_training_df, train_split)
+
+    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
+    def test_load_rejects_saved_holdout_row_count_without_cached_split(
+        self,
+        mock_metadata_cls,
+        tmp_path,
+        fixture_sample_patient_dataframe,
+        fixture_sample_patient_redacted_dataframe,
+    ):
+        """Without the cached split, a row-count ``data.holdout`` would need a new split, so the load fails."""
+        workdir, _, _ = self._prepare_workdir(
+            tmp_path,
+            fixture_sample_patient_dataframe,
+            fixture_sample_patient_redacted_dataframe,
+        )
+        workdir.dataset.training.unlink()
+        saved_config = SafeSynthesizerParameters().model_dump(mode="json")
+        saved_config["data"]["holdout"] = 500.0
+        workdir.config.write_text(json.dumps(saved_config))
+        mock_metadata_cls.from_metadata_json.return_value = MagicMock()
+
+        builder = SafeSynthesizer(config=SafeSynthesizerParameters(), workdir=workdir)
+        builder._data_source = fixture_sample_patient_dataframe
+
+        with pytest.raises(ParameterError, match="row count 500.*cached train/test split is missing"):
+            builder.load_from_save_path()
+
+    @patch("nemo_safe_synthesizer.llm.metadata.ModelMetadata")
     def test_process_data_skips_when_cached_splits_loaded(
         self,
         mock_metadata_cls,
