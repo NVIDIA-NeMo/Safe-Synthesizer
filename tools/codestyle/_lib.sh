@@ -67,6 +67,18 @@ collect_py_files() {
         done
     fi
 
+    # TODO: Temporary exclusion for Jupytext tutorial sources to reduce
+    # diff for making Jupytext files authoritative. Remove in separate
+    # PR that formats and tidies up the Jupytext .py sources.
+    local -a lintable_files=()
+    local file
+    for file in "${PY_FILES[@]}"; do
+        case "$file" in
+            docs/notebook_source/*.py | "$REPO_ROOT"/docs/notebook_source/*.py) continue ;;
+        esac
+        lintable_files+=("$file")
+    done
+    PY_FILES=("${lintable_files[@]}")
     if [[ ${#PY_FILES[@]} -eq 0 ]]; then
         echo "No Python files to check" >&2
         return 0

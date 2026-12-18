@@ -66,9 +66,10 @@ extra:
     default: latest
     alias: true
 
-# Keep the parallel Fern tree out of MkDocs output during migration.
+# MkDocs uses the generated .ipynb files and the legacy Markdown pages.
 exclude_docs: |
   fern/
+  notebook_source/
   **/*.mdx
 
 watch:

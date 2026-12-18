@@ -614,8 +614,8 @@ All mise tasks check the entire project. Pre-commit scopes checks to staged file
 
 > Documentation migration in progress: update paired `docs/**/*.md` and
 > `docs/**/*.mdx` pages together in every documentation change. They do not sync
-> automatically. For notebooks, edit `.ipynb` and regenerate the MDX companion.
-> See [the documentation workflow](#adding-or-editing-a-page) before editing docs.
+> automatically. See the [documentation workflow](#adding-or-editing-a-page)
+> and the [tutorial notebook file rules](#tutorial-notebook-files).
 
 During the Fern migration, every change to a paired documentation page must
 update both its `.md` and `.mdx` files. MkDocs remains the production site; Fern
@@ -624,6 +624,19 @@ See [the migration guide](docs/fern/FERN_MIGRATION.md#required-during-migration-
 for the overlap policy and eventual cutover requirements.
 
 This project uses [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) for its documentation site, hosted at <https://nvidia-nemo.github.io/Safe-Synthesizer/>.
+
+### Tutorial notebook files
+
+- **Authoritative source** — edit `docs/notebook_source/*.py`, the Jupytext
+  percent-format sources for the tutorials.
+- **Runnable notebook** — run `mise run notebooks:convert` to generate
+  `docs/tutorials/*.ipynb` without executing cells. Commit the generated
+  notebook with its source. CI verifies the pair with `mise run check:notebooks`.
+- **Fern reading page** — run `mise run docs:fern:notebooks` to generate the
+  corresponding `docs/tutorials/<notebook>.mdx`. Include updates to these
+  generated pages while they are tracked. Once the
+  [Fern renderer change](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/863)
+  lands, check, serve, and preview generate gitignored copies.
 
 ### Local Preview
 
@@ -668,6 +681,8 @@ tasks from the repository root:
 | `mise run docs:fern:check` | Validate version alignment, configuration, MDX, and internal links. |
 | `mise run docs:fern:serve` | Start the local Fern development server. |
 | `mise run docs:fern:preview` | Generate a hosted preview; run the check task first. |
+| `mise run notebooks:convert` | Regenerate runnable tutorial notebooks without executing cells. |
+| `mise run check:notebooks` | Verify that runnable notebooks match their Jupytext sources. |
 | `mise run docs:fern:notebooks` | Regenerate notebook MDX without executing cells. |
 
 Validation runs `fern check --local --warnings --strict-broken-links` without
@@ -705,14 +720,10 @@ for production publishing and instance setup.
 
 #### Notebooks and visual review
 
-Tutorial `.ipynb` files and their datasets remain the runnable sources. Their
-generated MDX companions provide static reading pages. The exporter does not
-execute cells and omits saved outputs. If a tutorial needs rendered outputs,
-agree on and review an export strategy before relying on them in the docs.
-
-After editing a notebook, run `mise run docs:fern:notebooks` and review the
-generated MDX diff. Check code formatting and notebook and dataset download
-links in the preview.
+Edit the tutorial's authoritative source and regenerate any checked-in
+artifacts. Run `mise run docs:fern:notebooks` to regenerate the static reading
+pages without executing cells. Review the rendered pages, including code
+formatting and notebook and dataset download links.
 
 Preview affected pages even when validation passes. Check cards, sidebar
 entries, tabs, admonitions, formulas, charts, Dev Notes bylines, and API symbol
@@ -756,8 +767,7 @@ All documentation lives under `docs/`. The structure follows the [Diataxis](http
    `docs/fern/versions/nightly.yml`, keeping display names and order aligned.
    Update links in both formats when changing a route. Retain the legacy sources
    and MkDocs configuration until the documented cutover and cleanup.
-3. For tutorial changes, edit the `.ipynb` source, run
-   `mise run docs:fern:notebooks`, and include the regenerated MDX in the change.
+3. For tutorial changes, follow the [notebook workflow](#notebooks-and-visual-review).
    Do not edit generated notebook MDX directly. Standalone maintainer/repository
    Markdown without an MDX counterpart does not need a duplicate. Routine edits
    must not change frozen release snapshots.
