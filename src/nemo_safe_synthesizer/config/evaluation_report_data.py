@@ -527,17 +527,16 @@ class ColumnResult(ReportDataModel):
         description="Training and synthetic distributions, or null for columns that are not charted, such as text."
     )
     pii: ColumnPIIStatistics | None = Field(description="PII statistics, or null without PII detection.")
-    value_type: str | None = Field(
-        default=None,
+    value_type: str = Field(
         description=(
             "How the column's values are stored, from the dataset profile: 'integer', 'decimal', 'datetime', "
             "'text' or 'empty'."
         ),
     )
-    entity_type: str | None = Field(
-        default=None, description="What the column holds, from the dataset profile, such as 'first_name' or 'other'."
+    entity_type: str = Field(
+        description="What the column holds, from the dataset profile, such as 'first_name' or 'other'."
     )
-    categorical: bool | None = Field(default=None, description="Whether the dataset profile marks it categorical.")
+    categorical: bool = Field(description="Whether the dataset profile marks it categorical.")
     scored_by: list[str] = Field(
         default_factory=list, description="Names of the quality metrics that scored the column, in report order."
     )

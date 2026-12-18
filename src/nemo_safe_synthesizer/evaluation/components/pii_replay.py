@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from numbers import Integral, Real
 
 import pandas as pd
@@ -15,12 +15,12 @@ from ...config.columns import ValueType
 from ...config.data import DEFAULT_REPLACEMENT_LOCALE
 from ...config.parameters import SafeSynthesizerParameters
 from ...config.replace_pii import EntityType, is_columns_to_replace_type
-from ...data_processing.dataset_profile import format_datetimes
+from ...data_processing.dataset_profile import DatasetProfile, format_datetimes
 from ...evaluation.components.component import Component
-from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...observability import get_logger
 from ...pii_replacer.phone_numbers import phone_identity, phone_region
+from ...pii_replacer.transform_result import ColumnStatistics
 
 logger = get_logger(__name__)
 
@@ -73,8 +73,12 @@ class PIIReplay(Component):
     )
 
     @staticmethod
-    def from_evaluation_datasets(
-        evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
+    def from_frames(
+        training: pd.DataFrame,
+        synthetic: pd.DataFrame,
+        dataset_profile: DatasetProfile,
+        column_statistics: Mapping[str, ColumnStatistics] | None = None,
+        config: SafeSynthesizerParameters | None = None,
     ) -> PIIReplay:
         """Count training PII values that appear in the synthetic data.
 
@@ -84,27 +88,33 @@ class PIIReplay(Component):
         classification kept it, is checked like a replaced one. Where PII detection scanned a column,
         replay looks for the values it recorded; otherwise it compares whole, non-missing values. A
         ``free_text`` column detection didn't scan is skipped: its whole values are notes, not PII.
+
+        Args:
+            training: Every training row, of the columns ``synthetic`` also holds.
+            synthetic: Every synthetic row, of the same columns.
+            dataset_profile: The profile of every training column.
+            column_statistics: PII detection's per-column results, or ``None`` when it didn't run.
+            config: Pipeline configuration; ``data.locale`` decides how phone numbers without a
+                country code are read.
         """
         # Phone numbers without a country code are read as PII replacement reads them: in data.locale, else en_US.
         locale = (config.get("data.locale") or DEFAULT_REPLACEMENT_LOCALE) if config else None
         region = phone_region(locale) if isinstance(locale, str) else None
-        statistics = evaluation_datasets.column_statistics or {}
-        profile = evaluation_datasets.dataset_profile
+        statistics = column_statistics or {}
 
         # (column, PII type, assigned type, whether detection recorded the values), in training column order.
         classified_entities: list[tuple[str, str, str, bool]] = []
-        for col in evaluation_datasets.training.columns:
-            column_profile = profile.get(str(col)) if profile is not None else None
-            column_statistics = statistics.get(col)
-            if column_statistics is not None:
+        for col in training.columns:
+            column_profile = dataset_profile[str(col)]
+            detection = statistics.get(col)
+            if detection is not None:
                 # Detection ran on this column, so its detected values are what replay looks for.
-                assigned_type = column_statistics.assigned_type or UNKNOWN_ENTITY
+                assigned_type = detection.assigned_type or UNKNOWN_ENTITY
                 classified_entities += [
-                    (col, entity_name, assigned_type, True) for entity_name in column_statistics.detected_entity_counts
+                    (col, entity_name, assigned_type, True) for entity_name in detection.detected_entity_counts
                 ]
             elif (
-                column_profile is not None
-                and is_columns_to_replace_type(column_profile.entity_type)
+                is_columns_to_replace_type(column_profile.entity_type)
                 and column_profile.entity_type != EntityType.FREE_TEXT
             ):
                 # A PII column detection didn't scan, such as one kept as it is: compare whole values.
@@ -118,9 +128,9 @@ class PIIReplay(Component):
         # recorded the training values.
         pii_replay_data = []
         for col, entity_name, entity_assigned_type, detected in classified_entities:
-            column_profile = profile.get(str(col)) if profile is not None else None
-            is_datetime = column_profile is not None and column_profile.value_type == ValueType.DATETIME
-            synthetic_col = evaluation_datasets.synthetic[col]
+            column_profile = dataset_profile[str(col)]
+            is_datetime = column_profile.value_type == ValueType.DATETIME
+            synthetic_col = synthetic[col]
             if is_datetime:
                 synthetic_col = format_datetimes(synthetic_col, column_profile.pattern)
             if detected:
@@ -131,7 +141,7 @@ class PIIReplay(Component):
                 substring_match = statistics[col].assigned_entity == EntityType.FREE_TEXT
             else:
                 # Without detection, use the entire column, with dates written as the synthetic ones are.
-                training_col = evaluation_datasets.training[col]
+                training_col = training[col]
                 if is_datetime:
                     training_col = format_datetimes(training_col, column_profile.pattern)
                 training_entity_count = sum(not _is_missing(value) for value in training_col)
@@ -174,8 +184,8 @@ class PIIReplay(Component):
 
         return PIIReplay(
             score=EvaluationScore(),
-            training_total_records=evaluation_datasets.training.shape[0],
-            synthetic_total_records=evaluation_datasets.synthetic.shape[0],
+            training_total_records=training.shape[0],
+            synthetic_total_records=synthetic.shape[0],
             pii_replay_data=pii_replay_data,
         )
 

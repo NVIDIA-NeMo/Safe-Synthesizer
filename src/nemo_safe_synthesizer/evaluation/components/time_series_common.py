@@ -220,10 +220,9 @@ def invalid_value_columns(
             invalid.append(f"{column!r} is missing from {' and '.join(missing_from)} data")
             continue
         # The dataset profile, not the stored dtype, says whether a column holds numbers.
-        column_profile = datasets.dataset_profile.get(str(column)) if datasets.dataset_profile is not None else None
-        if column_profile is None or column_profile.value_type not in (ValueType.INTEGER, ValueType.DECIMAL):
-            kind = column_profile.value_type if column_profile is not None else "unprofiled"
-            invalid.append(f"{column!r} is a {kind} column, not integer or decimal")
+        value_type = datasets.dataset_profile[str(column)].value_type
+        if value_type not in (ValueType.INTEGER, ValueType.DECIMAL):
+            invalid.append(f"{column!r} is a {value_type} column, not integer or decimal")
             continue
         if not pd.api.types.is_numeric_dtype(datasets.synthetic[column]):
             invalid.append(f"{column!r} is not numeric in synthetic data")
