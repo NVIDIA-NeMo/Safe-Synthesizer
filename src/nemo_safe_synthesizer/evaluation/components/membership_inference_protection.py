@@ -443,8 +443,8 @@ class MembershipInferenceProtection(Component):
         training_df: pd.DataFrame,
         synthetic_df: pd.DataFrame,
         test_df: pd.DataFrame | None,
+        dataset_profile: DatasetProfile,
         column_name: str | None = None,
-        dataset_profile: DatasetProfile | None = None,
     ) -> tuple[
         EvaluationScore,
         pd.DataFrame | None,
@@ -461,9 +461,9 @@ class MembershipInferenceProtection(Component):
             training_df: Training dataframe.
             synthetic_df: Synthetic dataframe.
             test_df: Holdout dataframe (required -- returns unavailable if ``None``).
-            column_name: Optional single column to restrict the attack to.
             dataset_profile: The job's dataset profile, which gives each column's role (see ``column_roles``):
                 free text, number or label.
+            column_name: Optional single column to restrict the attack to.
 
         Returns:
             Tuple of (score, attack summary dataframe, TP counts, FP counts).

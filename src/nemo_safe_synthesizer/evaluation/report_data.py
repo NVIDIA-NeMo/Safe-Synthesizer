@@ -22,7 +22,6 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
-from ..artifacts.base.fields import FieldFeatures
 from ..config.evaluation_report_data import (
     REPORT_DATA_SCHEMA_VERSION,
     AttackOutcome,
@@ -92,6 +91,7 @@ from .components.text_semantic_similarity import TextSemanticSimilarity
 from .components.text_structure_similarity import TextStructureSimilarity
 from .components.window_group_mia import WindowGroupMIA
 from .data_model.evaluation_datasets import EvaluationDatasets
+from .data_model.evaluation_field import FieldFeatures
 from .data_model.evaluation_report import EvaluationReport
 from .data_model.evaluation_score import EvaluationScore, PrivacyGrade
 from .reports.multimodal.multimodal_report import MultimodalReport

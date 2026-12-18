@@ -9,11 +9,9 @@ from typing import Self
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ...artifacts.analyzers.field_features import field_type
-from ...artifacts.base.fields import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT, DEFAULT_SQS_REPORT_COLUMNS
 from ...data_processing.dataset_profile import DatasetProfile, apply_value_types, build_profile, format_datetimes
-from ...evaluation.data_model.evaluation_field import EvaluationField
+from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType, field_type
 from ...evaluation.statistics import stats
 from ...observability import get_logger
 from ...pii_replacer.transform_result import ColumnStatistics

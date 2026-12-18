@@ -9,13 +9,11 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from ...artifacts.analyzers.field_features import field_type
-from ...artifacts.base.fields import FieldType
 from ...config.parameters import SafeSynthesizerParameters
 from ...data_processing.dataset_profile import build_profile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
-from ...evaluation.data_model.evaluation_field import EvaluationField
+from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType, field_type
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...observability import get_logger
 

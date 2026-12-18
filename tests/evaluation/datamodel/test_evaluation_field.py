@@ -6,8 +6,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.artifacts.base.fields import FieldType
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import EvaluationField
+from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import EvaluationField, FieldType
 
 
 def _categorical_distance(training: list | pd.Series, synthetic: list | pd.Series) -> float | None:

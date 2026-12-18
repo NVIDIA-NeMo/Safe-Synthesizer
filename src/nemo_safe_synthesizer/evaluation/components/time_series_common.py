@@ -176,18 +176,15 @@ def select_value_columns(
             return [], f"Invalid {label} value columns: " + "; ".join(invalid), []
         return list(dict.fromkeys(value_columns)), None, []
     reserved = {timestamp_column, group_column, PSEUDO_GROUP_COLUMN}
-    profile = datasets.dataset_profile
-    # The profile names columns as text; map back to the DataFrame's own labels.
-    training_columns = {str(name): name for name in datasets.training.columns}
+    # The profile has one column per training column, in training order.
     candidates = sorted(
         (
-            training_columns[column.name]
-            for column in (profile.columns if profile is not None else [])
+            name
+            for name, column in zip(datasets.training.columns, datasets.dataset_profile.columns, strict=True)
             if column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
             and column.evaluate_quality
             and (include_categorical or not column.categorical)
-            and column.name in training_columns
-            and training_columns[column.name] not in reserved
+            and name not in reserved
         ),
         key=str,
     )

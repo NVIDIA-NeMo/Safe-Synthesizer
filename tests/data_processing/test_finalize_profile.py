@@ -10,7 +10,6 @@ from collections.abc import Mapping, Sequence
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.artifacts.base.fields import FieldType
 from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.replace_pii import (
     ConditioningColumn,
@@ -32,6 +31,7 @@ from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import col
 from nemo_safe_synthesizer.evaluation.components.sqs_score import SQSScore
 from nemo_safe_synthesizer.evaluation.components.text_structure_similarity import TextStructureSimilarity
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
+from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
 
 
 def _finalize(
@@ -309,5 +309,5 @@ class TestEvaluationReadsTheProfile:
     def test_text_columns_keep_the_dataframe_labels(self):
         # The profile names columns as text; callers index df with its own labels.
         df = pd.DataFrame({0: NOTES, 1: ["red", "green"] * 50})
-        text, _, label = column_roles(df, None)
+        text, _, label = column_roles(df, build_profile(df)[1])
         assert (text, label) == ([0], [1])

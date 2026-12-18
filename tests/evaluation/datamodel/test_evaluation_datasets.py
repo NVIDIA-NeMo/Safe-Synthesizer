@@ -5,11 +5,11 @@
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.artifacts.base.fields import FieldType
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
+from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
 
 from ..conftest import profiled_evaluation_datasets
 
