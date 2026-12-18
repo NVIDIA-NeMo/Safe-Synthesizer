@@ -10,7 +10,6 @@ import pandas as pd
 from ..config.parameters import SafeSynthesizerParameters
 from ..defaults import PSEUDO_GROUP_COLUMN
 from ..llm.metadata import FlexibleTimeseriesMetadata
-from .dataset_profile import format_datetimes
 from .timeseries_utils import stable_sort_within_groups, unused_column_name
 from .validation import (
     check_column_has_no_nulls,
@@ -84,7 +83,6 @@ def prepare_flexible_timeseries_data(
     data: pd.DataFrame,
     config: SafeSynthesizerParameters,
     metadata: FlexibleTimeseriesMetadata,
-    source_timestamp_format: str,
 ) -> tuple[pd.DataFrame, str]:
     """Transform source data into the internal flexible representation.
 
@@ -96,7 +94,6 @@ def prepare_flexible_timeseries_data(
         data: Source time-series data.
         config: Parameters to update with the resolved internal columns.
         metadata: Resolved control-column names and sequence-length cap.
-        source_timestamp_format: Format used to normalize timestamp ordering.
 
     Returns:
         The transformed data and effective group-column name.
@@ -112,12 +109,9 @@ def prepare_flexible_timeseries_data(
     else:
         check_groupby_column(working, group_column)
 
-    # A job keeps a DATETIME timestamp column as datetimes, so it sorts by date as it is.
+    # A job keeps a DATETIME timestamp column as datetimes, so it sorts by date. It stays datetimes: the
+    # assembler writes it with the column's pattern, so the training records sort by date too.
     working = stable_sort_within_groups(working, group_column, _source_order_column(working, config))
-    timestamp_column = data_config.timestamp_column
-    if timestamp_column in working.columns and pd.api.types.is_datetime64_any_dtype(working[timestamp_column]):
-        # Training writes the source timestamps as text, as the input wrote them.
-        working[timestamp_column] = format_datetimes(working[timestamp_column], source_timestamp_format)
 
     _assign_sequence_controls(working, group_column, metadata)
 

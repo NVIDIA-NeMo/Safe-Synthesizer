@@ -66,8 +66,8 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
     assert metadata.stop_timestamp == "04/04/2024"
 
 
-def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
-    """Text timestamps written without leading zeros are read with the column's pattern and written back the same way."""
+def test_process_timeseries_data_keeps_an_unpadded_pattern():
+    """A timestamp column whose pattern has no leading zeros keeps that pattern; its values stay datetimes."""
     df = pd.DataFrame({"group_id": ["A", "A"], "ts": ["1/2/2024", "1/3/2024"], "value": [1, 2]})
     config = SafeSynthesizerParameters.from_params(
         group_training_examples_by="group_id",
@@ -83,7 +83,8 @@ def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
     assert metadata is not None
 
     assert metadata.timestamp_format == "%-m/%-d/%Y"
-    assert result["ts"].tolist() == ["1/2/2024", "1/3/2024"]
+    assert metadata.start_timestamp == "1/2/2024"
+    assert result["ts"].tolist() == [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-03")]
 
 
 def test_process_timeseries_data_takes_range_bounds_the_user_moved():
@@ -415,7 +416,7 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
     assert list(result.columns) == ["group", "_time_idx", "value", "timestamp", "_is_last_row"]
     group_a = result[result["group"] == "A"]
     assert group_a["_time_idx"].tolist() == [0, 1]
-    assert group_a["timestamp"].tolist() == ["12/31/2023", "01/01/2024"]
+    assert group_a["timestamp"].tolist() == [pd.Timestamp("2023-12-31"), pd.Timestamp("2024-01-01")]
     assert group_a["value"].tolist() == ["old", "new"]
 
 
@@ -614,32 +615,29 @@ def test_process_sequence_resolves_control_column_collisions():
         pytest.param(["A", "A", "A", "B"], id="flexible"),
     ],
 )
-@pytest.mark.parametrize(
-    ("pattern", "first", "last"),
-    [
-        pytest.param("%m/%d/%Y", "01/01/2024", "01/02/2024", id="padded"),
-        pytest.param("%-m/%-d/%Y", "1/1/2024", "1/2/2024", id="unpadded"),
-    ],
-)
-def test_process_writes_datetime_timestamps_as_text(groups, pattern, first, last):
-    """A job hands training the timestamp column as datetimes; training writes them with the column's own pattern."""
+def test_process_keeps_datetime_timestamps_so_records_sort_by_date(groups):
+    """The timestamp column stays datetimes, so sorting by it orders by date, not by its text.
+
+    Written as %m/%d/%Y, 12/30/2023 sorts after 01/02/2024 as text. The assembler sorts each group by
+    the order column, then writes each date with the column's pattern.
+    """
     data = pd.DataFrame(
         {
             "group": groups,
-            "timestamp": pd.to_datetime(["2024-01-02", "2024-01-01", "2024-01-01", "2024-01-01"]),
+            "timestamp": pd.to_datetime(["2024-01-02", "2023-12-30", "2023-12-30", "2024-01-02"]),
             "value": [2, 1, 3, 4],
         }
     )
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "datetime", "pattern": pattern}},
+        columns={"timestamp": {"value_type": "datetime", "pattern": "%m/%d/%Y"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
 
     result, _, _ = process_timeseries_data(data, config)
 
-    group_a = result[result["group"] == "A"]["timestamp"].tolist()
-    assert group_a[0] == first
-    assert group_a[-1] == last
+    assert pd.api.types.is_datetime64_any_dtype(result["timestamp"])
+    group_a = result[result["group"] == "A"].sort_values("timestamp")["value"].tolist()
+    assert group_a[-1] == 2  # 01/02/2024, the latest date

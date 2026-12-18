@@ -10,7 +10,6 @@ import pandas as pd
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
 from ..data_processing.actions.dates import pattern_has_date, strftime_extra
-from ..data_processing.dataset_profile import format_datetimes
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
 from ..data_processing.record_utils import parse_date_bound
 from ..data_processing.timeseries_validation import (
@@ -93,7 +92,6 @@ def process_timeseries_data(
             training_df,
             config,
             metadata.flexible,
-            routing.timestamp_format,
         )
         logger.info(
             "Time-series groups differ in shape; using flexible time-series processing.",
@@ -136,7 +134,6 @@ def process_timeseries_data(
             "stop_timestamp": _bound_or(config, "max_value", validation.stop_timestamp, validation.timestamp_format),
         }
     )
-    is_elapsed_time = validation.is_elapsed_time
     logger.info(f"Resolved time-series timestamp format: {validation.timestamp_format}")
     if validation.timestamp_interval_seconds is not None:
         logger.info(f"Resolved timestamp_interval_seconds: {validation.timestamp_interval_seconds}s")
@@ -144,13 +141,6 @@ def process_timeseries_data(
         f"Time series range (consistent across {len(validation.group_stats)} groups): "
         f"{validation.start_timestamp} to {validation.stop_timestamp}",
     )
-
-    # Step 7: Convert timestamp back to string format
-    # Skip string conversion for elapsed_seconds format (values are already numeric)
-    if not is_elapsed_time and validation.timestamp_format != "elapsed_seconds":
-        training_df[validation.timestamp_column] = format_datetimes(
-            training_df[validation.timestamp_column], validation.timestamp_format
-        )
 
     training_df = _reorder_timeseries_columns(
         training_df,
