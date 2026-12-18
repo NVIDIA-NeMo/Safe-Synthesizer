@@ -65,19 +65,12 @@ class DependencyMappingInput:
 
 
 def conditioner_columns(plan: PiiReplacementPlan) -> dict[str, EntityType]:
-    """Return each dependency source column and its single resolved entity type."""
-    columns: dict[str, EntityType] = {}
-    for spec in plan.columns_to_replace:
-        for dependency in spec.depends_on:
-            entity_type = dependency.entity_type
-            prior = columns.get(dependency.column_name)
-            if prior is not None and prior is not entity_type:
-                raise ParameterError(
-                    f"dependency column {dependency.column_name!r} is used as both "
-                    f"{prior.value!r} and {entity_type.value!r}"
-                )
-            columns[dependency.column_name] = entity_type
-    return columns
+    """Return each dependency source column and its entity type, which its settings give."""
+    return {
+        dependency.column_name: dependency.entity_type
+        for spec in plan.columns_to_replace
+        for dependency in spec.depends_on
+    }
 
 
 def mapping_inputs(
@@ -154,10 +147,8 @@ def _mapping_problems(plan: PiiReplacementPlan, catalog: SamplerValueCatalog) ->
     columns = conditioner_columns(plan)
     problems: list[str] = []
     for column_name, value_mappings in plan.data_to_sampler_value_mapping.items():
-        entity_type = columns.get(column_name)
-        if entity_type is None:
-            problems.append(f"column {column_name!r} is not used as a dependency in the replacement plan")
-            continue
+        # validate_data_to_sampler_value_mapping has rejected a mapped column no replaced column depends on.
+        entity_type = columns[column_name]
         supported = catalog.get(entity_type)
         if not supported:
             problems.append(f"column {column_name!r} maps {entity_type.value} values, which this sampler does not have")
