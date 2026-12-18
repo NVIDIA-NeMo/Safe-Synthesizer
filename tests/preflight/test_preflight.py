@@ -30,7 +30,12 @@ from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironm
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.config.training import Quantization, TrainingHyperparams
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
+from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    DatasetProfile,
+    build_profile,
+    finalize_profile,
+    read_columns,
+)
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.llm.utils import ModelRef
@@ -992,18 +997,19 @@ class TestTimeSeriesValueColumnCheck:
         assert "Fake metric value column 'missing'" in issues[0].message
 
 
+def _load_profile(df: pd.DataFrame, config: SafeSynthesizerParameters) -> DatasetProfile:
+    """Profile ``df`` as a job does at load, with the column settings in ``config``."""
+    settings = config.data.columns
+    return finalize_profile(read_columns(df, from_text=False, settings=settings)[1], settings=settings)
+
+
 @pytest.mark.unit
 class TestTimeSeriesDataShapeCheck:
     @staticmethod
     def _make_config(timestamp_format: str | None = None, **time_series_overrides):
-        """Time-series config on ``ts``; ``timestamp_format`` becomes the column's settings in ``data.columns``.
-
-        A strftime format is a DATETIME column's pattern; ``"elapsed_seconds"`` is a numeric timestamp column.
-        """
+        """Time-series config on ``ts``; a strftime ``timestamp_format`` becomes the column's pattern in ``data.columns``."""
         columns: dict[str, ColumnSettings] = {}
-        if timestamp_format == "elapsed_seconds":
-            columns["ts"] = ColumnSettings(value_type=ValueType.INTEGER)
-        elif timestamp_format is not None:
+        if timestamp_format is not None:
             columns["ts"] = ColumnSettings(value_type=ValueType.DATETIME, pattern=timestamp_format)
         return SafeSynthesizerParameters(
             data=DataParameters(
@@ -1015,38 +1021,36 @@ class TestTimeSeriesDataShapeCheck:
             )
         )
 
+    @staticmethod
+    def _ctx(config: SafeSynthesizerParameters, df: pd.DataFrame) -> PreflightContext:
+        """A context with ``df``'s profile, made as a job makes it at load."""
+        return make_ctx(config=config, data=df, dataset_profile=_load_profile(df, config))
+
+    @staticmethod
+    def _run(config: SafeSynthesizerParameters, df: pd.DataFrame) -> PreflightReport:
+        """Run the DATAFRAME stage with ``df``'s profile, made as a job makes it at load."""
+        return run_preflight(
+            df,
+            config,
+            MagicMock(spec=ModelMetadata),
+            stages=frozenset({PreflightStage.DATAFRAME}),
+            dataset_profile=_load_profile(df, config),
+        )
+
     def test_disabled_when_not_timeseries(self, default_config):
         assert TimeSeriesDataShapeCheck().enabled(make_ctx(config=default_config)) is False
 
-    def test_waits_for_the_timestamp_column_settings(self):
-        """The pass before column resolution skips the check; the timestamp format comes from data.columns."""
-        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
-        check = TimeSeriesDataShapeCheck()
+    def test_runs_before_column_resolution(self):
+        """The timestamp column's type and pattern come from the profile, so the pass before resolution runs it."""
+        df = pd.DataFrame({"grp": ["A", "A"], "ts": pd.to_datetime(["2024-01-01", "2024-01-02"]), "value": [1, 2]})
 
-        assert check.enabled(make_ctx(config=self._make_config(), data=df)) is False
-        assert check.enabled(make_ctx(config=self._make_config("%Y-%m-%d"), data=df)) is True
-
-    def test_waits_for_a_datetime_timestamp_columns_pattern(self):
-        """A timestamp column set to value_type datetime alone gets its pattern when columns are resolved."""
-        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["2024-01-01", "2024-01-02"], "value": [1, 2]})
-        datetime_only = self._make_config().model_copy(deep=True)
-        datetime_only.data.columns["ts"] = ColumnSettings(value_type=ValueType.DATETIME)
-        check = TimeSeriesDataShapeCheck()
-
-        assert check.enabled(make_ctx(config=datetime_only, data=df)) is False
-        assert check.enabled(make_ctx(config=self._make_config("elapsed_seconds"), data=df)) is True
+        assert TimeSeriesDataShapeCheck().enabled(self._ctx(self._make_config(), df)) is True
 
     def test_missing_timestamp_prerequisite_omits_shape_from_full_preflight(self):
         df = pd.DataFrame({"grp": ["A", "A"], "value": [1, 2]})
         config = self._make_config()
 
-        report = run_preflight(
-            df,
-            config,
-            MagicMock(spec=ModelMetadata),
-            dataset_profile=build_profile(df)[1],
-            stages=frozenset({PreflightStage.DATAFRAME}),
-        )
+        report = self._run(config, df)
         by_name = {c.name: c for c in report.checks}
 
         assert by_name["timeseries.timestamp"].status == "failed"
@@ -1056,7 +1060,7 @@ class TestTimeSeriesDataShapeCheck:
         df = pd.DataFrame({"value": []})
         config = SafeSynthesizerParameters(data=DataParameters(is_timeseries=True, timestamp_interval_seconds=60))
 
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+        issues = TimeSeriesDataShapeCheck().run(self._ctx(config, df))
 
         assert any(i.code == "timeseries_empty" and i.severity == "error" for i in issues)
         assert not any(i.code == "preflight.check_crash" for i in issues)
@@ -1070,26 +1074,17 @@ class TestTimeSeriesDataShapeCheck:
         )
         config = self._make_config("%Y-%m-%d")
 
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+        issues = TimeSeriesDataShapeCheck().run(self._ctx(config, df))
 
         assert any(i.code == "timeseries_no_value_columns" and i.severity == "error" for i in issues)
 
     def test_text_timestamp_column_reports_format_mismatch(self):
         df = pd.DataFrame({"grp": ["A", "A"], "ts": ["soon", "later"], "value": [1, 2]})
         config = self._make_config()
-        config.data.columns["ts"] = ColumnSettings(value_type=ValueType.TEXT)
 
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+        issues = TimeSeriesDataShapeCheck().run(self._ctx(config, df))
 
         assert any(i.code == "timestamp_format_mismatch" and i.severity == "error" for i in issues)
-
-    def test_elapsed_seconds_requires_numeric_timestamp(self):
-        df = pd.DataFrame({"grp": ["A", "A"], "ts": ["0", "60"], "value": [1, 2]})
-        config = self._make_config(timestamp_format="elapsed_seconds")
-
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
-
-        assert any(i.code == "timestamp_elapsed_non_numeric" and i.severity == "error" for i in issues)
 
     @pytest.mark.parametrize(
         "values,expected_check,expected_code",
@@ -1101,15 +1096,9 @@ class TestTimeSeriesDataShapeCheck:
     )
     def test_invalid_elapsed_second_values_report_stable_preflight_codes(self, values, expected_check, expected_code):
         df = pd.DataFrame({"grp": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
-        config = self._make_config(timestamp_format="elapsed_seconds")
+        config = self._make_config()
 
-        report = run_preflight(
-            df,
-            config,
-            MagicMock(spec=ModelMetadata),
-            dataset_profile=build_profile(df)[1],
-            stages=frozenset({PreflightStage.DATAFRAME}),
-        )
+        report = self._run(config, df)
 
         assert any(
             issue.check == expected_check and issue.code == expected_code and issue.severity == "error"
@@ -1129,16 +1118,16 @@ class TestTimeSeriesDataShapeCheck:
         config = self._make_config(timestamp_format="%Y-%m-%d")
         before = config.model_dump()
 
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+        issues = TimeSeriesDataShapeCheck().run(self._ctx(config, df))
 
         assert issues == []
         assert config.model_dump() == before
 
     def test_asserted_interval_mismatch_reports_error(self):
         df = pd.DataFrame({"grp": ["A", "A", "A", "B"], "ts": [0, 60, 90, 0], "value": [1, 2, 3, 4]})
-        config = self._make_config(timestamp_format="elapsed_seconds", timestamp_interval_seconds=60)
+        config = self._make_config(timestamp_interval_seconds=60)
 
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+        issues = TimeSeriesDataShapeCheck().run(self._ctx(config, df))
 
         error = next(issue for issue in issues if issue.code == "timestamp_interval_mismatch")
         assert error.severity == "error"
@@ -1146,9 +1135,9 @@ class TestTimeSeriesDataShapeCheck:
 
     def test_asserted_interval_matching_differently_shaped_groups_passes(self):
         df = pd.DataFrame({"grp": ["A", "A", "A", "B"], "ts": [0, 60, 120, 60], "value": [1, 2, 3, 4]})
-        config = self._make_config(timestamp_format="elapsed_seconds", timestamp_interval_seconds=60)
+        config = self._make_config(timestamp_interval_seconds=60)
 
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
+        issues = TimeSeriesDataShapeCheck().run(self._ctx(config, df))
 
         assert issues == []
 
@@ -1169,13 +1158,7 @@ class TestTimeSeriesDataShapeCheck:
             )
         )
 
-        report = run_preflight(
-            df,
-            config,
-            MagicMock(spec=ModelMetadata),
-            dataset_profile=build_profile(df)[1],
-            stages=frozenset({PreflightStage.DATAFRAME}),
-        )
+        report = self._run(config, df)
 
         assert any(
             issue.check == "timeseries.timestamp" and issue.code == "timestamp_nulls" and issue.severity == "error"

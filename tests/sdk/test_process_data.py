@@ -190,6 +190,7 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
             dataset_profile=dataset_profile,
             stages=frozenset({PreflightStage.DATAFRAME}),
             registry=timeseries_registry,
+            dataset_profile=dataset_profile,
         )
         preflight_issue_codes.append([issue.code for issue in report.issues])
         # Column resolution fills data.columns between the two passes; the time-series settings stay as configured.
@@ -230,11 +231,37 @@ def test_process_data_stops_on_a_text_timestamp_column_before_any_llm(fixture_wo
     )
     builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
     builder._data_source = source
+    registry = get_registry()
+    shape_registry = build_registry(
+        tuple(
+            registry[name]
+            for name in (
+                "columns.groupby",
+                "columns.orderby",
+                "columns.pseudo",
+                "timeseries.timestamp",
+                "timeseries.shape",
+            )
+        )
+    )
+
+    def shape_preflight(data, current_config, metadata, **kwargs):
+        # The first pass runs on the full input with the profile made at load.
+        return run_actual_preflight(
+            data,
+            current_config,
+            metadata,
+            stages=frozenset({PreflightStage.DATAFRAME}),
+            registry=shape_registry,
+            dataset_profile=kwargs["dataset_profile"],
+        )
 
     with (
-        patch("nemo_safe_synthesizer.preflight.run_preflight", return_value=_EMPTY_PREFLIGHT),
+        patch("nemo_safe_synthesizer.preflight.run_preflight", side_effect=shape_preflight),
         patch("nemo_safe_synthesizer.pii_replacer.planning.resolve_columns") as resolve_columns,
-        pytest.raises(ParameterError, match="timestamp column 'visit' holds text"),
+        pytest.raises(
+            ParameterError, match="timestamp_format_mismatch: The time-series timestamp column 'visit' holds text"
+        ),
     ):
         builder.process_data()
 

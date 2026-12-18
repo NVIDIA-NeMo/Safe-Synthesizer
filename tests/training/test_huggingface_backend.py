@@ -19,7 +19,7 @@ from nemo_safe_synthesizer.config import (
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.config.training import PeftImplementation, Quantization
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.training.callbacks import ProgressBarCallback, SafeSynthesizerWorkerCallback
 from nemo_safe_synthesizer.training.huggingface_backend import (
@@ -792,10 +792,10 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
 
     result = backend._process_timeseries(data)
 
@@ -820,10 +820,10 @@ def test_finalize_flexible_timeseries_recomputes_controls_after_preprocessing(ba
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
     processed = backend._process_timeseries(data)
     preprocessed = processed[processed["value"] != 3]
 
@@ -847,10 +847,10 @@ def test_process_timeseries_stores_deterministic_metadata(backend):
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
 
     backend._process_timeseries(data)
 
@@ -872,10 +872,10 @@ def test_resolved_timestamps_are_saved_with_the_model(backend):
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
 
     backend._process_timeseries(data)
 

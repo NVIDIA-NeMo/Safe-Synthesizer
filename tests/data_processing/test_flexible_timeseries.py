@@ -7,8 +7,15 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, finalize_profile, read_columns
 from nemo_safe_synthesizer.data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
 from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
+
+
+def _profile(data: pd.DataFrame, config: SafeSynthesizerParameters) -> DatasetProfile:
+    """Profile ``data`` as a job does at load, with the column settings in ``config``."""
+    settings = config.data.columns
+    return finalize_profile(read_columns(data, from_text=False, settings=settings)[1], settings=settings)
 
 
 def _flexible_training_data():
@@ -22,11 +29,10 @@ def _flexible_training_data():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         order_training_examples_by="timestamp",
-        columns={"timestamp": {"value_type": "decimal"}},
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
-    prepared, resolved, metadata = process_timeseries_data(data, config)
+    prepared, resolved, metadata = process_timeseries_data(data, config, _profile(data, config))
     assert metadata is not None
     assert metadata.flexible is not None
     return prepared, resolved, metadata.flexible

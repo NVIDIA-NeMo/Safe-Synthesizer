@@ -60,7 +60,9 @@ time-series fields:
   reads every timestamp, or the user sets it, such as `pattern: "%d/%m/%Y"` for day-first dates.
   A timestamp column whose value type is `integer` or `decimal` holds elapsed seconds
   (`"elapsed_seconds"` internally). A timestamp column read as text or empty is an error; the format
-  is never guessed from the values.
+  is never guessed from the values. Time-series validation reads the value type and pattern from
+  the dataset profile, which has both from load, so the first preflight pass checks them before
+  column resolution and any LLM call.
 - Range (deterministic mode only): the timestamp column's `min_value` and `max_value`. A run
   measures them on the training split, which gives every group's common first and last timestamp;
   a user value that moves the range sets where generation starts or stops.
@@ -174,10 +176,10 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
    - Even ungrouped data follows this pattern (using the pseudo-group column).
 
 5. Format and Conversion
-   - Takes the format from the timestamp column's resolved settings in `data.columns`: a DATETIME column's `pattern`, or `"elapsed_seconds"` for an INTEGER or DECIMAL column.
+   - Takes the format from the timestamp column's entry in the dataset profile: a DATETIME column's `pattern`, or `"elapsed_seconds"` for an INTEGER or DECIMAL column.
    - Special format `"elapsed_seconds"` indicates integer elapsed time (not datetime).
    - A timestamp column the profile read as dates reaches validation as datetimes, so validation uses the values without parsing them.
-   - Training writes the timestamps back as text with the resolved format. Autoconfig's token estimate and preflight's token budget measure dates as text written with the dataset profile's patterns (`datetimes_to_text`).
+   - The timestamp column stays datetimes through preprocessing, so the assembler sorts each group's records by date, then writes each date with the column's pattern. Autoconfig's token estimate and preflight's token budget measure dates as text written with the dataset profile's patterns (`datetimes_to_text`).
 
 6. Interval Inference and Validation
    - Collects timestamp statistics for each group.
@@ -198,13 +200,13 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
 
 ```text
 HuggingFaceBackend._process_timeseries()
-    └── process_timeseries_data(df, config)
+    └── process_timeseries_data(df, config, profile)
             ├── resolve_timeseries_routing()       # Resolve timestamp/order columns, validate, inspect shape
             ├── flexible: prepare_flexible_timeseries_data()
             │       └── add the generated index and marker columns
             ├── deterministic: reuse routing inspection
             │       ├── generated elapsed-seconds timestamp normalization
-            │       ├── timestamp format/parse validation
+            │       ├── timestamp format from the profile; elapsed seconds must be finite
             │       └── validate_deterministic_inspection()
             ├── order group and timestamp columns first
             └── Return (processed_df, updated_config, timeseries_metadata)

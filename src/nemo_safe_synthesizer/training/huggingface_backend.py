@@ -51,7 +51,7 @@ from ..defaults import (
     FIXED_RUNTIME_LORA_ARGS,
     PSEUDO_GROUP_COLUMN,
 )
-from ..errors import DataError, ParameterError
+from ..errors import DataError, InternalError, ParameterError
 from ..generation.processors import create_processor
 from ..llm.utils import (
     ModelRef,
@@ -651,7 +651,9 @@ class HuggingFaceBackend(TrainingBackend):
             return df
 
         logger.info("Processing time series data")
-        df, self.params, timeseries_metadata = process_timeseries_data(df, self.params)
+        if self.dataset_profile is None:
+            raise InternalError("time-series training reads the timestamp column's type from the dataset profile")
+        df, self.params, timeseries_metadata = process_timeseries_data(df, self.params, self.dataset_profile)
         self.model_metadata.timeseries_metadata = timeseries_metadata
         return df
 

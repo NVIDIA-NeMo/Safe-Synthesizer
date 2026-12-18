@@ -517,9 +517,7 @@ check of its own.
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
 | `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column is read as text or empty; set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds, in `data.columns` |
-| `timestamp_parse_failed` | error | `timeseries.shape` | One or more timestamp values could not be parsed with the timestamp column's `pattern` |
-| `timestamp_elapsed_non_numeric` | error | `timeseries.shape` | Numeric (elapsed-seconds) timestamps were expected, but the timestamp column holds other values |
-| `timestamp_elapsed_invalid` | error | `timeseries.shape` | Elapsed-seconds timestamps hold boolean or infinite values |
+| `timestamp_elapsed_invalid` | error | `timeseries.shape` | Elapsed-seconds timestamps hold infinite values |
 | `timestamp_interval_mismatch` | error | `timeseries.shape` | Spacing between consecutive timestamps in a group does not match `timestamp_interval_seconds` |
 | `timeseries_empty` | error | `timeseries.shape` | Time-series data contains no records to validate |
 | `tokenizer_unavailable` | warning | `token_budget` | Model tokenizer could not be loaded; token checks skipped |
