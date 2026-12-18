@@ -51,9 +51,6 @@ a string containing only date components that hopefully match from ``date_compon
 """
 
 
-UNPADDED_DIRECTIVES = ("%-m", "%-d", "%-H", "%-I")
-"""Month, day, 24-hour and 12-hour directives written without a leading zero, as glibc's ``strftime`` does."""
-
 _UNPADDED_RE = re.compile(r"%%|%-([mdHI])")
 
 

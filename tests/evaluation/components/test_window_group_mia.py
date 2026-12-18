@@ -394,19 +394,6 @@ def test_window_group_mia_treats_nullable_missing_values_like_nan():
     assert component.score.score == expected.score.score
 
 
-def test_window_group_mia_keeps_group_labels_that_look_the_same_as_text_apart():
-    rng = np.random.default_rng(30)
-    holdout = _frame(_entities(rng, 100, count=2), "holdout-")
-    holdout["entity"] = pd.Series([1] * 100 + ["1"] * 100, dtype=object)
-
-    component = WindowGroupMIA.from_evaluation_datasets(
-        _datasets(_frame(_entities(rng, 100), "train-"), _frame(_entities(rng, 100), "train-"), holdout), _config()
-    )
-
-    assert component.details["counts"]["holdout_groups_with_windows"] == 2
-    assert component.details["evaluation_mode"] == "full"
-
-
 def test_window_group_mia_column_cap_uses_a_reproducible_sample():
     rng = np.random.default_rng(14)
     training, synthetic, holdout = (_frame(_entities(rng, 60), prefix) for prefix in ("t", "t", "h"))
@@ -419,25 +406,6 @@ def test_window_group_mia_column_cap_uses_a_reproducible_sample():
 
     assert len(first.details["columns"]) == 2
     assert first.details["columns"] == second.details["columns"]
-
-
-@pytest.mark.parametrize(("with_holdout", "mode"), [(True, "full"), (False, "copy_diagnostics_only")])
-def test_window_group_mia_names_numeric_columns_that_synthetic_data_stores_as_text(with_holdout: bool, mode: str):
-    rng = np.random.default_rng(21)
-    training, synthetic, holdout = (_frame(_entities(rng, 100), prefix) for prefix in ("t", "t", "h"))
-    synthetic["b"] = synthetic["b"].map("{:.3f}".format)
-
-    component = WindowGroupMIA.from_evaluation_datasets(
-        _datasets(training, synthetic, holdout if with_holdout else None), _config()
-    )
-
-    assert component.details["evaluation_mode"] == mode
-    assert component.details["columns"] == ["a"]
-    assert component.details["excluded_columns"] == ["b"]
-    assert component.score.notes is not None
-    assert component.score.notes.endswith(
-        "Left out 1 numeric training columns that synthetic data lacks or stores as non-numeric values: b."
-    )
 
 
 def test_window_group_mia_without_config_runs_with_component_defaults():

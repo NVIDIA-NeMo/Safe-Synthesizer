@@ -98,11 +98,12 @@ def test_numbers_written_as_text_are_converted_in_every_frame() -> None:
     assert training["n"].tolist() == ["2", "10", "30", "10"]
 
 
-def test_a_value_that_does_not_convert_keeps_its_column_as_written() -> None:
-    """A synthetic "oops" in a column read as decimals keeps that column as written; a real blank still converts."""
+def test_a_value_that_does_not_convert_becomes_blank() -> None:
+    """A synthetic "oops" in a column read as decimals becomes blank, as a job's generated records do."""
     training = pd.DataFrame({"price": ["1.25", "2.50", None, "3.75"], "rate": ["0.5", "1.5", "2.5", "3.5"]})
     synthetic = pd.DataFrame({"price": ["1.25", "oops", None, "3.75"], "rate": ["0.5", None, "2.5", "3.5"]})
     datasets = EvaluationDatasets.from_dataframes(training=training, synthetic=synthetic, enable_sampling=False)
-    assert datasets.synthetic["price"].tolist()[:2] == ["1.25", "oops"]
+    assert str(datasets.synthetic["price"].dtype) == "Float64"
+    assert datasets.synthetic["price"].isna().tolist() == [False, True, True, False]
     assert str(datasets.synthetic["rate"].dtype) == "Float64"
     assert datasets.synthetic["rate"].isna().tolist() == [False, True, False, False]

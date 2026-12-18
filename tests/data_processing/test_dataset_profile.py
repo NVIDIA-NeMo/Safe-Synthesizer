@@ -508,8 +508,12 @@ class TestGeneratedDates:
         assert "02/30" not in record.error[0]
 
     def test_unpadded_pattern_checks_generated_dates(self) -> None:
-        schema = {**self._SCHEMA, DATETIME_PATTERNS_KEY: {"day": "%-m/%-d/%Y"}}
-        response = extract_and_validate_records('{"day": "2/28/2024"}\n{"day": "2/30/2024"}\n', schema)
+        schema = {"type": "object", "properties": {"day": {"type": "string"}}}
+        processor = create_processor(
+            schema, MagicMock(), SafeSynthesizerParameters(), datetime_patterns={"day": "%-m/%-d/%Y"}
+        )
+        assert processor.schema[DATETIME_PATTERNS_KEY] == {"day": "%m/%d/%Y"}
+        response = extract_and_validate_records('{"day": "2/28/2024"}\n{"day": "2/30/2024"}\n', processor.schema)
         assert [record.parsed for record in response.records] == [{"day": "2/28/2024"}, None]
 
     def test_processor_schema_gets_patterns_but_generation_schema_does_not(self) -> None:

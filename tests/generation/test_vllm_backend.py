@@ -17,6 +17,7 @@ from nemo_safe_synthesizer.config import (
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.config.generate import ValidationParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.defaults import DEFAULT_SAMPLING_PARAMETERS
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.processors import TabularDataProcessor
@@ -165,7 +166,9 @@ def create_backend(config, model_metadata, schema, workdir):
     ):
         from nemo_safe_synthesizer.generation.vllm_backend import VllmBackend
 
-        return VllmBackend(config=config, model_metadata=model_metadata, workdir=workdir)
+        return VllmBackend(
+            config=config, model_metadata=model_metadata, workdir=workdir, dataset_profile=DatasetProfile(columns=[])
+        )
 
 
 class TestBuildStructuredOutputParams:

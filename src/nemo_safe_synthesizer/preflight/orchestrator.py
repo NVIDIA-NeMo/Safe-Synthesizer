@@ -186,8 +186,8 @@ def run_preflight(
             produced the final training split.
         inference: PII planning inference settings passed in code, checked in
             place of the ``NSS_INFERENCE_*`` variables.
-        dataset_profile: The job's dataset profile, from which DataFrame checks read column
-            statistics, or ``None`` to count them from ``data``.
+        dataset_profile: The job's dataset profile, whose patterns the token budget check writes
+            dates with, or ``None`` to measure ``data`` as it is.
 
     Returns:
         A structured ``PreflightReport``.

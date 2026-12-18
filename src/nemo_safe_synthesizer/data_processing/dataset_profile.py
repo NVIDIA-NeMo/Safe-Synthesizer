@@ -275,10 +275,6 @@ class ColumnProfile(BaseModel):
         """
         return self.value_type == ValueType.DATETIME and self.pattern is not None and not pattern_has_date(self.pattern)
 
-    def format_datetimes(self, values: pd.Series) -> pd.Series:
-        """Write the column's datetimes as text with its pattern; see ``format_datetimes``."""
-        return format_datetimes(values, self.pattern)
-
 
 def format_datetimes(values: pd.Series, pattern: str | None) -> pd.Series:
     """Write datetimes as text with ``pattern``, a DATETIME column's format; missing values stay missing.
@@ -330,13 +326,12 @@ class DatasetProfile(BaseModel):
     )
 
     def __getitem__(self, name: str) -> ColumnProfile:
-        for column in self.columns:
-            if column.name == name:
-                return column
-        raise KeyError(name)
+        if (column := self.get(name)) is None:
+            raise KeyError(name)
+        return column
 
     def __contains__(self, name: object) -> bool:
-        return any(column.name == name for column in self.columns)
+        return isinstance(name, str) and self.get(name) is not None
 
     def get(self, name: str) -> ColumnProfile | None:
         """Return the named column's profile, or None when the dataset has no such column."""
@@ -694,7 +689,7 @@ def datetimes_to_text(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
     for name in df.columns:
         column = profile.get(str(name))
         if column is not None and column.value_type == ValueType.DATETIME:
-            result[name] = column.format_datetimes(df[name])
+            result[name] = format_datetimes(df[name], column.pattern)
     return result
 
 
@@ -753,7 +748,7 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: 
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
         series = _write_numbers(series, column, None)
     elif column.from_text and column.value_type == ValueType.DATETIME:
-        series = column.format_datetimes(series)
+        series = format_datetimes(series, column.pattern)
     if input_dtype == "category":
         return series.astype("category")
     if input_dtype in (_DATE_KIND, _DECIMAL_KIND):
@@ -820,22 +815,22 @@ def _read_text_column(
 ) -> tuple[pd.Series, ColumnProfile]:
     """Apply the text rules to one column whose cells are all strings."""
     is_missing = text.isin(list(missing)) | text.isna()
-    present = text[~is_missing].astype(str)
+    present = text[~is_missing]
     # Spaces around a number or date are ignored, as pandas' typed read does for a CSV written with ", ".
-    value_type, pattern = _classify_text(present.str.strip(), locale=locale)
+    stripped = present.str.strip()
+    value_type, pattern = _classify_text(stripped, locale=locale)
     column = ColumnProfile(
         name=name,
         value_type=value_type,
         pattern=pattern,
         holds_json=value_type == ValueType.TEXT and _holds_json(present),
-        stats=_empty_stats(),
     )
-    source = text if value_type == ValueType.TEXT else text.where(is_missing, text.astype(str).str.strip())
-    values = _convert(source.where(~is_missing), column)
+    values = _convert((present if value_type == ValueType.TEXT else stripped).reindex(text.index), column)
     if isinstance(getattr(values.dtype, "tz", None), datetime.tzinfo):
         # A column with mixed offsets is kept as TEXT, so a DATETIME column has one offset.
         column.utc_offset = _offset_text(values.dropna().iloc[0].utcoffset())
-    return values, column.model_copy(update={"stats": _stats(values, column.value_type, text=present)})
+    column.stats = _stats(values, column.value_type, text=present)
+    return values, column
 
 
 def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -> tuple[pd.Series, ColumnProfile]:
@@ -854,10 +849,7 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         values = series.astype(object).map(str, na_action="ignore")
         values = values.where(series.notna(), np.nan)
         kind = {"object": _BOOL_KIND, "category": _BOOL_CATEGORY}.get(input_dtype, input_dtype)
-        column = ColumnProfile(
-            name=name, value_type=ValueType.TEXT, input_dtype=kind, from_text=False, stats=_empty_stats()
-        )
-        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
+        return _text_column(values, name=name, input_dtype=kind)
     elif pd.api.types.is_integer_dtype(series):
         value_type, from_text = ValueType.INTEGER, False
     elif pd.api.types.is_float_dtype(series):
@@ -868,25 +860,10 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         pattern, utc_offset = _typed_datetime_format(series)
         if not _within_nanosecond_range(series):
             # Such as a 9999-12-31 "no end date": the text couldn't be read back as pandas datetimes.
-            text = ColumnProfile(
-                name=name, value_type=value_type, pattern=pattern, stats=_empty_stats()
-            ).format_datetimes(series)
-            column = ColumnProfile(
-                name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
-            )
-            return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
+            return _text_column(format_datetimes(series, pattern), name=name, input_dtype=input_dtype)
     elif _holds_only_json_containers(series):
         # Lists and dicts, as in JSONL, are TEXT holding JSON, as a CSV column of JSON text is.
-        values = _to_json_text(series)
-        column = ColumnProfile(
-            name=name,
-            value_type=ValueType.TEXT,
-            input_dtype=input_dtype,
-            from_text=False,
-            holds_json=True,
-            stats=_empty_stats(),
-        )
-        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
+        return _text_column(_to_json_text(series), name=name, input_dtype=input_dtype, holds_json=True)
     elif _holds_only_strings(series):
         values, column = _read_text_column(series, name=name, missing=frozenset(), locale=locale)
         return values, column.model_copy(update={"input_dtype": input_dtype})
@@ -899,11 +876,7 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         return values, column.model_copy(update={"input_dtype": kind})
     else:
         # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
-        values = series.where(series.isna(), series.astype(str))
-        column = ColumnProfile(
-            name=name, value_type=ValueType.TEXT, input_dtype=input_dtype, from_text=False, stats=_empty_stats()
-        )
-        return values, column.model_copy(update={"stats": _stats(values, ValueType.TEXT)})
+        return _text_column(series.where(series.isna(), series.astype(str)), name=name, input_dtype=input_dtype)
     column = ColumnProfile(
         name=name,
         value_type=value_type,
@@ -911,12 +884,27 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         utc_offset=utc_offset,
         input_dtype=input_dtype,
         from_text=from_text,
-        stats=_empty_stats(),
     )
     # Numbers and blanks get the dtypes ``apply_value_types`` gives generated records, so both copies
     # count a blank the same way. Datetime columns already hold datetime64 in both.
     values = series if value_type == ValueType.DATETIME else _convert(series, column)
-    return values, column.model_copy(update={"stats": _stats(values, value_type)})
+    column.stats = _stats(values, value_type)
+    return values, column
+
+
+def _text_column(
+    values: pd.Series, *, name: str, input_dtype: str, holds_json: bool = False
+) -> tuple[pd.Series, ColumnProfile]:
+    """Profile a typed input column kept as TEXT, such as booleans or mixed values; output restores ``input_dtype``."""
+    column = ColumnProfile(
+        name=name,
+        value_type=ValueType.TEXT,
+        input_dtype=input_dtype,
+        from_text=False,
+        holds_json=holds_json,
+        stats=_stats(values, ValueType.TEXT),
+    )
+    return values, column
 
 
 def _within_nanosecond_range(series: pd.Series) -> bool:
@@ -1344,7 +1332,7 @@ def _convert(values: pd.Series, column: ColumnProfile) -> pd.Series:
         case ValueType.INTEGER:
             return _to_integers(values)
         case ValueType.DECIMAL:
-            return pd.to_numeric(values, errors="coerce").astype("Float64")
+            return _to_decimals(values)
         case ValueType.DATETIME:
             return _to_datetimes(values, column)
         case ValueType.TEXT:
@@ -1383,22 +1371,24 @@ def _to_integers(values: pd.Series) -> pd.Series:
     is_missing = values.isna()
     data = np.zeros(len(values), dtype=np.int64)
     present = values[~is_missing]
-    if pd.api.types.is_float_dtype(present):
+    is_float = pd.api.types.is_float_dtype(present)
+    # Generated records arrive as Python values; a whole float such as 12.0 next to exact ints is read as an int.
+    if (
+        not np.all(np.mod(present.astype("float64"), 1) == 0)
+        if is_float
+        else any(isinstance(value, float) and not value.is_integer() for value in present)
+    ):
+        # Generated records can hold a fraction in an INTEGER column; keep the numbers rather than truncate them.
+        logger.runtime.warning("Non-integer values in an INTEGER column; keeping them as decimals")
+        return _to_decimals(values)
+    if is_float:
         whole = present.astype("float64")
-        if not np.all(np.mod(whole, 1) == 0):
-            # Generated records can hold a fraction in an INTEGER column; keep the numbers rather than truncate them.
-            logger.runtime.warning("Non-integer values in an INTEGER column; keeping them as decimals")
-            return pd.to_numeric(values, errors="coerce").astype("Float64")
         if not ((whole >= INT64_MIN) & (whole < 2.0**63)).all():
             # Such as a generated 1e20, which a cast to int64 would silently wrap to a wrong number.
             logger.runtime.warning("Values in an INTEGER column don't fit in Int64; keeping them as decimals")
-            return pd.to_numeric(values, errors="coerce").astype("Float64")
+            return _to_decimals(values)
         data[~is_missing.to_numpy()] = whole.astype(np.int64).to_numpy()
     else:
-        # Generated records arrive as Python values; a whole float such as 12.0 next to exact ints is read as an int.
-        if any(isinstance(value, float) and not value.is_integer() for value in present):
-            logger.runtime.warning("Non-integer values in an INTEGER column; keeping them as decimals")
-            return pd.to_numeric(values, errors="coerce").astype("Float64")
         try:
             data[~is_missing.to_numpy()] = [int(value) for value in present]
         except (ValueError, TypeError, OverflowError):
@@ -1406,6 +1396,11 @@ def _to_integers(values: pd.Series) -> pd.Series:
             logger.runtime.warning("Values in an INTEGER column aren't 64-bit whole numbers; keeping them as written")
             return values
     return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
+
+
+def _to_decimals(values: pd.Series) -> pd.Series:
+    """Return ``values`` as ``Float64``; values that aren't numbers become missing."""
+    return pd.to_numeric(values, errors="coerce").astype("Float64")
 
 
 def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
@@ -1440,8 +1435,3 @@ def _stats(values: pd.Series, value_type: ValueType, text: pd.Series | None = No
         singleton_count=int((counts == 1).sum()),
         mean_spaces=mean_spaces,
     )
-
-
-def _empty_stats() -> ColumnStats:
-    """Placeholder stats for a column whose values are not converted yet."""
-    return ColumnStats(non_null_count=0, null_count=0, unique_count=0, singleton_count=0, mean_spaces=0.0)

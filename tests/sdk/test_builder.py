@@ -20,6 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.report_data import build_report_data
@@ -712,6 +713,7 @@ _METRICS_JSON = '{"timing": {}}'
 def _builder_with_mock_results(tmp_path: Path) -> SafeSynthesizer:
     """Create a SafeSynthesizer with mocked results for save_results testing."""
     nss = SafeSynthesizer(save_path=tmp_path / "artifacts")
+    nss._dataset_profile = build_profile(_SMALL_DF)[1]
     nss.results = MagicMock()
     nss.results.synthetic_data = _SMALL_DF
     nss.results.evaluation_report_html = _REPORT_HTML
@@ -721,7 +723,7 @@ def _builder_with_mock_results(tmp_path: Path) -> SafeSynthesizer:
 
 
 def _report_data() -> EvaluationReportData:
-    datasets = EvaluationDatasets(training=_SMALL_DF, synthetic=_SMALL_DF)
+    datasets = EvaluationDatasets.from_dataframes(_SMALL_DF, _SMALL_DF, enable_sampling=False)
     return build_report_data(MultimodalReport(evaluation_datasets=datasets, components=[]))
 
 

@@ -174,7 +174,7 @@ class VllmBackend(GeneratorBackend):
             sequence length, etc.).
         workdir: Working directory containing the adapter and schema.
         dataset_profile: The job's dataset profile, which gives DATETIME columns the patterns
-            generated records are checked against. None for no such checks.
+            generated records are checked against.
         **kwargs: Additional options.  ``use_detailed_logs`` (bool)
             enables verbose error messages (disabled by default to
             avoid leaking sensitive data).
@@ -185,7 +185,7 @@ class VllmBackend(GeneratorBackend):
         config: SafeSynthesizerParameters,
         model_metadata: ModelMetadata,
         workdir: Workdir,
-        dataset_profile: DatasetProfile | None = None,
+        dataset_profile: DatasetProfile,
         **kwargs,
     ):
         self.model_metadata = model_metadata
@@ -220,8 +220,7 @@ class VllmBackend(GeneratorBackend):
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
         self._dataset_profile = dataset_profile
-        # Without a saved profile, generated dates are not checked.
-        self._datetime_patterns = self._dataset_profile.datetime_patterns() if self._dataset_profile is not None else {}
+        self._datetime_patterns = dataset_profile.datetime_patterns()
         self.processor: Processor = create_processor(
             self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
         )

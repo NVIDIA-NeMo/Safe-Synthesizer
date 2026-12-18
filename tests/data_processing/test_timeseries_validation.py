@@ -7,7 +7,6 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
-from nemo_safe_synthesizer.data_processing.timeseries_utils import timestamps_as_text
 from nemo_safe_synthesizer.data_processing.timeseries_validation import (
     TimeSeriesDataValidationError,
     TimeSeriesGroupTimestampStats,
@@ -613,18 +612,3 @@ def test_validate_timeseries_data_needs_a_format_to_write_datetime_timestamps():
         validate_timeseries_data(df, config)
 
     assert exc_info.value.reason is TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH
-
-
-def test_timestamps_as_text_writes_the_timestamp_column_with_its_format():
-    df = pd.DataFrame({"ts": pd.to_datetime(["2024-01-15", "2024-02-01"]), "when": pd.to_datetime(["2024-03-01"] * 2)})
-    config = SafeSynthesizerParameters.from_params(
-        is_timeseries=True, timestamp_column="ts", timestamp_format="%m/%d/%Y", rope_scaling_factor=1
-    )
-
-    text = timestamps_as_text(df, config.time_series)
-
-    assert text["ts"].tolist() == ["01/15/2024", "02/01/2024"]
-    # Only the timestamp column; the input is left as it was.
-    assert pd.api.types.is_datetime64_any_dtype(text["when"])
-    assert pd.api.types.is_datetime64_any_dtype(df["ts"])
-    assert timestamps_as_text(df, SafeSynthesizerParameters().time_series) is df

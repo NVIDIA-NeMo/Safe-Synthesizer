@@ -32,7 +32,8 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import read_saved_profile
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile, read_saved_profile
+from nemo_safe_synthesizer.data_processing.parquet_io import write_parquet
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.results import GenerateJobResults
 from nemo_safe_synthesizer.generation.utils import GenerationStatus
@@ -93,6 +94,8 @@ def _create_process_data_setup(
 
     builder = SafeSynthesizer(config=config, workdir=fixture_workdir)
     builder._data_source = original_df
+    # Steps run directly, without process_data, read the profile made at load.
+    builder._dataset_profile = build_profile(original_df)[1]
     assert builder._nss_config is not None
     assert builder._nss_config.replace_pii is None
 
@@ -749,7 +752,8 @@ class TestLoadFromSavePath:
             workdir,
         )
 
-        train_split.to_parquet(workdir.dataset.training, index=False)
+        train_split, profile = build_profile(train_split)
+        write_parquet(train_split, workdir.dataset.training, metadata=profile.stored_form())
         test_split.to_parquet(workdir.dataset.test, index=False)
 
         # Write minimal config so load_from_save_path can parse it
@@ -1206,8 +1210,8 @@ class TestLoadFromSavePathHoldoutZero:
         workdir = Workdir(base_path=tmp_path, config_name="test", dataset_name="data")
         workdir.ensure_directories()
 
-        train_split = fixture_sample_patient_dataframe.copy()
-        train_split.to_parquet(workdir.dataset.training, index=False)
+        train_split, profile = build_profile(fixture_sample_patient_dataframe.copy())
+        write_parquet(train_split, workdir.dataset.training, metadata=profile.stored_form())
 
         config = SafeSynthesizerParameters()
         config_path = workdir.config

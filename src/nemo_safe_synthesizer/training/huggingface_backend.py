@@ -42,9 +42,8 @@ from ..cli.artifact_structure import BoundDir
 from ..config.autoconfig import AutoConfigResolver
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
-from ..data_processing.dataset_profile import format_datetimes
+from ..data_processing.dataset_profile import datetimes_to_text
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
-from ..data_processing.timeseries_utils import timestamps_as_text
 from ..defaults import (
     DEFAULT_VALID_RECORD_EVAL_BATCH_SIZE,
     EVAL_STEPS,
@@ -661,17 +660,11 @@ class HuggingFaceBackend(TrainingBackend):
     def _training_text(self, df: pd.DataFrame) -> pd.DataFrame:
         """Return ``df`` with its dates written as text, as the model trains on them.
 
-        The time-series timestamp column is written with ``timestamp_format`` and every other
-        DATETIME column with its pattern, as the assembler writes each JSON line. Autoconfig's token
+        Every DATETIME column is written with its pattern, as the assembler writes each JSON line;
+        time-series processing has already written the timestamp column as text. Autoconfig's token
         estimate and the schema read this text.
         """
-        text = timestamps_as_text(df, self.params.time_series)
-        dates = {
-            name: format_datetimes(text[name], pattern)
-            for name, pattern in self._datetime_patterns.items()
-            if name in text.columns
-        }
-        return text.assign(**dates)
+        return df if self.dataset_profile is None else datetimes_to_text(df, self.dataset_profile)
 
     def _create_example_assembler(self, training_df: pd.DataFrame) -> TrainingExampleAssembler:
         """Create the example assembler for training.

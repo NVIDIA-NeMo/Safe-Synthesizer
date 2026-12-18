@@ -51,7 +51,7 @@ def stub_text_semantic_similarity(monkeypatch: pytest.MonkeyPatch) -> None:
 def _minimal_multimodal_report() -> MultimodalReport:
     training_df = pd.DataFrame({"x": [1, 2], "y": [3, 4]})
     synthetic_df = pd.DataFrame({"x": [1, 2], "y": [3, 4]})
-    datasets = EvaluationDatasets(training=training_df, synthetic=synthetic_df)
+    datasets = EvaluationDatasets.from_dataframes(training_df, synthetic_df, enable_sampling=False)
     return MultimodalReport(evaluation_datasets=datasets, components=[])
 
 
@@ -452,7 +452,9 @@ def _replacement_off_report(
     column_statistics: dict[str, ColumnStatistics] | None, replay: PIIReplay
 ) -> MultimodalReport:
     training = pd.DataFrame({"full_name": ["Ada Lovelace", "Alan Turing"], "age": [36, 41]})
-    datasets = EvaluationDatasets(training=training, synthetic=training.copy(), column_statistics=column_statistics)
+    datasets = EvaluationDatasets.from_dataframes(
+        training, training.copy(), column_statistics=column_statistics, enable_sampling=False
+    )
     return MultimodalReport(
         evaluation_datasets=datasets, components=[replay], config=SafeSynthesizerParameters(replace_pii=None)
     )
