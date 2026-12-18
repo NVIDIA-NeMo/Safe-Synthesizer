@@ -760,24 +760,23 @@ def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame
 
 
 def read_as_text(
-    df: pd.DataFrame, profile: DatasetProfile, names: Collection[str], locale: str | None = None
+    df: pd.DataFrame, profile: DatasetProfile, names: Collection[str]
 ) -> tuple[pd.DataFrame, DatasetProfile]:
     """Return ``df`` and ``profile`` with each column in ``names`` made a TEXT column of the text the input wrote.
 
     For columns whose value type was read from text (``from_text``) and whose entity type needs
     text, such as a phone number ``5551234567`` read as INTEGER. Each value is written back with
     the column's pattern, which value type detection checked prints every value as the input
-    wrote it, so ``5551234567`` and ``$1,234`` come back as written. Missing values stay missing;
+    wrote it, with the profile's locale, so ``5551234567`` and ``$1,234`` come back as written. Missing values stay missing;
     the counts are taken again from the text.
 
     Args:
         df: Records in the profile's value types.
         profile: The profile value type detection made of ``df``.
         names: The columns to make TEXT.
-        locale: The dataset's locale, as for ``format_for_output``.
     """
     names = [name for name in names if name in df.columns]
-    written = format_for_output(df[names], profile, locale=locale)
+    written = format_for_output(df[names], profile)
     result = df.copy(deep=False)
     columns: list[ColumnProfile] = []
     for column in profile.columns:

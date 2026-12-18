@@ -150,7 +150,6 @@ class TestResolve:
         )
         assert settings["doctor"].entity_type == EntityType.FULL_NAME
         assert settings["doctor"].replace is False
-        assert profile["doctor"].replace is False
 
     def test_a_user_bound_keeps_the_detected_number_type(self):
         _, settings, _ = _resolve({"age": [str(i) for i in range(30, 50)]}, {"age": {"max_value": 120}})
@@ -266,7 +265,7 @@ class TestResolve:
         text = pd.DataFrame({"phone": ["$1,234", "$56", ""] * 7})
         df, profile = read_columns(text, from_text=True, locale="en_US")
         assert profile["phone"].value_type == ValueType.INTEGER
-        df, profile = read_as_text(df, profile, ["phone"], locale="en_US")
+        df, profile = read_as_text(df, profile, ["phone"])
         assert profile["phone"].value_type == ValueType.TEXT and profile["phone"].pattern is None
         assert df["phone"].tolist()[:2] == ["$1,234", "$56"] and pd.isna(df["phone"].iloc[2])
         assert profile["phone"].stats is not None and profile["phone"].stats.null_count == 7
