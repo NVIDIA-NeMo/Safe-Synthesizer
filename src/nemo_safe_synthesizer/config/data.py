@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -176,7 +177,10 @@ class DataParameters(Parameters):
     random_state: Annotated[
         int | None,
         Field(
-            description="Random state for holdout split to ensure reproducibility.",
+            description=(
+                "Random state for holdout split to ensure reproducibility. "
+                "If unset, one is drawn at random and saved with the configuration."
+            ),
         ),
     ] = None
 
@@ -242,11 +246,14 @@ class DataParameters(Parameters):
         """Return the columns among ``names`` whose ``entity_type`` is ``auto``: those LLM classification classifies."""
         return frozenset(name for name in names if self.settings_for(name).entity_type == AUTO_STR)
 
-    @field_validator("random_state", mode="after", check_fields=False)
-    def set_random_state_if_none(cls, v: int | int | None) -> int | None:
-        """Generate a random state if none was provided."""
-        import random
+    @model_validator(mode="after")
+    def _draw_random_state(self) -> Self:
+        """Draw a random state once when none was given, and record it as set.
 
-        if v is None:
-            return random.randint(0, 1000000)
-        return v
+        Recording it as set keeps it in ``model_dump(exclude_unset=True)``, so a config rebuilt
+        from that dump, such as each autoconfig patch, and the saved config keep the seed the
+        holdout split used instead of drawing a new one.
+        """
+        if self.random_state is None:
+            self.random_state = random.randint(0, 1000000)
+        return self

@@ -900,7 +900,10 @@ class TestWithRuntimeOverrides:
 
         assert merged.model_fields_set == saved.model_fields_set == set()
         assert merged.data.max_sequences_per_example == saved.data.max_sequences_per_example == 10
-        assert merged.data.model_fields_set == saved.data.model_fields_set == {"max_sequences_per_example"}
+        assert merged.data.random_state == saved.data.random_state
+        assert (
+            merged.data.model_fields_set == saved.data.model_fields_set == {"max_sequences_per_example", "random_state"}
+        )
         assert merged.generation.model_fields_set == saved.generation.model_fields_set == {"num_records"}
         assert merged.evaluation.model_fields_set == saved.evaluation.model_fields_set == set()
         assert merged.model_dump(exclude_unset=True) == saved.model_dump(exclude_unset=True) == {}

@@ -246,58 +246,15 @@ class AutoConfigResolver:
         )
         return {"delta": d}
 
-    def _determine_max_sequences_per_example(self) -> dict[str, int | None]:
-        """Determine max_sequences_per_example if set to auto.
-
-        Returns:
-            Dict with max_sequences_per_example resolved to a concrete value:
-            ``1`` if DP is enabled, ``None`` if time-series mode is enabled
-            (lets each example fill the context window), ``10`` for the
-            default non-DP, non-time-series case, or the explicit value if
-            manually specified.
-        """
-        if self._dp_enabled is True:
-            if self._config.data.max_sequences_per_example in [None, AUTO_STR, 1]:
-                logger.info(
-                    "Parameter `max_sequences_per_example` was automatically set "
-                    "to 1 based on the use of differential privacy."
-                )
-            else:
-                logger.info(
-                    "Parameter `max_sequences_per_example` does not allow the value of "
-                    f"{self._config.data.max_sequences_per_example} when DP is enabled. Setting to 1 instead."
-                )
-            return {"max_sequences_per_example": 1}
-        elif self._config.data.max_sequences_per_example != AUTO_STR:
-            if self._config.data.max_sequences_per_example is None:
-                logger.info(
-                    "Parameter `max_sequences_per_example` is not specified, so each example will fill up the context window."
-                )
-            return {"max_sequences_per_example": self._config.data.max_sequences_per_example}
-
-        elif self._config.data.is_timeseries:
-            logger.info(
-                "Parameter `max_sequences_per_example` was automatically set to None for "
-                "time-series mode so each example fills the context window."
-            )
-            return {"max_sequences_per_example": None}
-        else:
-            logger.info(
-                "Parameter `max_sequences_per_example` was automatically set to 10 for best performance/efficiency."
-            )
-            return {"max_sequences_per_example": 10}
-
     def _build_updated_params(
         self,
         training_params: dict[str, Any],
-        data_params: dict[str, Any],
         privacy_params: dict[str, Any],
     ) -> SafeSynthesizerParameters:
         """Build and validate the updated configuration parameters.
 
         Args:
             training_params: Auto-determined training parameters.
-            data_params: Auto-determined data parameters.
             privacy_params: Auto-determined privacy parameters.
 
         Returns:
@@ -305,7 +262,6 @@ class AutoConfigResolver:
         """
         new_params: ConfigPatch = {
             "training": training_params,
-            "data": data_params,
             "privacy": privacy_params,
         }
         logger.debug(f"params to update: {new_params}")
@@ -328,12 +284,8 @@ class AutoConfigResolver:
         training_params.update(self._determine_num_input_records_to_sample())
         training_params.update(self._determine_learning_rate())
 
-        # Determine data params
-        data_params: dict[str, Any] = {}
-        data_params.update(self._determine_max_sequences_per_example())
-
         # Determine privacy params
         privacy_params: dict[str, Any] = {}
         privacy_params.update(self._determine_delta())
 
-        return self._build_updated_params(training_params, data_params, privacy_params)
+        return self._build_updated_params(training_params, privacy_params)
