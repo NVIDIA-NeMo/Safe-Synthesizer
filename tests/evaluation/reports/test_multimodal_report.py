@@ -30,7 +30,7 @@ from nemo_safe_synthesizer.evaluation.reports.multimodal import multimodal_repor
 from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
 from nemo_safe_synthesizer.pii_replacer import ColumnStatistics
 
-from ..conftest import profiled_evaluation_datasets
+from ..conftest import profiled_evaluation_datasets, profiled_report
 
 
 @pytest.fixture(autouse=True)
@@ -117,7 +117,7 @@ def test_from_dataframes_applies_sqs_report_config(fixture_training_df, fixture_
         ),
     )
 
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df,
         synthetic=fixture_synthetic_df,
         test=fixture_test_df,
@@ -137,11 +137,11 @@ def test_from_dataframes_applies_mia_excluded_columns_to_mia_only(
     """``mia_excluded_columns`` reaches MIP and leaves AIA's columns untouched."""
     seen: dict[str, list[str]] = {}
 
-    def fake_mia(training_df, synthetic_df, test_df, column_name=None, dataset_profile=None):
+    def fake_mia(training_df, synthetic_df, test_df, dataset_profile, column_name=None, sentence_model=None):
         seen["mia"] = list(training_df.columns)
         return EvaluationScore(score=10.0, grade=PrivacyGrade.EXCELLENT), None, {}, {}
 
-    def fake_aia(training_df, synthetic_df, quasi_identifier_count, dataset_profile=None):
+    def fake_aia(training_df, synthetic_df, quasi_identifier_count, dataset_profile, sentence_model=None):
         seen["aia"] = list(training_df.columns)
         return EvaluationScore(score=10.0, grade=PrivacyGrade.EXCELLENT), None
 
@@ -151,7 +151,7 @@ def test_from_dataframes_applies_mia_excluded_columns_to_mia_only(
     config = SafeSynthesizerParameters(
         evaluation=EvaluationParameters(pii_replay_enabled=False, mia_excluded_columns=["small_cat"]),
     )
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df,
         synthetic=fixture_synthetic_df,
         test=fixture_test_df,
@@ -167,8 +167,7 @@ def test_from_dataframes_applies_mia_excluded_columns_to_mia_only(
 def test_multimodal_report(
     fixture_training_df, fixture_synthetic_df, fixture_test_df, fixture_skip_privacy_metrics_config
 ):
-
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df,
         synthetic=fixture_synthetic_df,
         test=fixture_test_df,
@@ -198,7 +197,7 @@ def test_multimodal_report(
 def test_time_series_metric_is_absent_when_feature_gate_is_disabled() -> None:
     frame = pd.DataFrame({"value": [0.0, 1.0, 3.0, 2.0, 4.0, 1.0]})
 
-    report = MultimodalReport.from_dataframes(frame, frame.copy(), config=SafeSynthesizerParameters())
+    report = profiled_report(frame, frame.copy(), config=SafeSynthesizerParameters())
 
     assert not any(isinstance(component, AutocorrelationSimilarity) for component in report.components)
     assert _context(report)["with_time_series"] is False
@@ -207,7 +206,7 @@ def test_time_series_metric_is_absent_when_feature_gate_is_disabled() -> None:
 def test_time_series_metric_can_be_disabled_in_time_series_mode() -> None:
     frame = pd.DataFrame({"time": range(6), "value": [0.0, 1.0, 3.0, 2.0, 4.0, 1.0]})
 
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         frame,
         frame.copy(),
         config=_time_series_config(time_series_enabled=False),
@@ -220,7 +219,7 @@ def test_time_series_metric_can_be_disabled_in_time_series_mode() -> None:
 def test_global_evaluation_gate_overrides_time_series_evaluation_gate() -> None:
     frame = pd.DataFrame({"time": range(6), "value": [0.0, 1.0, 3.0, 2.0, 4.0, 1.0]})
 
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         frame,
         frame.copy(),
         config=_time_series_config(evaluation_enabled=False),
@@ -235,7 +234,7 @@ def test_time_series_metric_uses_unsampled_ordered_data_and_renders_profiles() -
     training = pd.DataFrame({"time": time, "value": np.sin(time / 11)})
     synthetic = training.sample(frac=1.0, random_state=17).reset_index(drop=True)
 
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training,
         synthetic,
         config=_time_series_config(report_rows=100),
@@ -255,7 +254,7 @@ def test_time_series_metric_uses_unsampled_ordered_data_and_renders_profiles() -
 def test_enabled_unavailable_time_series_metric_renders_actionable_reason() -> None:
     frame = pd.DataFrame({"time": range(6), "value": [1.0] * 6})
 
-    report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
+    report = profiled_report(frame, frame.copy(), config=_time_series_config())
 
     component = next(item for item in report.components if isinstance(item, AutocorrelationSimilarity))
     assert component.score.score is None
@@ -315,7 +314,7 @@ def test_time_series_report_summarizes_all_profiles_in_one_chart_row() -> None:
 def test_time_series_components_drive_the_rendered_time_series_panel() -> None:
     frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
 
-    report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
+    report = profiled_report(frame, frame.copy(), config=_time_series_config())
 
     context = _context(report)
     cards = context["time_series_cards"]
@@ -334,7 +333,7 @@ def test_time_series_components_drive_the_rendered_time_series_panel() -> None:
 def test_time_series_cards_are_split_by_report_section() -> None:
     frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
 
-    report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
+    report = profiled_report(frame, frame.copy(), config=_time_series_config())
 
     context = _context(report)
     window_group_mia = _card(context, "window-group-mia")
@@ -346,7 +345,7 @@ def test_time_series_report_runs_only_listed_components(monkeypatch: pytest.Monk
     monkeypatch.setattr(multimodal_report_module, "TIME_SERIES_COMPONENTS", ())
     frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
 
-    report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
+    report = profiled_report(frame, frame.copy(), config=_time_series_config())
 
     assert not any(isinstance(component, AutocorrelationSimilarity) for component in report.components)
     assert _context(report)["time_series_cards"] == []
@@ -385,7 +384,7 @@ def test_window_group_mia_metric_renders_in_the_data_privacy_section() -> None:
     config = _time_series_config()
     config.data.group_training_examples_by = "entity"
 
-    report = MultimodalReport.from_dataframes(training, training.copy(), test=holdout, config=config)
+    report = profiled_report(training, training.copy(), test=holdout, config=config)
     _replace_data_privacy_score(report, score=5.0)
 
     component = next(item for item in report.components if isinstance(item, WindowGroupMIA))
@@ -407,7 +406,7 @@ def test_window_group_mia_card_is_hidden_with_the_protection_metrics_panel() -> 
     config = _time_series_config()
     config.data.group_training_examples_by = "entity"
 
-    report = MultimodalReport.from_dataframes(training, training.copy(), test=holdout, config=config)
+    report = profiled_report(training, training.copy(), test=holdout, config=config)
 
     output = render_report(report)
     assert output is not None
@@ -423,7 +422,7 @@ def test_window_group_mia_report_hides_a_closest_training_window_that_is_not_an_
     config = _time_series_config()
     config.data.group_training_examples_by = "entity"
 
-    report = MultimodalReport.from_dataframes(training, synthetic, test=holdout, config=config)
+    report = profiled_report(training, synthetic, test=holdout, config=config)
     _replace_data_privacy_score(report, score=5.0)
 
     component = next(item for item in report.components if isinstance(item, WindowGroupMIA))
@@ -526,7 +525,7 @@ def test_pii_card_keeps_the_detection_failure_with_configured_replay_columns(
         ),
     )
 
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df,
         synthetic=fixture_synthetic_df,
         config=config,
@@ -650,7 +649,7 @@ def test_report_charts_carry_no_training_values_or_rare_categories() -> None:
         evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=False)
     )
 
-    report = MultimodalReport.from_dataframes(training, synthetic, config=config)
+    report = profiled_report(training, synthetic, config=config)
     html = render_report(report)
 
     assert html is not None
@@ -686,7 +685,7 @@ def test_time_series_report_charts_carry_no_training_values() -> None:
         ),
     )
 
-    html = render_report(MultimodalReport.from_dataframes(training, synthetic, config=config))
+    html = render_report(profiled_report(training, synthetic, config=config))
 
     assert html is not None
     assert 'id="autocorrelation-similarity"' in html

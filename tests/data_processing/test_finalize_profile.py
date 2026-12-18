@@ -21,6 +21,7 @@ from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
+    apply_value_types,
     build_profile,
     finalize_profile,
     quality_skip_reason,
@@ -126,7 +127,6 @@ class TestCategorical:
         profile = _finalize(
             {"name": ["Ann Lee"] * 100, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan()
         )
-        assert profile["name"].replace
         assert not profile["name"].categorical
 
     def test_input_category_column_is_categorical(self):
@@ -249,14 +249,12 @@ class TestEntityTypes:
     def test_without_a_plan_long_text_is_free_text_and_the_rest_other(self):
         profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
         assert [column.entity_type for column in profile.columns] == ["free_text", "other", "other"]
-        assert not any(column.replace for column in profile.columns)
 
     def test_the_plan_wins_over_the_free_text_rule(self):
         names = [f"Mary Ann de la Cruz {i}" for i in range(100)]  # more than 2 spaces on average
         profile = _finalize({"name": names, "sex": ["F"] * 100, "phone": ["555"] * 100, "notes": NOTES}, plan=_plan())
         assert profile["name"].entity_type == "full_name"
         assert profile["notes"].entity_type == "free_text"
-        assert [column.name for column in profile.columns if column.replace] == ["name", "phone", "notes"]
 
 
 @pytest.mark.unit
@@ -275,12 +273,20 @@ class TestGenerationSchema:
         assert schema["properties"]["color"] == {"enum": ["green", "red"]}
 
 
+def _evaluation_datasets(
+    training: pd.DataFrame, synthetic: pd.DataFrame, dataset_profile: DatasetProfile | None = None
+) -> EvaluationDatasets:
+    """Profile ``training`` and convert ``synthetic`` with the profile, as a job does, then build the datasets."""
+    training, profile = build_profile(training, dataset_profile)
+    return EvaluationDatasets.from_dataframes(training, apply_value_types(synthetic, profile), dataset_profile=profile)
+
+
 @pytest.mark.unit
 class TestEvaluationReadsTheProfile:
     def test_notes_without_a_plan_get_text_metrics(self):
         training = pd.DataFrame({"notes": NOTES, "color": ["red", "green"] * 50})
         synthetic = pd.DataFrame({"notes": list(reversed(NOTES)), "color": ["green", "red"] * 50})
-        datasets = EvaluationDatasets.from_dataframes(training, synthetic, dataset_profile=build_profile(training)[1])
+        datasets = _evaluation_datasets(training, synthetic, dataset_profile=build_profile(training)[1])
 
         assert datasets.get_text_columns() == ["notes"]
         text_structure = TextStructureSimilarity.from_evaluation_datasets(datasets)
@@ -293,13 +299,13 @@ class TestEvaluationReadsTheProfile:
         # The synthetic copy looks like free text on its own; the profile of the training data decides.
         training = pd.DataFrame({"color": ["red", "green"] * 50})
         synthetic = pd.DataFrame({"color": [f"a b c d {i}" for i in range(100)]})
-        field = EvaluationDatasets.from_dataframes(training, synthetic).evaluation_fields[0]
+        field = _evaluation_datasets(training, synthetic).evaluation_fields[0]
         assert field.training_field_features.type == FieldType.CATEGORICAL
         assert field.synthetic_field_features.type == FieldType.CATEGORICAL
 
     def test_unscored_columns_get_no_distribution(self):
         training = pd.DataFrame({"code": [f"c{i}" for i in range(100)], "age": list(range(100))})
-        datasets = EvaluationDatasets.from_dataframes(training, training.copy())
+        datasets = _evaluation_datasets(training, training.copy())
         fields = {field.name: field for field in datasets.evaluation_fields}
         assert fields["code"].training_field_features.type == FieldType.OTHER
         assert fields["code"].distribution_distance is None

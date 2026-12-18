@@ -547,7 +547,7 @@ def finalize_profile(
     *,
     plan: PiiReplacementPlan | None = None,
 ) -> DatasetProfile:
-    """Decide each column's entity type and set its column flags: ``categorical``, ``replace`` and ``evaluate_quality``.
+    """Decide each column's entity type and set its column flags: ``categorical`` and ``evaluate_quality``.
 
     Entity types come from the PII replacement plan: each column it replaces and each column those
     depend on. Every other column, or every column when there is no plan, gets its entity type
@@ -578,17 +578,16 @@ def finalize_profile(
         plan: The resolved PII replacement plan, or None when PII replacement is off.
 
     Returns:
-        A copy of ``profile`` with the four fields decided for every column.
+        A copy of ``profile`` with the three fields decided for every column.
     """
     planned_types, replaced = _plan_entity_types(plan)
     columns = []
     for column in profile.columns:
         entity_type = planned_types.get(column.name) or _rule_entity_type(column)
-        replace = column.name in replaced
-        is_categorical = _is_categorical(column, entity_type=entity_type, replace=replace, override=None)
-        decided = column.model_copy(
-            update={"entity_type": entity_type, "replace": replace, "categorical": is_categorical}
+        is_categorical = _is_categorical(
+            column, entity_type=entity_type, replace=column.name in replaced, override=None
         )
+        decided = column.model_copy(update={"entity_type": entity_type, "categorical": is_categorical})
         columns.append(decided.model_copy(update={"evaluate_quality": quality_skip_reason(decided) is None}))
     return profile.model_copy(update={"columns": columns})
 

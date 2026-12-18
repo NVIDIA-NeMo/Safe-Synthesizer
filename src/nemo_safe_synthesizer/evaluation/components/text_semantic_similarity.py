@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import logging
+import functools
 import warnings
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -14,17 +14,11 @@ import pandas as pd
 from numpy.linalg import norm
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.stats import ks_2samp
-from tenacity import (
-    RetryError,
-    Retrying,
-    before_sleep_log,
-    stop_after_attempt,
-    wait_exponential,
-)
 
 from ...config.evaluate import DEFAULT_RECORD_COUNT
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.components.component import Component
+from ...evaluation.components.privacy_metric_utils import SentenceModelLoader, load_sentence_model
 from ...evaluation.constants import (
     MIN_RECORDS_FOR_TEXT_AND_PRIVACY_METRICS,
     MIN_RECORDS_FOR_TEXT_METRICS_WITHOUT_WARNING,
@@ -97,9 +91,15 @@ class TextSemanticSimilarity(Component):
 
     @staticmethod
     def from_evaluation_datasets(
-        evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
+        evaluation_datasets: EvaluationDatasets,
+        config: SafeSynthesizerParameters | None = None,
+        sentence_model: SentenceModelLoader = load_sentence_model,
     ) -> TextSemanticSimilarity:
-        """Compute text semantic similarity across all text columns."""
+        """Compute text semantic similarity across all text columns.
+
+        ``sentence_model`` loads the model the columns are embedded with; it is called once.
+        """
+        sentence_model = functools.cache(sentence_model)
         if evaluation_datasets.test is None or evaluation_datasets.test.empty:
             return TextSemanticSimilarity(
                 score=EvaluationScore(
@@ -129,7 +129,7 @@ class TextSemanticSimilarity(Component):
             synthetic_pca = pd.DataFrame()
 
             try:
-                stm = TextSemanticSimilarity._init_sentence_transformer_model()
+                stm = sentence_model()
                 if stm is None:
                     raise RuntimeError("Sentence Transformer Model is None, unable to continue.")
 
@@ -238,28 +238,6 @@ class TextSemanticSimilarity(Component):
     ##
     ## text_semantic_similarity
     ##
-    @staticmethod
-    def _init_sentence_transformer_model() -> SentenceTransformer | None:
-        """Load the sentence transformer model with exponential-backoff retries."""
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError:
-            return None
-
-        try:
-            for attempt in Retrying(
-                # TODO(PLAT-2537): Temporarily increase retries, but we will bundle this model next, so download is not required.
-                # Retry: 10 times, start with 1 second and increase by 2x each time, until 120 secs.
-                # Retry timings: 1, 2, 4, 8, 16, 32, 64, 120, 120, 120. Total wait max: 367 seconds.
-                stop=stop_after_attempt(10),
-                wait=wait_exponential(max=120),
-                before_sleep=before_sleep_log(logger, logging.WARNING),
-            ):
-                with attempt:
-                    return SentenceTransformer("distiluse-base-multilingual-cased-v2")
-        except RetryError:
-            return None
-
     @staticmethod
     def _get_embedding_vectors(
         text_data: pd.Series, sentence_transformer_model: SentenceTransformer

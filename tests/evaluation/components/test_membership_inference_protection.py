@@ -38,7 +38,7 @@ def _grouped_datasets() -> EvaluationDatasets:
 def test_mia_excluded_columns_are_dropped_before_attack(monkeypatch: pytest.MonkeyPatch):
     captured: dict[str, pd.DataFrame] = {}
 
-    def fake_mia(training_df, synthetic_df, test_df, dataset_profile, column_name=None):
+    def fake_mia(training_df, synthetic_df, test_df, dataset_profile, column_name=None, sentence_model=None):
         captured.update(training=training_df, synthetic=synthetic_df, test=test_df)
         return EvaluationScore(score=10.0, grade=PrivacyGrade.EXCELLENT), None, {}, {}
 

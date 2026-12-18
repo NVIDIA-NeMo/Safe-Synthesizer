@@ -33,6 +33,8 @@ from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report impor
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
 from nemo_safe_synthesizer.results import make_nss_results
 
+from .conftest import profiled_report
+
 PLANTED_PII = "planted-ssn-123-45-6789@example.com"
 
 ComponentT = TypeVar("ComponentT", bound=Component)
@@ -66,7 +68,7 @@ def _tabular_report(training: pd.DataFrame | None = None, pii_replay_enabled: bo
             transform_functions={"fake"},
         )
     }
-    return MultimodalReport.from_dataframes(
+    return profiled_report(
         training,
         _frame(2),
         _frame(3, rows=50),
@@ -95,7 +97,7 @@ def _time_series_report() -> MultimodalReport:
             time_series=TimeSeriesEvaluationParameters(enabled=True),
         ),
     )
-    return MultimodalReport.from_dataframes(frame(range(8)), frame(range(2, 10)), frame(range(20, 26)), config=config)
+    return profiled_report(frame(range(8)), frame(range(2, 10)), frame(range(20, 26)), config=config)
 
 
 def _report_with(*components: Component) -> MultimodalReport:

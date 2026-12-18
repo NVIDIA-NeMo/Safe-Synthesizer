@@ -102,8 +102,7 @@ class TrainingBackend(metaclass=abc.ABCMeta):
             tokenization in ``prepare_training_data``.
         workdir: Working directory for artifacts; required.
         dataset_profile: The job's dataset profile, which gives each date column's pattern for
-            the training text and says which columns are categorical, or ``None`` to profile the
-            training data.
+            the training text and says which columns are categorical.
 
     Raises:
         ValueError: If ``workdir`` is not provided.

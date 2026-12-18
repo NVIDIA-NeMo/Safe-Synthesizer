@@ -311,14 +311,9 @@ def calculate_correlation(
         nominal_columns = list()
 
     df_cp = df.copy()
-    # Convert pd.Int64Dtype() and boolean columns to object dtype to handle NaN values with NaN proxies.
-    pandas_dtypes = df_cp[nominal_columns].columns[
-        df_cp[nominal_columns].dtypes.apply(lambda x: x.name in [pd.BooleanDtype(), pd.Int64Dtype()])
-    ]
-
-    df_cp[pandas_dtypes] = df_cp[pandas_dtypes].astype("object")
     # Replace NaNs with NaN proxy only for nominal columns. This helps with more consistency in FCS regardless of the generated row counts.
-    df_cp[nominal_columns] = df_cp[nominal_columns].fillna(f"safe-synthesizer-{uuid.uuid4().hex}")
+    # Through object first: a typed column such as Float64 or UInt64 can't hold the proxy text.
+    df_cp[nominal_columns] = df_cp[nominal_columns].astype(object).fillna(f"safe-synthesizer-{uuid.uuid4().hex}")
 
     corr = np.zeros((len(columns), len(columns)))
     single_value_columns = []
