@@ -31,7 +31,6 @@ from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
 )
-from ..config.types import AUTO_STR
 from ..data_processing.dataset import relax_numeric_bounds
 from ..data_processing.dataset_profile import DatasetProfile
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
@@ -824,19 +823,16 @@ class VllmBackend(GeneratorBackend):
 
 
 def _datetime_bounds(config: SafeSynthesizerParameters) -> dict[str, tuple[object, object]]:
-    """Return each DATETIME column's ``min_value`` and ``max_value`` from ``data.columns``, where either is set.
+    """Return each DATETIME column's ``min_value`` and ``max_value`` from ``data.columns``; ``null`` is no bound.
 
-    ``auto`` counts as no bound: a run measures the training range into ``data.columns`` before training.
+    A run measures every bound the user left ``auto`` into ``data.columns`` before training
+    (``fill_allowed_values``), and every DATETIME column has a pattern.
     """
-    bounds: dict[str, tuple[object, object]] = {}
-    for name, column in config.data.columns.items():
-        if column.value_type != ValueType.DATETIME:
-            continue
-        low = None if column.min_value == AUTO_STR else column.min_value
-        high = None if column.max_value == AUTO_STR else column.max_value
-        if low is not None or high is not None:
-            bounds[name] = (low, high)
-    return bounds
+    return {
+        name: (column.min_value, column.max_value)
+        for name, column in config.data.columns.items()
+        if column.value_type == ValueType.DATETIME
+    }
 
 
 def _max_lora_rank(adapter_rank: int) -> int:
