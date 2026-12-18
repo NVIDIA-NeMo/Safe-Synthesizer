@@ -9,6 +9,7 @@ from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
+from nemo_safe_synthesizer.evaluation.statistics.stats import count_memorized_lines
 
 
 def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, fixture_test_df):
@@ -38,8 +39,9 @@ def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, f
             assert f.distribution_distance is not None
             assert f.distribution_distance > 0.01
         elif f.name in ["other"]:
-            assert f.training_field_features.type == FieldType.OTHER
-            assert f.synthetic_field_features.type == FieldType.OTHER
+            # Text that isn't categorical goes to the text metrics, not the distribution metric.
+            assert f.training_field_features.type == FieldType.TEXT
+            assert f.synthetic_field_features.type == FieldType.TEXT
             assert f.training_field_features.unique_count > 90
             assert f.training_distribution is None
             assert f.distribution_distance is None
@@ -148,4 +150,25 @@ def test_get_columns_of_type(fixture_training_df):
         ["num", "num_Int64", "num_cat", "num_cat_Int64", "small_cat", "boolean"]
     )
     assert set(dataset.get_nominal_columns()) == set(["num_cat", "num_cat_Int64", "small_cat", "boolean"])
-    assert dataset.get_text_columns() == ["text"]
+    assert dataset.get_text_columns() == ["other", "text"]
+
+
+def test_tabular_columns_leave_out_numbers_whose_synthetic_copy_holds_text():
+    # An INTEGER column with a value that isn't a whole number keeps its values as written.
+    training = pd.DataFrame({"age": range(40), "income": [i * 100 for i in range(40)]})
+    synthetic = training.assign(income=["unknown"] * 40)
+
+    dataset = EvaluationDatasets.from_dataframes(training, synthetic, enable_sampling=False)
+
+    assert dataset.get_numeric_columns() == ["age"]
+    assert dataset.get_tabular_columns() == ["age"]
+
+
+def test_memorized_lines_join_columns_whose_copies_differ_in_kind():
+    # Datetimes against their text, and whole numbers against floats.
+    training = pd.DataFrame({"when": pd.to_datetime(["2024-01-01", "2024-01-02"]), "count": [1, 2], "name": ["a", "b"]})
+    synthetic = pd.DataFrame({"when": ["2024-01-01", "2024-01-02"], "count": [1.0, 2.0], "name": ["a", "b"]})
+
+    # A datetime never equals its text, so no row matches; the count no longer raises.
+    assert count_memorized_lines(training, synthetic) == 0
+    assert count_memorized_lines(training.drop(columns="when"), synthetic.drop(columns="when")) == 2

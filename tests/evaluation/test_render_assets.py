@@ -106,7 +106,10 @@ def test_evaluation_report_themes_charts_in_report_assets() -> None:
     assert "{{ tooltip | trim }}" in metric_card
     assert "white-space: normal" in stylesheet
     assert "white-space: pre-line" not in stylesheet
-    assert "column.training.type" in training_columns
+    assert "column.value_type" in training_columns
+    assert "column.scored_by" in training_columns
+    assert "Not scored: {{ column.skip_reason }}" in training_columns
+    assert "ctx.left_out_columns" in training_columns
     assert "column.synthetic_field_features.type" not in training_columns
     assert "columns-table--with-transform" in training_columns
     assert 'class="entity-tags"' in training_columns

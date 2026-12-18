@@ -248,7 +248,7 @@ class Batch:
         """
         valid = [resp.valid_records for resp in self._responses]
         flat_records = [record for records in valid for record in records]
-        df = records_to_dataframe(flat_records)
+        df = records_to_dataframe(flat_records, columns=list(self._processor.schema["properties"]))
         return None if df.empty else df
 
     def log_summary(self, detailed_errors: bool = False) -> None:

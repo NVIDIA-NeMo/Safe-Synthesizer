@@ -651,7 +651,7 @@ def extract_and_validate_timeseries_records(
     return ParsedResponse(records=records, tokenization_time_sec=tokenization_time)
 
 
-def records_to_dataframe(records: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
+def records_to_dataframe(records: Sequence[Mapping[str, Any]], columns: Sequence[str] = ()) -> pd.DataFrame:
     """Return generated records as a DataFrame of object columns, with ``NaN`` for every missing value.
 
     Each value keeps the type it was parsed with, so an ID beyond 2**53 keeps every digit and
@@ -660,13 +660,20 @@ def records_to_dataframe(records: Sequence[Mapping[str, Any]]) -> pd.DataFrame:
     UTF-8, such as the lone surrogates a model sometimes writes, are dropped from text, so the
     records can be written to a file.
 
+    The generation schema doesn't require a column that has blanks in training, so records may
+    leave it out; every column in ``columns`` is still in the result, blank where no record has it.
+
     Args:
         records: Parsed records, one mapping of column name to value each.
+        columns: The columns the records should have, in order; they come first, before any other
+            key a record holds.
 
     Returns:
         The records, one row each.
     """
     result = pd.DataFrame(list(records), dtype=object)
+    others = [name for name in result.columns if name not in set(columns)]
+    result = result.reindex(columns=[*columns, *others]).astype(object)
     result = result.where(result.notna(), np.nan)
     for name in result.columns:
         column = result[name]

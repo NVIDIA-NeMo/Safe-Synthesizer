@@ -7,6 +7,7 @@ import random
 from typing import Self
 
 import pandas as pd
+from pandas.api.types import is_numeric_dtype
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...config.evaluate import DEFAULT_RECORD_COUNT, DEFAULT_SQS_REPORT_COLUMNS
@@ -56,6 +57,14 @@ class EvaluationDatasets(BaseModel):
     evaluation_fields: list[EvaluationField] = Field(
         default=list(), description="Per-column evaluation metadata and distribution scores."
     )
+    left_out_columns: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Training columns left out of the sampled column table and standard quality metrics, in training "
+            "order, with the reason: missing from the synthetic data, or not picked when columns were sampled "
+            "down to evaluation.sqs_report_columns."
+        ),
+    )
 
     # DataFrame fields make pydantic... le sad panda
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -73,15 +82,35 @@ class EvaluationDatasets(BaseModel):
         return [f.name for f in self.evaluation_fields if f.training_field_features.type in types]
 
     def get_tabular_columns(self) -> list[str]:
-        """Return columns that are categorical or numeric."""
-        return self.get_columns_of_type({FieldType.CATEGORICAL, FieldType.NUMERIC})
+        """Return the columns the tabular metrics score: categorical columns and ``get_numeric_columns``."""
+        numeric = set(self.get_numeric_columns())
+        return [
+            f.name
+            for f in self.evaluation_fields
+            if f.training_field_features.type == FieldType.CATEGORICAL or f.name in numeric
+        ]
+
+    def get_numeric_columns(self) -> list[str]:
+        """Return the ``NUMERIC`` columns whose training and synthetic copies both hold numbers.
+
+        A copy holds other values only in DataFrames passed in directly, such as a synthetic INTEGER
+        column with a value that isn't a whole number, which ``profile_frames`` leaves as written.
+        No metric can compare such a column as numbers, so the tabular metrics leave it out.
+        """
+        return [
+            f.name
+            for f in self.evaluation_fields
+            if f.training_field_features.type == FieldType.NUMERIC
+            and is_numeric_dtype(self.training[f.name])
+            and is_numeric_dtype(self.synthetic[f.name])
+        ]
 
     def get_nominal_columns(self) -> list[str]:
         """Return categorical columns."""
         return self.get_columns_of_type({FieldType.CATEGORICAL})
 
     def get_text_columns(self) -> list[str]:
-        """Return the columns of field type ``TEXT``, which the text metrics score."""
+        """Return the TEXT columns that aren't categorical, which the text metrics score."""
         return self.get_columns_of_type({FieldType.TEXT})
 
     @model_validator(mode="after")
@@ -265,9 +294,21 @@ class EvaluationDatasets(BaseModel):
         )
 
         # Sample while we have config params in hand.
+        left_out_columns: dict[str, str] = {}
         if enable_sampling:
-            training, synthetic, test = EvaluationDatasets.subsample_columns(training, synthetic, test, cols)
-            training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic, rows)
+            all_training_columns = list(training.columns)
+            training, synthetic_sampled, test = EvaluationDatasets.subsample_columns(training, synthetic, test, cols)
+            kept = set(training.columns)
+            left_out_columns = {
+                str(column): (
+                    "Not in the synthetic data"
+                    if column not in synthetic.columns
+                    else "Not picked when columns were sampled down to evaluation.sqs_report_columns"
+                )
+                for column in all_training_columns
+                if column not in kept
+            }
+            training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic_sampled, rows)
 
         return EvaluationDatasets(
             training=training,
@@ -275,4 +316,5 @@ class EvaluationDatasets(BaseModel):
             test=test,
             column_statistics=column_statistics,
             dataset_profile=dataset_profile,
+            left_out_columns=left_out_columns,
         )

@@ -128,6 +128,26 @@ def test_batch_to_dataframe_keeps_large_integers_exact():
     assert pd.isna(df["id"].iloc[1])
 
 
+# Purpose: Ensures Batch.to_dataframe has every schema column, even one no record holds.
+# Data: The schema doesn't require "notes", which has blanks in training, and no record writes it.
+# Asserts: "notes" is in the frame, all blank, in the schema's column order.
+def test_batch_to_dataframe_adds_columns_the_records_leave_out():
+    records = [{"id": 1, "name": "Ada"}, {"name": "Grace", "id": 2}]
+    processor = MagicMock()
+    processor.schema = {"properties": {"id": {}, "notes": {}, "name": {}}, "required": ["id", "name"]}
+    processor.return_value = ParsedResponse(
+        records=[ParsedRecord(text=str(r), parsed=r) for r in records],
+        prompt_number=1,
+    )
+    batch = Batch(processor=processor)
+    batch.process(prompt_number=1, text="stub text")
+    df = batch.to_dataframe()
+    assert df is not None
+    assert list(df.columns) == ["id", "notes", "name"]
+    assert df["notes"].isna().all()
+    assert df["notes"].dtype == object
+
+
 # Purpose: Ensures Batch.to_dataframe returns None when no valid records exist.
 # Data: Processor returns 0 valid records.
 # Asserts: to_dataframe() is None.
