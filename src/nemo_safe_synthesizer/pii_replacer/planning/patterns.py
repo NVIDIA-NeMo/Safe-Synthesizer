@@ -18,8 +18,8 @@ from types import MappingProxyType
 from typing import Literal
 
 from ...config.replace_pii import ENTITY_BY_TYPE, EntityType, PatternSyntax
-from ...data_processing.actions.dates import strftime_extra
 from ...data_processing.character_masks import CHARACTER_MASK_ESCAPE_ORDER, CHARACTER_MASK_TOKENS
+from ...data_processing.date_patterns import strftime_extra
 from ...errors import InternalError, ParameterError
 
 __all__ = [

@@ -22,7 +22,6 @@ from transformers import (
 
 from ..cli.artifact_structure import Workdir
 from ..config import SafeSynthesizerParameters
-from ..data_processing.actions.data_actions import ActionExecutor
 from ..data_processing.assembler import TrainingExamples
 from ..data_processing.dataset_profile import DatasetProfile
 from ..llm.metadata import ModelMetadata
@@ -96,10 +95,6 @@ class TrainingBackend(metaclass=abc.ABCMeta):
             [`InferenceEvalCallback`][nemo_safe_synthesizer.training.callbacks.InferenceEvalCallback]
             during training.
         callbacks: Extra HuggingFace ``TrainerCallback`` instances.
-        action_executor: Executor for user-defined data actions (column
-            transforms, type conversions, etc.). When provided, its
-            ``preprocess`` phase runs on the training DataFrame before
-            tokenization in ``prepare_training_data``.
         workdir: Working directory for artifacts; required.
         dataset_profile: The job's dataset profile, which gives each date column's pattern for
             the training text and says which columns are categorical.
@@ -165,7 +160,6 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         eval_dataset: Dataset | None = None,
         generation_eval: bool = False,
         callbacks: list[TrainerCallback] | None = None,
-        action_executor: ActionExecutor | None = None,
         workdir: Workdir | None = None,
         *args,
         training_data: pd.DataFrame,
@@ -182,7 +176,6 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         self.training_data = training_data
         self.generation_eval = generation_eval
         self.callbacks = callbacks or []
-        self.action_executor = action_executor
         self.dataset_profile = dataset_profile
         if not workdir:
             raise ValueError("workdir is required")
@@ -211,9 +204,8 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         """Load, validate, and tokenize the training dataset.
 
         Validates grouping/ordering columns (where applicable), resolves
-        auto-config values, applies time-series processing and
-        ``action_executor`` preprocessing, then assembles tokenized training
-        examples. Populates ``training_examples``, ``dataset_schema``,
+        auto-config values, applies time-series processing, then assembles
+        tokenized training examples. Populates ``training_examples``, ``dataset_schema``,
         ``training_df``, and ``data_fraction``.
         """
         ...

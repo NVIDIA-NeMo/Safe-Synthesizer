@@ -112,16 +112,6 @@ class Batch:
         return sum([len(resp.valid_records) for resp in self._responses])
 
     @property
-    def data_config_rejected_records(self) -> list[tuple[str, str]]:
-        """Error tuples for records rejected by ``data_config`` validation."""
-        return [error for resp in self._responses for error in resp.errors if "data_config" in error[1]]
-
-    @property
-    def num_data_config_rejected_records(self) -> int:
-        """Count of records rejected by ``data_config`` validation."""
-        return len(self.data_config_rejected_records)
-
-    @property
     def valid_record_fraction(self) -> float:
         """Fraction of generated records that passed validation."""
         total_records = self.num_valid_records + self.num_invalid_records
@@ -222,14 +212,7 @@ class Batch:
         err_stats = err_stats.sort_index()
         err_stats = err_stats.sort_values("Percentage", ascending=False, kind="mergesort")
         if LOG_NUM_ERRORS is not None:
-            # separate out data_config errors to ensure they don't get truncated
-
-            data_config_errors = err_stats[err_stats.index.astype("str").str.contains("data_config", na=False)]
-            other_errors = err_stats[~err_stats.index.astype("str").str.contains("data_config", na=False)]
-            other_errors = other_errors.head(LOG_NUM_ERRORS)
-
-            err_stats = pd.concat([data_config_errors, other_errors])
-            err_stats = err_stats.sort_values("Percentage", ascending=False)
+            err_stats = err_stats.head(LOG_NUM_ERRORS)
         return err_stats
 
     @property
@@ -273,8 +256,6 @@ class Batch:
         }
         if self.finish_reasons:
             summary_data["finish_reasons"] = dict(self.finish_reasons)
-        if self.num_data_config_rejected_records:
-            summary_data["num_data_config_rejected_records"] = self.num_data_config_rejected_records
         if self._total_completion_tokens > 0:
             summary_data["completion_tokens"] = self._total_completion_tokens
             summary_data["valid_record_tokens"] = self.total_valid_record_tokens

@@ -20,8 +20,8 @@ from ...config.replace_pii import (
     PiiColumnPlan,
     PiiReplacementPlan,
 )
-from ...data_processing.actions.dates import strftime_extra, strptime_extra
 from ...data_processing.character_masks import compile_character_mask, mask_capacity_shortfall
+from ...data_processing.date_patterns import strftime_extra, strptime_extra
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
 from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES

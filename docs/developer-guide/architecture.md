@@ -38,7 +38,6 @@ graph TB
         DataSource["Input Data"]
         Holdout["Holdout - Train/Test Split"]
         PIIReplacer["PII Replacement"]
-        DataActions["ActionExecutor"]
         Assembler["ExampleAssembler"]
     end
 
@@ -98,8 +97,7 @@ graph TB
 
     DataSource --> Holdout
     Holdout --> PIIReplacer
-    PIIReplacer --> DataActions
-    DataActions --> Assembler
+    PIIReplacer --> Assembler
 
     TrainingBackendBase --> HFBackend
     HFBackend --> ModelLoader
@@ -305,7 +303,6 @@ Path: `src/nemo_safe_synthesizer/data_processing/`
 
 - Holdout (`holdout/`): splits data into train/test sets with stratification support
 - `pii_replacer/`: PII replacement plan discovery, replacement, and the managed local vLLM server; see [PII Replacement Internals](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/design.md#pii-replacement-internals)
-- ActionExecutor (`actions/`): executes data transformations (date normalization, distributions)
 - ExampleAssembler (`assembler.py`): converts records to JSON format, tokenizes for model training, handles truncation and padding
 
 ### 3. Training Backend
@@ -392,5 +389,4 @@ The execution follows a clear pipeline: Data --> PII Replacement --> Training --
 1. Custom Training Backend: implement `TrainingBackend` abstract class
 2. Custom Generation Backend: implement `GeneratorBackend` abstract class
 3. Custom Evaluation Component: extend `Component` base class
-4. Custom Data Actions: add to `data_processing/actions/`
-5. Custom evaluation metrics: extend the evaluation component interface
+4. Custom evaluation metrics: extend the evaluation component interface

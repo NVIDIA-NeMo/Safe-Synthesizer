@@ -1,20 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib
 from logging import INFO
-from unittest import mock
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
 from nemo_safe_synthesizer.generation.batch import Batch
 from nemo_safe_synthesizer.generation.processors import ParsedRecord, ParsedResponse
-from nemo_safe_synthesizer.generation.results import rejected_record_to_error
-
-batch_module = importlib.import_module("nemo_safe_synthesizer.generation.batch")
 
 
 # Purpose: Provides a processor mock with a heavy distribution of invalid records and categorized errors
@@ -63,24 +57,6 @@ def fixture_mock_processor_errors():
         prompt_number=1,
     )
     return mock_processor
-
-
-# Purpose: Extends the error-heavy processor with synthetically "rejected by data_config" records.
-# Data: Adds 5 rejected records with reasons reason1/reason2 to invalid_records and errors.
-@pytest.fixture
-def fixture_mock_processor_rejected_records(fixture_mock_processor_errors: MagicMock):
-    reject_reason = MetadataColumns.REJECT_REASON.value
-    rejected_records = [
-        {"a": "a1", reject_reason: "reason1"},
-        {"a": "a2", reject_reason: "reason1"},
-        {"a": "a3", reject_reason: "reason2"},
-        {"a": "a4", reject_reason: "reason2"},
-        {"a": "a5", reject_reason: "reason2"},
-    ]
-    fixture_mock_processor_errors.return_value.records.extend(
-        ParsedRecord(text=str(r), error=rejected_record_to_error(r)) for r in rejected_records
-    )
-    return fixture_mock_processor_errors
 
 
 # Purpose: Validates Batch.process aggregates counts and derived metrics for a single prompt.
@@ -230,36 +206,6 @@ def test_log_summary(detailed_errors, caplog, fixture_mock_processor_errors):
         assert "Invalid JSON" in error_data
         assert "Groupby generation failed" in error_data
         assert "Missing required field" in error_data
-
-
-# Purpose: Ensures data_config rejection reasons are surfaced even when log is truncated.
-# Data: Processor with added rejected records; LOG_NUM_ERRORS patched to 3.
-# Asserts: Summary includes total valid/invalid and count of data_config-invalid; reasons displayed.
-def test_log_summary_data_config(caplog, fixture_mock_processor_rejected_records):
-    caplog.set_level(INFO)
-    batch = Batch(processor=fixture_mock_processor_rejected_records)
-    batch.process(prompt_number=1, text="stub text")
-
-    # ensure we display data_config errors even if there's more than LOG_NUM_ERRORS
-    with mock.patch.object(batch_module, "LOG_NUM_ERRORS", 3):
-        batch.log_summary()
-
-    # Extract ctx data from log records (logging passes extra data to record attributes)
-    ctx_data = [getattr(record, "ctx", None) for record in caplog.records if hasattr(record, "ctx")]
-    assert len(ctx_data) == 2, f"Expected 2 log records with ctx, got {len(ctx_data)}"
-
-    # First record is the summary
-    summary_ctx = ctx_data[0]
-    assert summary_ctx is not None
-    assert summary_ctx["tabular_data"]["num_valid_records"] == 2
-    assert summary_ctx["tabular_data"]["num_invalid_records"] == 25
-    assert summary_ctx["tabular_data"]["num_data_config_rejected_records"] == 5
-
-    # Second record is the error statistics - check for data_config rejection reason
-    error_ctx = ctx_data[1]
-    assert error_ctx is not None
-    error_data = error_ctx["tabular_data"]
-    assert any("Failed data_config validation due to [reason1]" in key for key in error_data)
 
 
 # ---------------------------------------------------------------------------

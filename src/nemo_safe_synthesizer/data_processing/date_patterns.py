@@ -1,11 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Date string parsing, formatting, and inference utilities.
+"""Date patterns: parsing, formatting, and format inference.
 
 Supports ISO8601 timezone offsets and numbers without a leading zero (via ``strftime_extra`` /
-``strptime_extra``), permutation-based format inference (``parse_date``),
-and date randomization for PII replacement (``randomize``).
+``strptime_extra``) and permutation-based format inference (``maybe_d_str_to_fmt_multiple``).
 """
 
 from __future__ import annotations
@@ -14,11 +13,9 @@ import itertools
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from random import randint
+from datetime import datetime
 from typing import Optional
 
-DAYS_TO_MS = 8.64e7
 MASK_CH = "#"
 
 date_component_orders = [
@@ -297,23 +294,6 @@ class ParsedDate:
         comps = self.component_order.split(" ")
         return self.tokenized_date.assemble_str_from_components(comps)
 
-    def date_to_fmt_str(self, date: datetime) -> str:
-        """Given a new date object, returns that date in the parsed date format"""
-        comps = date.strftime(self.component_order).split(" ")
-        return self.tokenized_date.assemble_str_from_components(comps)
-
-    def shift(self, days: int | None = None, ms: int | None = None, delta: timedelta | None = None) -> str:
-        """Given a date shift in days or milliseconds or a ``timedelta`` object,
-        will return a new date using the same original string format.
-        Shifting by milliseconds is useful if the date is a timestamp.
-        """
-        if not isinstance(delta, timedelta):
-            if not days or ms:
-                raise ValueError("must specify days or ms")
-            delta = timedelta(milliseconds=ms) if ms else timedelta(days=days)
-        new_date = self.date + delta
-        return self.date_to_fmt_str(new_date)
-
 
 def tokenize_date_str(input: str) -> TokenizedStr:
     """Given a raw input date, will return an instance of ``TokenizedStr``. Any
@@ -376,14 +356,6 @@ def maybe_match(date, format) -> Optional[datetime]:
         return None
 
 
-def parse_date(
-    input_date: str,
-    date_str_fmts: list[str] | set[str] = date_str_fmt_permutations,
-) -> Optional[ParsedDate]:
-    """Parse a date string and return the first matching ``ParsedDate``, or None."""
-    return next(parse_date_multiple(input_date, date_str_fmts), None)
-
-
 def parse_date_multiple(
     input_date: str,
     date_str_fmts: list[str] | set[str] = date_str_fmt_permutations,
@@ -395,31 +367,6 @@ def parse_date_multiple(
         date = maybe_match(tokenized_date.component_str, str_fmt)
         if date:
             yield ParsedDate(str_fmt, date, tokenized_date)
-
-
-def randomize(date: str, days: int) -> Optional[str]:
-    """Given a date string of some unknown format, returns a randomly shifted version
-    of that date.
-
-    Args:
-        date: The date string to shift
-        days: The max number of days to shift the date by. The range of valid days
-            include [-days, days].
-    """
-    parsed_date = parse_date(date)
-
-    if not parsed_date:
-        return None
-
-    if days == 0:
-        return None
-
-    # days_to_shift must be non-zero
-    days_to_shift = randint(-days, days)
-    while days_to_shift == 0:
-        days_to_shift = randint(-days, days)
-
-    return parsed_date.shift(days_to_shift)
 
 
 def d_str_to_fmt_multiple(input_date: str) -> Iterator[str]:
@@ -434,8 +381,3 @@ def maybe_d_str_to_fmt_multiple(input_date: str) -> Iterator[str]:
         yield from d_str_to_fmt_multiple(input_date)
     except ValueError:
         return
-
-
-def d_str_to_fmt(input_date: str) -> Optional[str]:
-    """Infer the most likely ``strftime`` format string for a date string, or None."""
-    return next(d_str_to_fmt_multiple(input_date), None)

@@ -270,7 +270,7 @@ class TimeseriesBackend(VllmBackend):
            d. Process LLM outputs into per-group Batch objects
            e. For each group:
               - Validate chronological order against group's last timestamp
-              - Apply data actions and post-processing checks to every sampled response
+              - Apply post-processing checks to every sampled response
               - Retain one validated response (deterministic: most accepted rows;
                 flexible: first ending with the final-row marker, else first valid)
               - Update group state from accepted records (history, last_timestamp)
@@ -653,8 +653,8 @@ class TimeseriesBackend(VllmBackend):
         Records must match the active group and advance the generated sequence
         index contiguously. This method invalidates records after the first
         structural failure or stopping row. The stopping candidate remains
-        tentative until data actions have accepted it. Source timestamps are
-        checked after data actions in ``_validate_postprocessed_sequence_indices``.
+        tentative until the post-processing checks have accepted it. Source timestamps are
+        checked in ``_validate_postprocessed_sequence_indices``.
 
         Args:
             state: Active generation state for the group.
@@ -716,20 +716,17 @@ class TimeseriesBackend(VllmBackend):
         self,
         state: GroupState,
         batch: Batch,
-        batches: GenerationBatches,
     ) -> list[_ResponseOutcome]:
         """Validate every sampled response before one is selected.
 
-        Each response is trimmed to its structurally valid prefix, data actions
-        run on all responses, and post-processed rows are checked again. Selection
-        therefore only considers rows that would actually be accepted, so a
-        response rejected by data actions or post-processed checks cannot displace
-        another valid response. Data-action history is not updated here.
+        Each response is trimmed to its structurally valid prefix, and its rows
+        are checked again. Selection therefore only considers rows that would
+        actually be accepted, so a response rejected by these checks cannot
+        displace another valid response.
 
         Args:
             state: Active generation state for the group.
             batch: The group's batch of sampled responses.
-            batches: Accumulator that applies data actions.
 
         Returns:
             The accepted rows and termination reason of each response, in order.
@@ -741,7 +738,6 @@ class TimeseriesBackend(VllmBackend):
             )
             for response in batch._responses
         ]
-        batches.postprocess_batch(batch, commit_history=False)
         outcomes: list[_ResponseOutcome] = []
         for retained, accepted_row_stop in trimmed:
             self._validate_postprocessed_group_identity(state, retained)
@@ -798,7 +794,7 @@ class TimeseriesBackend(VllmBackend):
         """Parse the source timestamp of a post-processed record, or ``None`` when absent or unparseable.
 
         Post-processing restores the source representation, so values follow
-        ``source_timestamp_format``; data actions may also return datetime objects.
+        ``source_timestamp_format``; values may also be datetime objects.
         """
         metadata = self._flexible_metadata
         if metadata is None or metadata.source_timestamp_column is None or metadata.source_timestamp_format is None:
@@ -848,7 +844,7 @@ class TimeseriesBackend(VllmBackend):
         self,
         accepted_row_stop: tuple[str, ParsedRecord] | None,
     ) -> str | None:
-        """Resolve termination after data actions have accepted or rejected marker/cap rows."""
+        """Resolve termination after the post-processing checks have accepted or rejected marker/cap rows."""
         if accepted_row_stop is None:
             return None
         reason, candidate = accepted_row_stop
@@ -886,8 +882,8 @@ class TimeseriesBackend(VllmBackend):
 
         Each accepted row must advance the sequence index by one. When the source
         data has a timestamp column, its post-processed value must also be
-        non-decreasing and follow any asserted interval. Checks run after data
-        actions so they apply to the values that are actually returned.
+        non-decreasing and follow any asserted interval. Checks run on post-processed
+        records so they apply to the values that are actually returned.
         """
         if self._flexible_metadata is None:
             return
@@ -1204,7 +1200,7 @@ class TimeseriesBackend(VllmBackend):
         Args:
             state: The group state.
             batch: The batch containing results for this group.
-            accepted_records: Retained records that passed data actions.
+            accepted_records: Retained records that passed the post-processing checks.
             invalid_fraction_threshold: Threshold for invalid fraction.
             termination_reason: Explicit flexible time-series stop reason, when detected.
 
@@ -1458,10 +1454,9 @@ class TimeseriesBackend(VllmBackend):
                 batch = group_batches[state.group_id]
                 if self.config.data.timestamp_interval_seconds is not None:
                     self._check_chronological_for_group(batch, state)
-                outcomes = self._evaluate_responses(state, batch, batches)
+                outcomes = self._evaluate_responses(state, batch)
                 selected_index = self._select_response(outcomes)
                 self._retain_single_valid_response(batch, preferred_index=selected_index)
-                batches.commit_history(batch)
                 if selected_index is None:
                     accepted_records: list[ParsedRecord] = []
                     termination_reason: str | None = None
@@ -1483,7 +1478,7 @@ class TimeseriesBackend(VllmBackend):
                         termination_reason=termination_reason,
                     )
                 state.batches.append(batch)
-                batches.add_batch(batch, apply_data_actions=False)
+                batches.add_batch(batch)
                 # Time-series retries are tracked per group. Since completion is
                 # determined from post-processed records, a batch-level zero-record
                 # status can safely be cleared while group processing continues.
@@ -1585,10 +1580,7 @@ class TimeseriesBackend(VllmBackend):
 
         return final_records
 
-    def generate(
-        self,
-        data_actions_fn: utils.DataActionsFn | None = None,
-    ) -> GenerateJobResults:
+    def generate(self) -> GenerateJobResults:
         """Generate time-series tabular data using Nemo Safe Synthesizer.
 
         All time series are processed as groups (single-sequence is treated as 1 group
@@ -1603,9 +1595,6 @@ class TimeseriesBackend(VllmBackend):
             ``INCOMPLETE`` and rows from failed groups are discarded. Groups are
             the same as those seen during training in
             ``model_metadata.timeseries_group_values``.
-
-        Args:
-            data_actions_fn: Optional function that takes a DataFrame and returns a modified DataFrame.
 
         Returns:
             Generation results object, which includes a DataFrame of generated records.
@@ -1629,10 +1618,7 @@ class TimeseriesBackend(VllmBackend):
             ignore_eos=False,
         )
 
-        batches = GenerationBatches(
-            target_num_records=num_records,
-            data_actions_fn=data_actions_fn,
-        )
+        batches = GenerationBatches(target_num_records=num_records)
 
         # Use parallel group generation (single-sequence is just 1 group)
         num_groups = len(self._groups)
