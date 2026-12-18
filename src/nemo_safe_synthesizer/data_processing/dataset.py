@@ -18,7 +18,7 @@ import pandas as pd
 from ..config.columns import ALLOWED_VALUE_FIELDS, ColumnSettings, ValueType
 from ..config.types import AUTO_STR
 from ..errors import InternalError
-from .dataset_profile import ColumnProfile, DatasetProfile, build_profile, format_datetimes
+from .dataset_profile import ColumnProfile, DatasetProfile, format_datetimes
 
 JSON_TYPES = {
     ValueType.TEXT: ["string"],
@@ -70,7 +70,8 @@ def _handle_enum_value(v: object) -> None | int | float | bool | str:
 def make_json_schema(
     df: pd.DataFrame,
     profile: DatasetProfile,
-    settings: Mapping[str, ColumnSettings] | None = None,
+    settings: Mapping[str, ColumnSettings],
+    control_columns: Mapping[str, dict] | None = None,
 ) -> dict:
     """Generate a JSON schema from the given DataFrame.
 
@@ -83,34 +84,43 @@ def make_json_schema(
     The enum and bounds are the allowed values in ``settings`` (``data.columns``), where a run
     measured them on the training split (``column_settings.fill_allowed_values``): a list in
     ``enum_values`` is the enum, ``min_value`` and ``max_value`` bound a number column,
-    ``min_str_length`` and ``max_str_length`` a text column, and ``null`` drops the bound. Columns
-    ``settings`` lacks, such as time-series control columns, are measured on ``df`` the same way
-    (``computed_allowed_values``). A DATETIME column's bounds are
-    dates, which generation checks against the column's pattern instead (see
-    ``record_utils.DATETIME_BOUNDS_KEY``), so its text gets length bounds measured on ``df``.
+    ``min_str_length`` and ``max_str_length`` a text column, and ``null`` drops the bound. A
+    DATETIME column's bounds are dates, which generation checks against the column's pattern
+    instead (see ``record_utils.DATETIME_BOUNDS_KEY``), so its text gets length bounds measured on
+    ``df``.
 
     Args:
         df: DataFrame to derive a JSON schema from, such as the replaced training split.
         profile: The job's dataset profile, which gives each column's value type and says which
-            columns are categorical. Columns it lacks, such as the time-series control columns,
-            are profiled from ``df``.
+            columns are categorical.
         settings: The run's resolved ``data.columns``, by column name, with every allowed value filled in.
+        control_columns: The schema of each column the pipeline added, which the profile lacks,
+            such as the time-series sequence index (``timeseries_preprocessing.control_column_schemas``).
+
+    Raises:
+        InternalError: If a column is in neither ``profile`` nor ``control_columns``, or a profiled
+            column has no settings or leaves an allowed value ``auto``.
 
     Returns:
         A dictionary representing the JSON schema with ``type``, ``properties``,
         and ``required`` keys.
     """
     schema = {"type": "object", "properties": {}, "required": []}
-    df, built = build_profile(df, profile)
-
-    settings = settings or {}
-    for col, profiled in zip(df.columns, built.columns, strict=True):
+    control_columns = control_columns or {}
+    for col in df.columns:
+        name = str(col)
         series = df[col]
-        allowed = _allowed_values(series, str(col), settings.get(str(col)), profiled)
-        if isinstance(allowed["enum_values"], list):
-            col_schema: dict = {"enum": list(allowed["enum_values"])}
+        if name in control_columns:
+            col_schema: dict = dict(control_columns[name])
         else:
-            col_schema = _typed_schema(series, allowed, profiled.value_type)
+            profiled = profile.get(name)
+            if profiled is None:
+                raise InternalError(f"the generation schema has no profile for column {name!r}")
+            allowed = _allowed_values(name, settings.get(name))
+            if isinstance(allowed["enum_values"], list):
+                col_schema = {"enum": list(allowed["enum_values"])}
+            else:
+                col_schema = _typed_schema(series, allowed, profiled.value_type)
         schema["properties"][col] = col_schema
 
         if not series.isna().any():
@@ -119,16 +129,14 @@ def make_json_schema(
     return schema
 
 
-def _allowed_values(
-    series: pd.Series, name: str, column: ColumnSettings | None, profiled: ColumnProfile
-) -> dict[str, object]:
-    """Return a column's allowed values: those ``column`` holds, or, without settings, those measured on ``series``.
+def _allowed_values(name: str, column: ColumnSettings | None) -> dict[str, object]:
+    """Return the allowed values ``column`` holds, as ``fill_allowed_values`` measured them.
 
     Raises:
-        InternalError: If ``column`` leaves an allowed value ``auto``, which ``fill_allowed_values`` measures first.
+        InternalError: If there are no settings, or they leave an allowed value ``auto``.
     """
     if column is None:
-        return computed_allowed_values(series, profiled)
+        raise InternalError(f"data.columns has no settings for {name!r} when the generation schema is built")
     held = {field: getattr(column, field) for field in ALLOWED_VALUE_FIELDS}
     if unset := [field for field, value in held.items() if value == AUTO_STR]:
         raise InternalError(f"data.columns.{name} leaves {', '.join(unset)} auto when the generation schema is built")

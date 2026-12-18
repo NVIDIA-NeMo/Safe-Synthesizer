@@ -175,3 +175,30 @@ def _bound_or(config: SafeSynthesizerParameters, field: str, computed: str, time
     if moment is None:
         raise InternalError(f"data.columns.{column}.{field} {value!r} is not a date in {timestamp_format!r}")
     return strftime_extra(moment, timestamp_format)
+
+
+def control_column_schemas(
+    config: SafeSynthesizerParameters, metadata: TimeseriesMetadata | None, profile: DatasetProfile
+) -> dict[str, dict]:
+    """Return the generation schema of each column ``process_timeseries_data`` adds, which the profile lacks.
+
+    Flexible processing adds the sequence index, from 0 to ``max_records - 1``, and the final-row
+    marker, ``false`` or ``true``. Deterministic processing of a series with no timestamp column
+    adds elapsed seconds, from 0 to the common stop. None of them has blanks.
+
+    Args:
+        config: The configuration ``process_timeseries_data`` updated, which names the added timestamp column.
+        metadata: The time-series metadata ``process_timeseries_data`` returned.
+        profile: The dataset profile, which has every input column.
+    """
+    if metadata is None:
+        return {}
+    if (flexible := metadata.flexible) is not None:
+        return {
+            flexible.index_column: {"type": "integer", "minimum": 0, "maximum": flexible.max_records - 1},
+            flexible.marker_column: {"enum": [False, True]},
+        }
+    column = config.data.timestamp_column
+    if column is None or column in profile:
+        return {}
+    return {column: {"type": "integer", "minimum": 0, "maximum": int(float(str(metadata.stop_timestamp)))}}

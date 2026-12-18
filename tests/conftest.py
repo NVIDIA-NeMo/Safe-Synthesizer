@@ -486,17 +486,39 @@ def fixture_tokenizer(fixture_smollm3_tokenizer):
     return transformers.AutoTokenizer.from_pretrained(fixture_smollm3_tokenizer)
 
 
+def measured_schema(df: pd.DataFrame, profile: object = None) -> dict:
+    """Return ``df``'s generation schema, with allowed values measured on ``df`` as a run's settings hold them.
+
+    Columns ``profile`` lacks, or every column without one, are profiled from ``df`` first.
+    """
+    from nemo_safe_synthesizer.config.columns import ColumnSettings
+    from nemo_safe_synthesizer.data_processing.dataset import computed_allowed_values, make_json_schema
+    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
+
+    typed, built = build_profile(df, profile)  # ty: ignore[invalid-argument-type] -- None or a DatasetProfile
+    settings = {
+        column.name: ColumnSettings(**computed_allowed_values(typed[column.name], column))  # ty: ignore[invalid-argument-type] -- allowed-value fields
+        for column in built.columns
+    }
+    return make_json_schema(typed, built, settings)
+
+
+@pytest.fixture(name="measured_schema")
+def fixture_measured_schema():
+    """Return ``measured_schema``, which builds a DataFrame's generation schema as a run does."""
+    return measured_schema
+
+
 @pytest.fixture
 def fixture_lmsys_dataset_jsonl_and_schema(
     fixture_lmsys_chat_non_english_dataset,
 ) -> tuple[str, dict]:
     """LMSYS non-English chat dataset serialized as JSONL with its inferred JSON schema."""
-    from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
-    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
     from nemo_safe_synthesizer.data_processing.record_utils import records_to_jsonl
 
-    df = fixture_lmsys_chat_non_english_dataset
-    return records_to_jsonl(df), make_json_schema(*build_profile(df))
+    return records_to_jsonl(fixture_lmsys_chat_non_english_dataset), measured_schema(
+        fixture_lmsys_chat_non_english_dataset
+    )
 
 
 @pytest.fixture
@@ -506,10 +528,7 @@ def fixture_valid_iris_dataset_jsonl_and_schema(
     """First 5 Iris rows as JSONL with inferred JSON schema for processor / regex tests."""
     from io import StringIO
 
-    from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
-    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
-
     sample_df = pd.DataFrame(fixture_iris_dataset[:5])
     str_buffer = StringIO()
     sample_df.to_json(str_buffer, orient="records", lines=True)
-    return str_buffer.getvalue(), make_json_schema(*build_profile(sample_df))
+    return str_buffer.getvalue(), measured_schema(sample_df)

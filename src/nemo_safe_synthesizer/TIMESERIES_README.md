@@ -100,7 +100,10 @@ zero-based `_time_idx` within each group and an `_is_last_row` marker to the
 final source row. A configured source timestamp remains a synthesized column;
 `_time_idx` becomes the checked generation-time sequence column with interval
 one. If training-time preprocessing actions remove rows, the index, marker, and
-record cap are recomputed afterward. During generation, source timestamps are
+record cap are recomputed afterward. The profile lacks these added columns, so
+`control_column_schemas` gives their generation schema: the index runs from 0
+to the record cap minus one, and the marker is `false` or `true`; a generated
+elapsed-seconds timestamp runs from 0 to the common stop. During generation, source timestamps are
 checked after data actions restore the source representation: they must not
 decrease within a group and must follow `timestamp_interval_seconds` when it is
 set. Both control columns are removed from final output; the original

@@ -636,7 +636,7 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
     Columns ``profile`` lacks, or every column when there is no profile, get value type detection
     (``read_columns``) and column flags (``finalize_profile``). Text columns are read with the
     text rules, so a column of numbers written as text is INTEGER or DECIMAL. Used when
-    evaluation or training runs on DataFrames outside a full job, or on columns added after load.
+    evaluation runs on DataFrames outside a full job, or on columns it derives after load.
 
     Args:
         df: The data to profile.

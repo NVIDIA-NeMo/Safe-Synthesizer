@@ -18,7 +18,6 @@ from nemo_safe_synthesizer.data_processing.column_settings import (
     columns_to_read_as_text,
     resolve_column_settings,
 )
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
@@ -316,23 +315,18 @@ class TestEntityTypes:
 
 @pytest.mark.unit
 class TestGenerationSchema:
-    def test_only_categorical_columns_get_an_enum(self):
+    def test_only_categorical_columns_get_an_enum(self, measured_schema):
         df = pd.DataFrame({"color": ["red", "green"] * 50, "code": [f"c{i}" for i in range(100)]})
         _, profile = read_columns(df, from_text=False)
 
-        schema = make_json_schema(df, finalize_profile(profile))
+        schema = measured_schema(df, finalize_profile(profile))
         assert schema["properties"]["color"] == {"enum": ["green", "red"]}
         assert "enum" not in schema["properties"]["code"]
 
-        overridden = make_json_schema(
+        overridden = measured_schema(
             df, finalize_profile(profile, settings={"color": ColumnSettings(categorical=False)})
         )
         assert "enum" not in overridden["properties"]["color"]
-
-    def test_columns_the_profile_lacks_are_profiled_from_the_data(self):
-        df = pd.DataFrame({"color": ["red", "green"] * 50})
-        schema = make_json_schema(df, DatasetProfile(columns=[]))
-        assert schema["properties"]["color"] == {"enum": ["green", "red"]}
 
 
 def _evaluation_datasets(

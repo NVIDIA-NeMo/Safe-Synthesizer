@@ -10,7 +10,7 @@ from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, finalize_profile, read_columns
 from nemo_safe_synthesizer.defaults import PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import DataError, ParameterError
-from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
+from nemo_safe_synthesizer.training.timeseries_preprocessing import control_column_schemas, process_timeseries_data
 
 
 def _profile(data: pd.DataFrame, config: SafeSynthesizerParameters) -> DatasetProfile:
@@ -44,6 +44,10 @@ def test_process_timeseries_data_adds_pseudo_group_and_elapsed_timestamp():
     assert list(df_result["elapsed_seconds"]) == [0, 60, 120]
     assert df_result[PSEUDO_GROUP_COLUMN].nunique() == 1
     assert list(df_result.columns) == [PSEUDO_GROUP_COLUMN, "elapsed_seconds", "value"]
+    profile = _profile(df, config)
+    assert control_column_schemas(result_config, metadata, profile) == {
+        "elapsed_seconds": {"type": "integer", "minimum": 0, "maximum": 120}
+    }
 
 
 def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_pattern():
@@ -607,3 +611,19 @@ def test_process_keeps_datetime_timestamps_so_records_sort_by_date(groups):
     assert pd.api.types.is_datetime64_any_dtype(result["timestamp"])
     group_a = result[result["group"] == "A"].sort_values("timestamp")["value"].tolist()
     assert group_a[-1] == 2  # 01/02/2024, the latest date
+
+
+def test_flexible_control_columns_get_fixed_schemas():
+    """The sequence index and the final-row marker get their schemas from the metadata, even on a tiny frame."""
+    data = pd.DataFrame({"group": ["A", "A", "B"], "ts": [0, 60, 0], "value": [1, 2, 3]})
+    config = SafeSynthesizerParameters.from_params(
+        is_timeseries=True, order_training_examples_by="ts", group_training_examples_by="group", rope_scaling_factor=1
+    )
+    profile = _profile(data, config)
+
+    _, result_config, metadata = process_timeseries_data(data, config, profile)
+
+    assert control_column_schemas(result_config, metadata, profile) == {
+        "_time_idx": {"type": "integer", "minimum": 0, "maximum": 1},
+        "_is_last_row": {"enum": [False, True]},
+    }
