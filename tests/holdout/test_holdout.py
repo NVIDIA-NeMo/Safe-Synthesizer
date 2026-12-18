@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from nemo_safe_synthesizer.config import DataParameters
+from nemo_safe_synthesizer.config.autoconfig import AutoConfigResolver
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.errors import DataError, ParameterError
 from nemo_safe_synthesizer.holdout.holdout import (
@@ -189,3 +191,18 @@ def test_complains_when_holdout_is_too_small(df):
         holdout = Holdout(SafeSynthesizerParameters.from_params(holdout=0.04))
         holdout.train_test_split(df)
     assert str(excinfo.value) == f"{HOLDOUT_TOO_SMALL_ERROR}"
+
+
+def test_saved_config_random_state_reproduces_holdout_split(df):
+    # The SDK builder passes the data section in explicitly; its seed is drawn when it is validated.
+    config = SafeSynthesizerParameters(data=DataParameters())
+    _, test = Holdout(config).train_test_split(df)
+
+    # Autoconfig rebuilds the config before training saves it.
+    resolved = AutoConfigResolver(df, config).resolve()
+    saved = SafeSynthesizerParameters.model_validate_json(resolved.model_dump_json())
+
+    assert saved.data.random_state == config.data.random_state
+    _, saved_test = Holdout(saved).train_test_split(df)
+    assert test is not None and saved_test is not None
+    pd.testing.assert_frame_equal(saved_test, test)
