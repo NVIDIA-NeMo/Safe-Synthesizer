@@ -43,7 +43,6 @@ from nemo_safe_synthesizer.pii_replacer.planning import llm as llm_module
 from nemo_safe_synthesizer.pii_replacer.planning.llm import (
     MAX_BATCH_BYTES,
     MAX_BATCH_ENTRIES,
-    MAX_REQUEST_ATTEMPTS,
     RETRY_BASE_DELAY_SECONDS,
     RETRY_MAX_DELAY_SECONDS,
     _aligned_samples,
@@ -1022,11 +1021,33 @@ class TestLLMPlanEnhancer:
         assert amount["allowed_entity_types"] == ["unique_identifier", "gender", "ethnic_background", "other"]
         assert "allowed_entity_types" not in note
 
-    def test_an_entity_type_a_typed_column_cant_hold_is_rejected(self) -> None:
+    def test_an_entity_type_a_typed_column_cant_hold_keeps_the_rule_answer(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dataframe = pd.DataFrame({"account": [1001, 1002]})
+        rules = {"account": ColumnClassification(column_name="account", entity_type=EntityType.UNIQUE_IDENTIFIER)}
+        enhancer, transport = _enhancer([_classifications({"account": "phone_number"}, replace={"account": False})])
+
+        with caplog.at_level(logging.INFO):
+            classified = enhancer.classify(
+                PlanDiscoveryInput(
+                    dataframe=dataframe,
+                    profile=_profile(dataframe),
+                    group_column=None,
+                    protected_columns=frozenset(),
+                    rule_classifications=rules,
+                )
+            )
+
+        assert list(classified.entity_types.values()) == [EntityType.UNIQUE_IDENTIFIER]
+        # The replace answer was given for an entity type the column can't hold, so it is dropped.
+        assert classified.replace == {}
+        assert len(transport.calls) == 1
+        assert "they keep the rules' answer" in caplog.text
+
+    def test_an_entity_type_a_typed_column_cant_hold_becomes_other_without_a_rule_answer(self) -> None:
         dataframe = pd.DataFrame({"amount": [1001, 1002]})
-        enhancer, transport = _enhancer(
-            [_classifications({"amount": "phone_number"}), _classifications({"amount": "other"})]
-        )
+        enhancer, transport = _enhancer([_classifications({"amount": "phone_number"})])
 
         classified = enhancer.classify(
             PlanDiscoveryInput(
@@ -1035,29 +1056,7 @@ class TestLLMPlanEnhancer:
         )
 
         assert list(classified.entity_types.values()) == [EntityType.OTHER]
-        assert len(transport.calls) == 2
-        feedback = transport.calls[1][0][-1]["content"]
-        assert "'amount' is stored as integer, which can't be phone_number" in feedback
-        assert "choose one of unique_identifier, gender, ethnic_background, other" in feedback
-
-    def test_a_typed_column_rejected_as_phone_number_can_become_an_identifier(self) -> None:
-        dataframe = pd.DataFrame({"account": [1001, 1002]})
-        enhancer, transport = _enhancer(
-            [
-                _classifications({"account": "phone_number"}),
-                _classifications({"account": "unique_identifier"}, replace={"account": True}),
-            ]
-        )
-
-        classified = enhancer.classify(
-            PlanDiscoveryInput(
-                dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
-            )
-        )
-
-        assert list(classified.entity_types.values()) == [EntityType.UNIQUE_IDENTIFIER]
-        assert classified.replace == {"account": True}
-        assert len(transport.calls) == 2
+        assert len(transport.calls) == 1
 
     def test_a_column_read_from_text_may_get_a_text_only_entity_type(self) -> None:
         dataframe, profile = read_columns(pd.DataFrame({"phone": ["5551234567", "5559876543"]}), from_text=True)
@@ -1073,11 +1072,9 @@ class TestLLMPlanEnhancer:
 
     def test_a_column_read_from_text_with_a_value_type_the_user_set_is_typed(self) -> None:
         dataframe, profile = read_columns(pd.DataFrame({"phone": ["5551234567", "5559876543"]}), from_text=True)
-        enhancer, transport = _enhancer(
-            [_classifications({"phone": "phone_number"}), _classifications({"phone": "unique_identifier"})]
-        )
+        enhancer, transport = _enhancer([_classifications({"phone": "phone_number"})])
 
-        enhancer.classify(
+        classified = enhancer.classify(
             PlanDiscoveryInput(
                 dataframe=dataframe,
                 profile=profile,
@@ -1087,22 +1084,8 @@ class TestLLMPlanEnhancer:
             )
         )
 
-        assert len(transport.calls) == 2
-
-    def test_an_entity_type_that_never_fits_is_left_to_column_settings(self, caplog: pytest.LogCaptureFixture) -> None:
-        dataframe = pd.DataFrame({"amount": [1001, 1002]})
-        enhancer, transport = _enhancer([_classifications({"amount": "phone_number"})] * MAX_REQUEST_ATTEMPTS)
-
-        with caplog.at_level(logging.WARNING):
-            classified = enhancer.classify(
-                PlanDiscoveryInput(
-                    dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
-                )
-            )
-
-        assert list(classified.entity_types.values()) == [EntityType.PHONE_NUMBER]
-        assert len(transport.calls) == MAX_REQUEST_ATTEMPTS
-        assert "column settings decide them" in caplog.text
+        assert list(classified.entity_types.values()) == [EntityType.OTHER]
+        assert len(transport.calls) == 1
 
     def test_missing_classification_retries_with_validation_feedback(self) -> None:
         dataframe = pd.DataFrame({"name": ["Ada"], "email": ["ada@example.com"]})
