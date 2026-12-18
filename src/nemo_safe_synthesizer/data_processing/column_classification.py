@@ -15,8 +15,8 @@ is ``other``, for LLM classification or the user to decide. The first rule that 
 1. JSON columns (``ColumnProfile.holds_json``: every value is a JSON array or object), EMPTY
    and DECIMAL columns, and columns of times of day, such as a ``birth_time`` of ``08:30``, are
    ``other`` whatever their names (``settled_by_rules``). Any other DATETIME column is
-   ``date_of_birth`` when its name says so, such as ``dob`` or ``birth_date``, with its pattern
-   as the format, and ``other`` otherwise.
+   ``date_of_birth`` when its name says so, such as ``dob`` or ``birth_date``, and ``other``
+   otherwise.
 2. Value shapes, from the values alone: at least 90% of a sample of distinct values is an email
    address, an IPv4 or IPv6 address (TEXT columns), or a card number that passes the Luhn check
    (TEXT or INTEGER). A TEXT column of UUIDs or MAC addresses whose values pick out few rows
@@ -51,7 +51,7 @@ is the words ``patient`` and ``id``, and ``name`` below means those words joined
 
 Example:
     df, profile = read_columns(text, from_text=True)
-    classify_columns(df, profile)["email"].entity_type  # EntityType.EMAIL
+    classify_columns(df, profile)["email"]  # EntityType.EMAIL
 """
 
 from __future__ import annotations
@@ -59,22 +59,15 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from typing import Self
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, model_validator
 
 from ..config.columns import ValueType
-from ..config.replace_pii import (
-    ENTITIES,
-    MIN_PATTERN_COVERAGE,
-    EntityType,
-    PatternSyntax,
-    validate_pattern_eligibility,
-)
+from ..config.replace_pii import ENTITIES, MIN_PATTERN_COVERAGE, EntityType, PatternSyntax
+from ..errors import InternalError
 from .character_masks import infer_character_mask, mask_capacity_shortfall, mask_coverage
-from .dataset_profile import ColumnProfile, DatasetProfile, few_distinct_values
+from .dataset_profile import ColumnProfile, ColumnStats, DatasetProfile, few_distinct_values
 from .value_shapes import is_ipv4, is_ipv6, is_luhn_valid
 
 __all__ = [
@@ -82,8 +75,6 @@ __all__ = [
     "MASK_ENTITY_TYPES",
     "column_mask",
     "NAME_RULES",
-    "ColumnClassification",
-    "RuleClassification",
     "NameRule",
     "classify_columns",
     "row_counter_columns",
@@ -162,100 +153,71 @@ _API_KEY_PREFIXES = (
 _NAME_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 
-class ColumnClassification(BaseModel):
-    """One column's entity type, from rule-based or LLM classification, and its format when the type takes one.
-
-    ``entity_type`` is None only in LLM classification's answer for a column it found no entity in.
-    Changes in #866.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    column_name: str
-    entity_type: EntityType | None
-    pattern: str | None = None
-
-    @model_validator(mode="after")
-    def _validate_pattern_eligibility(self) -> Self:
-        validate_pattern_eligibility(self.entity_type, self.pattern)
-        return self
-
-
-class RuleClassification(ColumnClassification):
-    """One column's answer from rule-based classification, whose entity type is always set: ``other`` if no rule matched.
-
-    Changes in #866.
-    """
-
-    entity_type: EntityType
-
-
 def classify_columns(
     df: pd.DataFrame,
     profile: DatasetProfile,
     *,
     group_column: str | None = None,
     columns: Collection[str] | None = None,
-) -> dict[str, RuleClassification]:
+) -> dict[str, EntityType]:
     """Return each column's entity type from the rules in this module's docstring.
 
     Args:
         df: The data, in the value types ``profile`` gives it.
-        profile: The profile value type detection made of ``df``; its counts are read when present.
+        profile: The profile value type detection made of ``df``, with its counts.
         group_column: ``data.group_training_examples_by``, if set. An ID's values may then repeat
             within a group, but not across groups.
         columns: The columns to classify; every column of ``profile`` when None.
 
     Returns:
-        One classification per classified column, by column name, in profile order. Every entity
-        type is set; ``other`` means no rule matched.
+        The entity type of each classified column, by column name, in profile order; ``other``
+        means no rule matched.
+
+    Raises:
+        InternalError: If ``profile`` was rebuilt from a saved run, which keeps no counts.
     """
     wanted = None if columns is None else set(columns)
     group = group_column if group_column is not None and group_column in df.columns else None
     counters = row_counter_columns(df, group_column=group)
-    result: dict[str, RuleClassification] = {}
-    for column in profile.columns:
-        if (wanted is not None and column.name not in wanted) or column.name not in df.columns:
-            continue
-        entity_type, pattern = _classify(df, column, group=group, is_row_counter=column.name in counters)
-        result[column.name] = RuleClassification(column_name=column.name, entity_type=entity_type, pattern=pattern)
-    return result
+    return {
+        column.name: _classify(df, column, group=group, is_row_counter=column.name in counters)
+        for column in profile.columns
+        if (wanted is None or column.name in wanted) and column.name in df.columns
+    }
 
 
-def _classify(
-    df: pd.DataFrame, column: ColumnProfile, *, group: str | None, is_row_counter: bool
-) -> tuple[EntityType, str | None]:
+def _classify(df: pd.DataFrame, column: ColumnProfile, *, group: str | None, is_row_counter: bool) -> EntityType:
     value_type = column.value_type
     ordered = _name_words(column.name)
     words, name = frozenset(ordered), "_".join(ordered)
     if settled_by_rules(column):
-        return EntityType.OTHER, None
+        return EntityType.OTHER
     if value_type == ValueType.DATETIME:
         if words & BIRTH_NAME_WORDS:
-            return EntityType.DATE_OF_BIRTH, column.pattern
-        return EntityType.OTHER, None
+            return EntityType.DATE_OF_BIRTH
+        return EntityType.OTHER
     values = df[column.name]
     sample = _sample(values)
     if shape := _shape(sample, value_type):
-        return shape, None
+        return shape
     if (
         value_type == ValueType.TEXT
         and (_share(sample, _is_uuid) or _share(sample, _is_mac_address))
         and _picks_out_few_rows(df, column, group=group)
     ):
-        return EntityType.UNIQUE_IDENTIFIER, None
+        return EntityType.UNIQUE_IDENTIFIER
     for rule in NAME_RULES:
         if value_type in rule.value_types and rule.matches_name(name, words):
             shapes = (rule.shape, rule.integer_shape if value_type == ValueType.INTEGER else None)
             if all(shape is None or _share(sample, shape) for shape in shapes) and (
                 not rule.mostly_distinct or _picks_out_few_rows(df, column, group=None)
             ):
-                return rule.entity_type, None
+                return rule.entity_type
     if _has_id_name(ordered) and not is_row_counter and _picks_out_few_rows(df, column, group=group):
-        return EntityType.UNIQUE_IDENTIFIER, None
+        return EntityType.UNIQUE_IDENTIFIER
     if value_type == ValueType.TEXT and _is_free_text(column):
-        return EntityType.FREE_TEXT, None
-    return EntityType.OTHER, None
+        return EntityType.FREE_TEXT
+    return EntityType.OTHER
 
 
 def settled_by_rules(column: ColumnProfile) -> bool:
@@ -313,12 +275,19 @@ def _has_id_name(words: tuple[str, ...]) -> bool:
 
 
 def _is_free_text(column: ColumnProfile) -> bool:
-    """Return whether a TEXT column no earlier rule labeled is free text; see rule 5 in this module's docstring.
+    """Return whether a TEXT column no earlier rule labeled is free text; see rule 5 in this module's docstring."""
+    return _stats(column).mean_spaces >= FREE_TEXT_MIN_MEAN_SPACES and not few_distinct_values(column)
 
-    A column without counts, as in a profile rebuilt from a saved run, is never free text here.
+
+def _stats(column: ColumnProfile) -> ColumnStats:
+    """Return the counts value type detection made of a column, which the rules read.
+
+    Raises:
+        InternalError: If the profile was rebuilt from a saved run, which keeps no counts.
     """
-    stats = column.stats
-    return stats is not None and stats.mean_spaces >= FREE_TEXT_MIN_MEAN_SPACES and not few_distinct_values(column)
+    if column.stats is None:
+        raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
+    return column.stats
 
 
 def _name_words(name: str) -> tuple[str, ...]:
@@ -527,12 +496,8 @@ def _picks_out_few_rows(df: pd.DataFrame, column: ColumnProfile, *, group: str |
         if pairs.empty:
             return False
         return bool(pairs.groupby(column.name, sort=False)[group].nunique(dropna=False).max() <= 1)
-    if column.stats is not None:
-        non_null, distinct = column.stats.non_null_count, column.stats.unique_count
-    else:
-        present = df[column.name].dropna()
-        non_null, distinct = len(present), int(present.nunique())
-    return non_null > 0 and distinct >= ID_MIN_DISTINCT_SHARE * non_null
+    stats = _stats(column)
+    return stats.non_null_count > 0 and stats.unique_count >= ID_MIN_DISTINCT_SHARE * stats.non_null_count
 
 
 def row_counter_columns(df: pd.DataFrame, *, group_column: str | None = None) -> frozenset[str]:

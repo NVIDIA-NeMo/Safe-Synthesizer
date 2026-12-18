@@ -25,7 +25,7 @@ def _entity_types(columns: Mapping[str, Sequence[object]], *, group_column: str 
     """Classify a CSV-like input whose cells are all text; blanks are None."""
     text = pd.DataFrame({name: [None if v is None else str(v) for v in values] for name, values in columns.items()})
     df, profile = read_columns(text, from_text=True)
-    return {name: item.entity_type for name, item in classify_columns(df, profile, group_column=group_column).items()}
+    return classify_columns(df, profile, group_column=group_column)
 
 
 @pytest.mark.unit
@@ -302,19 +302,16 @@ class TestColumnMask:
 
 @pytest.mark.unit
 class TestValueTypes:
-    def test_a_date_of_birth_takes_its_pattern_as_the_format(self):
+    def test_only_a_datetime_column_named_for_birth_is_a_date_of_birth(self):
         text = pd.DataFrame({"dob": [f"1980-01-{day:02d}" for day in range(1, 29)], "visit_date": ["2024-02-01"] * 28})
         df, profile = read_columns(text, from_text=True)
-        found = classify_columns(df, profile)
-        assert found["dob"].entity_type is EntityType.DATE_OF_BIRTH
-        assert found["dob"].pattern == "%Y-%m-%d"
-        assert found["visit_date"].entity_type is EntityType.OTHER
+        assert classify_columns(df, profile) == {"dob": EntityType.DATE_OF_BIRTH, "visit_date": EntityType.OTHER}
 
     def test_a_birth_time_of_day_is_not_a_date_of_birth(self):
         text = pd.DataFrame({"birth_time": [f"{hour:02d}:30" for hour in range(24)]})
         df, profile = read_columns(text, from_text=True)
         assert profile["birth_time"].is_time_only()
-        assert classify_columns(df, profile)["birth_time"].entity_type is EntityType.OTHER
+        assert classify_columns(df, profile)["birth_time"] is EntityType.OTHER
 
     def test_json_decimal_and_empty_columns_are_other(self):
         df = pd.DataFrame(
@@ -325,8 +322,7 @@ class TestValueTypes:
             }
         )
         df, profile = read_columns(df, from_text=False)
-        found = classify_columns(df, profile)
-        assert {name: item.entity_type for name, item in found.items()} == {
+        assert classify_columns(df, profile) == {
             "tags": EntityType.OTHER,
             "price_id": EntityType.OTHER,
             "email": EntityType.OTHER,
@@ -336,7 +332,7 @@ class TestValueTypes:
         text = pd.DataFrame({"notes": [f'{{"note": "visit {i} went well"}}' for i in range(ROWS)]})
         df, profile = read_columns(text, from_text=True)
         assert profile["notes"].holds_json
-        assert classify_columns(df, profile)["notes"].entity_type is EntityType.OTHER
+        assert classify_columns(df, profile)["notes"] is EntityType.OTHER
 
     def test_only_the_named_columns_are_classified(self):
         text = pd.DataFrame({"a": ["x"] * 3, "b": ["y"] * 3})

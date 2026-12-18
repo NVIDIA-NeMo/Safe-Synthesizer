@@ -271,9 +271,7 @@ def resolve_columns(
     auto_columns = data_config.columns_to_classify(column.name for column in profile.columns)
     replacing = config.replace_pii is not None
     group_column = data_config.group_training_examples_by
-    classification = Classification.from_rules(
-        classify_columns(df, profile, group_column=group_column, columns=auto_columns)
-    )
+    classification = Classification(classify_columns(df, profile, group_column=group_column, columns=auto_columns))
     columns_to_read_as_text(profile, user, classification)  # raises for a typed column the rules make text
     with ExitStack() as stack:
 

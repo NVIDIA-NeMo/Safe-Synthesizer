@@ -120,7 +120,7 @@ class UndeclaredPiiCheck(AdvisoryCheck):
             ctx.data, ctx.dataset_profile, group_column=ctx.config.data.group_training_examples_by, columns=declared
         )
         for name, declared_type in declared.items():
-            entity_type = found[name].entity_type
+            entity_type = found[name]
             if ENTITY_BY_TYPE[entity_type].action is not EntityAction.REPLACE:
                 continue
             collector.warning(

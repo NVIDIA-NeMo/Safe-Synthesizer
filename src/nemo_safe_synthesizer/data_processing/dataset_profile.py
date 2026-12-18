@@ -658,9 +658,7 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
         converted, read = read_columns(df[missing], from_text=False)
         converted.columns = [str(name) for name in converted.columns]
         rules = classify_columns(converted, read)
-        classified = [
-            column.model_copy(update={"entity_type": rules[column.name].entity_type}) for column in read.columns
-        ]
+        classified = [column.model_copy(update={"entity_type": rules[column.name]}) for column in read.columns]
         built = finalize_profile(read.model_copy(update={"columns": classified}))
         result = df.copy(deep=False)
         for name in missing:
