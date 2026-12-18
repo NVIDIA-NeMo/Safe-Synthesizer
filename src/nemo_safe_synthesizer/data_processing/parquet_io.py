@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read and write Parquet files, and turn Arrow-backed datasets into DataFrames.
+"""Read and write Parquet files.
 
 Every helper here keeps each column's pandas type. pyarrow comes only with the ``engine``
 extra, so a module that a plain install imports, such as ``dataset_profile``, imports
@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -20,9 +19,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from ..observability import get_logger
-
-if TYPE_CHECKING:
-    from datasets import Dataset
 
 logger = get_logger(__name__)
 
@@ -65,18 +61,6 @@ def read_parquet(source: Path) -> pd.DataFrame:
     return result
 
 
-_NULLABLE_INTEGERS = {
-    pa.int8(): pd.Int8Dtype(),
-    pa.int16(): pd.Int16Dtype(),
-    pa.int32(): pd.Int32Dtype(),
-    pa.int64(): pd.Int64Dtype(),
-    pa.uint8(): pd.UInt8Dtype(),
-    pa.uint16(): pd.UInt16Dtype(),
-    pa.uint32(): pd.UInt32Dtype(),
-    pa.uint64(): pd.UInt64Dtype(),
-}
-
-
 def _with_text_object_columns(dataframe: pd.DataFrame, path: Path) -> pd.DataFrame:
     """Return ``dataframe`` with each object column Parquet can't hold written as valid UTF-8 text.
 
@@ -99,19 +83,3 @@ def _with_text_object_columns(dataframe: pd.DataFrame, path: Path) -> pd.DataFra
             text = column.astype(str).str.encode("utf-8", errors="ignore").str.decode("utf-8")
             result[name] = text.where(column.notna())
     return result
-
-
-def dataset_to_pandas(dataset: Dataset) -> pd.DataFrame:
-    """Return a Hugging Face dataset as a DataFrame, keeping integer columns with blanks as integers.
-
-    ``Dataset.to_pandas`` reads an integer column with missing values back as floats, so
-    ``12345`` would be written to the model as ``12345.0``. Such columns become the matching
-    nullable pandas type, such as ``Int64`` or ``UInt64``; every other column is as
-    ``Dataset.to_pandas`` returns it.
-    """
-    table = dataset.with_format("arrow")[:]
-    df = table.to_pandas()
-    for name, column in zip(table.column_names, table.columns):
-        if pa.types.is_integer(column.type) and column.null_count > 0:
-            df[name] = column.to_pandas(types_mapper=_NULLABLE_INTEGERS.get)
-    return df

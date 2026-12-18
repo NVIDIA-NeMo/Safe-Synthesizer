@@ -1041,8 +1041,6 @@ class SafeSynthesizer(ConfigBuilder):
             RuntimeError: If called after ``load_from_save_path()`` or
                 before ``process_data()``.
         """
-        from datasets import Dataset
-
         from ..training.huggingface_backend import HuggingFaceBackend
 
         if self._loaded_from_save_path:
@@ -1069,12 +1067,13 @@ class SafeSynthesizer(ConfigBuilder):
             model_metadata=self._llm_metadata,
             # Dates stay datetimes, so grouped records sort by date; the assembler writes each date
             # in the input's own format as it builds the training text.
-            training_dataset=Dataset.from_pandas(self._training_df),
+            training_data=self._training_df,
             action_executor=None,
             verbose_logging=True,
             maybe_split_dataset=True,
             artifact_path=None,
             workdir=self._workdir,
+            dataset_profile=self._dataset_profile,
         )
         self.trainer.load_model()
         self.trainer.train()

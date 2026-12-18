@@ -42,9 +42,8 @@ from ..cli.artifact_structure import BoundDir
 from ..config.autoconfig import AutoConfigResolver
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
-from ..data_processing.dataset_profile import format_datetimes, read_saved_profile
+from ..data_processing.dataset_profile import format_datetimes
 from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
-from ..data_processing.parquet_io import dataset_to_pandas
 from ..data_processing.timeseries_utils import timestamps_as_text
 from ..defaults import (
     DEFAULT_VALID_RECORD_EVAL_BATCH_SIZE,
@@ -154,7 +153,8 @@ class HuggingFaceBackend(TrainingBackend):
         {
             "params",
             "model_metadata",
-            "training_dataset",
+            "training_data",
+            "dataset_profile",
             "data_fraction",
             "true_dataset_size",
             "eval_dataset",
@@ -673,11 +673,11 @@ class HuggingFaceBackend(TrainingBackend):
         }
         return text.assign(**dates)
 
-    def _create_example_assembler(self, hf_dataset: Dataset) -> TrainingExampleAssembler:
+    def _create_example_assembler(self, training_df: pd.DataFrame) -> TrainingExampleAssembler:
         """Create the example assembler for training.
 
         Args:
-            hf_dataset: The HuggingFace Dataset to use.
+            training_df: The preprocessed training data, which becomes the assembler's Hugging Face dataset.
 
         Returns:
             The configured example assembler.
@@ -685,7 +685,7 @@ class HuggingFaceBackend(TrainingBackend):
         return TrainingExampleAssembler.from_data(
             config=self.params,
             metadata=self.model_metadata,
-            dataset=hf_dataset,
+            dataset=Dataset.from_pandas(training_df, preserve_index=False),
             tokenizer=self.tokenizer,
             cache_file_path=self.training_output_dir,
             is_timeseries=self.params.time_series.is_timeseries,
@@ -727,14 +727,13 @@ class HuggingFaceBackend(TrainingBackend):
         """
         logger.info("Preparing training data.")
 
-        if self.training_dataset is None:
-            raise DataError("training_dataset must be set before preparing training data")
+        if self.training_data is None:
+            raise DataError("training_data must be set before preparing training data")
 
-        training_df = dataset_to_pandas(self.training_dataset)
-        profile = read_saved_profile(self.workdir.source_dataset.training)
+        training_df = self.training_data
         # DATETIME columns stay datetimes, so grouped records sort by date; the assembler writes
         # each date with its column's pattern as it builds the JSON lines.
-        self._datetime_patterns = profile.datetime_patterns() if profile is not None else {}
+        self._datetime_patterns = self.dataset_profile.datetime_patterns() if self.dataset_profile is not None else {}
 
         self.params = AutoConfigResolver(self._training_text(training_df), self.params).resolve()
 
@@ -745,7 +744,6 @@ class HuggingFaceBackend(TrainingBackend):
         training_df = self._finalize_flexible_timeseries(training_df)
         test_df = None
 
-        hf_dataset = Dataset.from_pandas(training_df, preserve_index=False)
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
         # The schema describes the records as the model reads them, with dates as text.
         schema_df = self._training_text(training_df).drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
@@ -753,7 +751,7 @@ class HuggingFaceBackend(TrainingBackend):
         self.training_df = training_df
         self.test_df = test_df
 
-        assembler = self._create_example_assembler(hf_dataset)
+        assembler = self._create_example_assembler(training_df)
 
         # This is a proxy for the number of training steps.
         num_records_to_sample = self.params.training.num_input_records_to_sample
