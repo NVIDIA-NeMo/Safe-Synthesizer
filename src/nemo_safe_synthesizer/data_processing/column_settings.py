@@ -7,11 +7,12 @@ A run decides each column's settings once, before holdout, and every later step 
 
 1. Value type detection (``dataset_profile.read_columns``) reads the values, honoring a
    ``value_type`` or ``pattern`` the user set.
-2. Rule-based and LLM classification decide the entity type of the columns the user left
-   ``auto`` (see ``pii_replacer.planning.resolver.resolve_columns``, which runs this module).
-   A column whose entity type needs TEXT but whose value type was read from a CSV's text, such
-   as a phone number read as INTEGER, is read again as text (``columns_to_read_as_text``), unless
-   the user set its ``value_type``.
+2. Rule-based classification (``column_classification``) decides the entity type of the
+   columns the user left ``auto``, and LLM classification revises it (see
+   ``pii_replacer.planning.resolver.resolve_columns``, which runs this module). A column whose
+   entity type needs TEXT but whose value type was read from a CSV's text, such as a phone number
+   read as INTEGER, is read again as text (``columns_to_read_as_text``), unless the user set its
+   ``value_type``.
 3. ``resolve_column_settings`` turns those into concrete settings: entity type, pattern,
    ``replace``, ``depends_on`` and the column flags. A field the user set is never changed.
    The resolver then builds the replacement plan from them (``replacement_plan``), and the LLM
@@ -31,7 +32,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import NoReturn, cast
+from typing import NoReturn, Self, cast
 
 import pandas as pd
 from pydantic import ValidationError
@@ -55,11 +56,11 @@ from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import ParameterError
 from .actions.dates import pattern_has_date
+from .column_classification import MASK_ENTITY_TYPES, RuleClassification, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
     DatasetProfile,
-    _rule_entity_type,
     finalize_profile,
 )
 from .record_utils import TWO_DIGIT_YEAR_RULE, TWO_DIGIT_YEARS, has_two_digit_year, parse_date_bound
@@ -77,13 +78,18 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Classification:
-    """The entity types LLM classification decided for the columns it saw; empty when it didn't run.
+    """What classification decided for the columns whose ``entity_type`` is ``auto``.
 
-    A column it called no known entity is absent from ``entity_types``, and rule-based
-    classification decides it.
+    ``entity_types`` holds rule-based classification's answers, replaced by LLM classification's
+    where it named an entity. Changes in #866.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
+
+    @classmethod
+    def from_rules(cls, rules: Mapping[str, RuleClassification]) -> Self:
+        """Return the classification rule-based classification (``classify_columns``) made, before any LLM."""
+        return cls(entity_types={name: item.entity_type for name, item in rules.items()})
 
 
 def check_column_names(settings: Mapping[str, ColumnSettings], columns: Iterable[str]) -> None:
@@ -116,19 +122,28 @@ def columns_to_read_as_text(
     Only a column whose value type was read from the text of the cells (``from_text``) and left
     ``auto`` qualifies, such as a CSV column of phone numbers read as INTEGER, or a column of times
     of day, such as ``11:25:00``, classified as ``date_of_birth``. Classification never turns text
-    into a number or a date. A typed DataFrame or Parquet column, or a ``value_type`` the
-    user set, stays as it is, and ``resolve_column_settings`` reports the conflict.
+    into a number or a date. Any other column whose value type can't hold its entity type raises,
+    such as a typed DataFrame or Parquet column, or a ``value_type`` the user set.
 
-    Pass the columns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
+    ``resolve_columns`` calls this with the rule answers before LLM classification starts, so a
+    typed column the rules call a ZIP code, phone number or national ID, such as an int64 ``zip``,
+    stops the run before any LLM call, and again with the final answers. Pass the columns it
+    returns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
+
+    Raises:
+        ParameterError: If a column's entity type needs another value type and the column can't be
+            read again as text, saying how to load the column as text.
     """
     names = []
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
-        if not column.from_text or user.value_type != AUTO_STR:
-            continue
         entity_type = _entity_type(column, user, classification)
-        if not _fits(column, entity_type) and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
+        if _fits(column, entity_type):
+            continue
+        if column.from_text and user.value_type == AUTO_STR and ValueType.TEXT in ENTITY_VALUE_TYPES[entity_type]:
             names.append(column.name)
+        else:
+            _raise_entity_value_type(column, user, entity_type)
     return names
 
 
@@ -140,16 +155,17 @@ def _fits(column: ColumnProfile, entity_type: EntityType) -> bool:
 
 
 def _entity_type(column: ColumnProfile, user: ColumnSettings, classification: Classification) -> EntityType:
-    """Return a column's entity type: the user's, else LLM classification's, else rule-based classification's."""
+    """Return a column's entity type: the user's, else ``classification``'s, else ``other``."""
     if user.entity_type != AUTO_STR:
         return EntityType(user.entity_type)
-    return classification.entity_types.get(column.name) or _rule_entity_type(column)
+    return classification.entity_types.get(column.name, EntityType.OTHER)
 
 
 def resolve_column_settings(
     profile: DatasetProfile,
     user_settings: Mapping[str, ColumnSettings],
     *,
+    data: pd.DataFrame,
     classification: Classification,
     protected_columns: Set[str] = frozenset(),
     timestamp_column: str | None = None,
@@ -161,10 +177,12 @@ def resolve_column_settings(
     settings; columns ``columns_to_read_as_text`` names must already be TEXT. For every other
     field the user left ``auto``:
 
-    - ``entity_type``: LLM classification's answer, or else rule-based classification's.
-    - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column; none for a TEXT
-      column, for which LLM classification later proposes one when the column is replaced and
-      its entity type takes a pattern (see ``pii_replacer.planning.resolver``).
+    - ``entity_type``: ``classification``'s, or ``other`` for a column it lacks.
+    - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column. For a TEXT column whose
+      entity type is an ID, API key, card or phone number, the character mask its values share
+      (``column_mask``), when one fits. Otherwise none: LLM classification later proposes one for
+      a replaced TEXT column that has none and whose entity type takes a pattern (see
+      ``pii_replacer.planning.resolver``).
     - ``replace``: whether PII replacement replaces the entity type by default; never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
       A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.
@@ -180,7 +198,8 @@ def resolve_column_settings(
     Args:
         profile: The profile value type detection made of the full input.
         user_settings: ``data.columns``, by column name.
-        classification: LLM classification's entity types; empty when it didn't run.
+        data: The data ``profile`` describes, which masks are read from.
+        classification: Rule-based and LLM classification's entity types for the ``auto`` columns.
         protected_columns: Columns that are never replaced unless the user says so.
         timestamp_column: The time-series timestamp column, which is never inferred categorical.
         replacing: Whether this run replaces PII; false for ``replace_pii: null``.
@@ -199,7 +218,7 @@ def resolve_column_settings(
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
         partial[column.name] = _decide_descriptive_fields(
-            column, user, classification, protected_columns, replacing=replacing
+            column, user, classification, protected_columns, values=data[column.name], replacing=replacing
         )
     decided = finalize_profile(profile, settings=partial, timestamp_column=timestamp_column)
     resolved: dict[str, ColumnSettings] = {}
@@ -224,6 +243,7 @@ def _decide_descriptive_fields(
     classification: Classification,
     protected: Set[str],
     *,
+    values: pd.Series,
     replacing: bool,
 ) -> ColumnSettings:
     """Return ``user`` with ``value_type``, ``entity_type``, ``pattern``, ``replace`` and ``depends_on`` decided."""
@@ -236,6 +256,8 @@ def _decide_descriptive_fields(
         pattern = user.pattern
     elif value_type in (ValueType.DATETIME, ValueType.INTEGER, ValueType.DECIMAL):
         pattern = column.pattern
+    elif value_type == ValueType.TEXT and entity_type in MASK_ENTITY_TYPES:
+        pattern = column_mask(values)
     else:
         pattern = None
     if isinstance(user.replace, bool):

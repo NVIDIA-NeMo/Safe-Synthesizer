@@ -12,6 +12,7 @@ import pytest
 
 from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.column_classification import classify_columns
 from nemo_safe_synthesizer.data_processing.column_settings import (
     Classification,
     check_column_names,
@@ -53,8 +54,10 @@ def _finalize(
     df, profile = read_columns(text, from_text=True)
     user = _settings(settings)
     check_column_names(user, profile_names(profile))
-    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user, Classification()))
-    _, decided = resolve_column_settings(profile, user, classification=Classification())
+    rules = classify_columns(df, profile)  # resolve_column_settings ignores rule answers for fields the user set
+    classification = Classification.from_rules(rules)
+    df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user, classification))
+    _, decided = resolve_column_settings(profile, user, data=df, classification=classification)
     return decided
 
 
@@ -122,8 +125,7 @@ class TestCategorical:
         assert not _finalize({"empty": [None] * 100})["empty"].categorical
 
     def test_free_text_is_never_categorical(self):
-        notes = ["the patient said the visit went well", "the patient asked for a second opinion"] * 50
-        profile = _finalize({"notes": notes})
+        profile = _finalize({"notes": NOTES})
         assert profile["notes"].entity_type == "free_text"
         assert not profile["notes"].categorical
 
@@ -146,11 +148,11 @@ class TestCategorical:
 
     def test_user_override_wins(self):
         profile = _finalize(
-            {"color": ["red", "green"] * 50, "code": [f"c{i}" for i in range(100)]},
-            settings={"color": {"categorical": False}, "code": {"categorical": True}},
+            {"color": ["red", "green"] * 50, "label": [f"c{i}" for i in range(100)]},
+            settings={"color": {"categorical": False}, "label": {"categorical": True}},
         )
         assert not profile["color"].categorical
-        assert profile["code"].categorical
+        assert profile["label"].categorical
 
     def test_input_category_column_is_categorical(self):
         df = pd.DataFrame({"code": pd.Series([f"c{i}" for i in range(100)], dtype="category")})
@@ -192,8 +194,8 @@ class TestCategorical:
             _finalize({"color": ["red"] * 10}, settings={"colour": {"categorical": True}})
 
     def test_enum_values_make_a_column_categorical(self):
-        profile = _finalize({"code": [f"c{i}" for i in range(100)]}, settings={"code": {"enum_values": ["c1"]}})
-        assert profile["code"].categorical
+        profile = _finalize({"label": [f"c{i}" for i in range(100)]}, settings={"label": {"enum_values": ["c1"]}})
+        assert profile["label"].categorical
 
 
 @pytest.mark.unit
@@ -289,12 +291,10 @@ class TestJsonColumns:
             assert finalized[name].evaluate_quality
 
     def test_json_columns_that_arent_categorical_arent_scored(self):
-        """These objects average more than 2 spaces, so they are free text, which would otherwise be scored."""
-        df = pd.DataFrame({"meta": [f'{{"id": {i}, "note": "a b c"}}' for i in range(100)]})
-        _, profile = read_columns(df, from_text=True)
-        finalized = finalize_profile(profile)
+        """These objects average more than 2 spaces, but a JSON column is ``other``, never free text."""
+        finalized = _finalize({"meta": [f'{{"id": {i}, "note": "a b c"}}' for i in range(100)]})
         assert finalized["meta"].holds_json
-        assert finalized["meta"].entity_type == EntityType.FREE_TEXT
+        assert finalized["meta"].entity_type == EntityType.OTHER
         assert not finalized["meta"].categorical
         assert not finalized["meta"].evaluate_quality
 
@@ -302,7 +302,7 @@ class TestJsonColumns:
 @pytest.mark.unit
 class TestEntityTypes:
     def test_without_settings_long_text_is_free_text_and_the_rest_other(self):
-        profile = _finalize({"notes": NOTES, "name": [f"Ann Lee {i}" for i in range(100)], "age": list(range(100))})
+        profile = _finalize({"notes": NOTES, "sku": [f"AB-{1000 + i}" for i in range(100)], "age": list(range(100))})
         assert [column.entity_type for column in profile.columns] == ["free_text", "other", "other"]
         # Free text is replaced by default: the PII inside it is rewritten.
         assert [column.name for column in profile.columns if column.replace] == ["notes"]

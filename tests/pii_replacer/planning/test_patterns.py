@@ -8,11 +8,11 @@ from random import Random
 import pytest
 
 from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.character_masks import render_character_mask
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.planning.patterns import (
     describe_pattern,
     extract_name_components,
-    render_character_mask,
     render_name_pattern,
 )
 

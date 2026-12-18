@@ -30,6 +30,7 @@ from ...config.replace_pii import (
     PiiReplacementPlan,
     is_columns_to_replace_type,
 )
+from ...data_processing.column_classification import ColumnClassification
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
 from ..llm_client import (
@@ -44,7 +45,6 @@ from ..sampler_catalog import SamplerValueCatalog
 from .dependency_mappings import DependencyMappingInput, mapping_inputs
 from .patterns import pattern_grammar_catalog
 from .plan_builder import (
-    ColumnClassification,
     DependencyCandidate,
     apply_dependencies,
     derive_dependency_candidates,

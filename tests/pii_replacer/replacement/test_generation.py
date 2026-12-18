@@ -33,6 +33,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerBackend,
     PiiSamplerConfig,
 )
+from nemo_safe_synthesizer.data_processing.value_shapes import is_luhn_valid
 from nemo_safe_synthesizer.errors import GenerationError, InternalError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.replacement import birth_dates
 from nemo_safe_synthesizer.pii_replacer.replacement.generation import (
@@ -51,7 +52,6 @@ from nemo_safe_synthesizer.pii_replacer.replacement.person_names import (
     write_full_name,
 )
 from nemo_safe_synthesizer.pii_replacer.replacement.types import CanonicalValue
-from nemo_safe_synthesizer.pii_replacer.replacement.value_checks import is_luhn_valid
 
 
 def _construct(factory: Callable[..., object], *args: object, **kwargs: object) -> object:

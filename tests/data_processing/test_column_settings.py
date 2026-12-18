@@ -65,7 +65,12 @@ def _resolve(
     df, profile = _read(columns, raw)
     df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, _settings(raw), classification))
     settings, decided = resolve_column_settings(
-        profile, _settings(raw), classification=classification, protected_columns=protected, timestamp_column=timestamp
+        profile,
+        _settings(raw),
+        data=df,
+        classification=classification,
+        protected_columns=protected,
+        timestamp_column=timestamp,
     )
     return df, settings, decided
 
@@ -291,9 +296,8 @@ class TestResolve:
         # Falling back to entity type other would skip replacement and leave the real phone numbers in the data.
         _, profile = read_columns(pd.DataFrame({"phone": [5551230000 + i for i in range(20)]}), from_text=False)
         classification = Classification(entity_types={"phone": EntityType.PHONE_NUMBER})
-        assert columns_to_read_as_text(profile, {}, classification) == []
         with pytest.raises(ParameterError, match=r"classified as phone_number.*stores it as int64.*astype\(str\)"):
-            resolve_column_settings(profile, {}, classification=classification)
+            columns_to_read_as_text(profile, {}, classification)
 
     def test_a_set_pattern_on_an_inferred_other_column_is_a_config_error(self):
         with pytest.raises(ParameterError, match="takes no pattern.*entity_type was inferred as other"):
