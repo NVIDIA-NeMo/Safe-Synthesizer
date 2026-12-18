@@ -18,18 +18,27 @@ from nemo_safe_synthesizer.evaluation.components.pii_replay import (
 )
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
 
-from ..conftest import profiled_evaluation_datasets
+from ..conftest import profile_frames
 
 logger = logging.getLogger(__name__)
 
 
+def _replay(
+    training: pd.DataFrame,
+    synthetic: pd.DataFrame,
+    column_statistics: dict[str, ColumnStatistics] | None = None,
+    config: SafeSynthesizerParameters | None = None,
+    dataset_profile: DatasetProfile | None = None,
+) -> PIIReplay:
+    """Run PII replay on frames profiled as the evaluation report profiles them."""
+    training, synthetic, _, profile = profile_frames(training, synthetic, None, dataset_profile)
+    return PIIReplay.from_frames(training, synthetic, profile, column_statistics, config)
+
+
 @pytest.mark.slow
-def test_pii_replay(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df, fixture_column_statistics):
+def test_pii_replay(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_column_statistics):
     """PII analysis on 5k rows - computationally expensive."""
-    evaluation_datasets = profiled_evaluation_datasets(
-        fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df, fixture_column_statistics
-    )
-    pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
+    pii_replay = _replay(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_column_statistics)
 
     # Detected entities of small_cat and other. The free-text column, which detection didn't scan, isn't checked:
     # its whole values are notes, not PII.
@@ -67,10 +76,7 @@ def test_pii_replay_column_name_with_apostrophe():
         )
     }
 
-    evaluation_datasets = profiled_evaluation_datasets(
-        training, synthetic, column_statistics=column_statistics, enable_sampling=False
-    )
-    pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
+    pii_replay = _replay(training, synthetic, column_statistics)
 
     assert len(pii_replay.pii_replay_data) == 1
     datum = pii_replay.pii_replay_data[0]
@@ -98,11 +104,7 @@ def test_pii_replay_matches_a_phone_number_written_another_way():
             transform_functions={"faker"},
         )
     }
-    evaluation_datasets = profiled_evaluation_datasets(
-        training, synthetic, column_statistics=column_statistics, enable_sampling=False
-    )
-
-    pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets, SafeSynthesizerParameters())
+    pii_replay = _replay(training, synthetic, column_statistics, SafeSynthesizerParameters())
 
     datum = pii_replay.pii_replay_data[0]
     # (555) 123-4567 and 555.123.4567 are one number, written two ways.
@@ -125,11 +127,7 @@ def test_pii_replay_percentage_rounds_up_to_one_decimal_place():
             transform_functions={"fake"},
         )
     }
-    evaluation_datasets = profiled_evaluation_datasets(
-        training, synthetic, column_statistics=column_statistics, enable_sampling=False
-    )
-
-    pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
+    pii_replay = _replay(training, synthetic, column_statistics)
 
     assert pii_replay.pii_replay_data[0].unique_synthetic_data_percentage == 33.4
 
@@ -148,11 +146,7 @@ def test_pii_replay_matches_numeric_columns_read_back_as_numbers():
             transform_functions=set(),
         )
     }
-    evaluation_datasets = profiled_evaluation_datasets(
-        training, synthetic, column_statistics=column_statistics, enable_sampling=False
-    )
-
-    datum = PIIReplay.from_evaluation_datasets(evaluation_datasets).pii_replay_data[0]
+    datum = _replay(training, synthetic, column_statistics).pii_replay_data[0]
 
     assert datum.total_synthetic_data == 1
     assert datum.unique_synthetic_data == 1
@@ -171,15 +165,9 @@ def test_pii_replay_ignores_letter_case_and_checks_only_columns_with_detected_pi
             transform_functions=set(),
         )
     }
-    evaluation_datasets = profiled_evaluation_datasets(
-        training, synthetic, column_statistics=column_statistics, enable_sampling=False
-    )
-
     data = {
         datum.column_name: datum
-        for datum in PIIReplay.from_evaluation_datasets(
-            evaluation_datasets, SafeSynthesizerParameters()
-        ).pii_replay_data
+        for datum in _replay(training, synthetic, column_statistics, SafeSynthesizerParameters()).pii_replay_data
     }
 
     # "Kenneth" and "KENNETH" are one value, and "kenneth" replays it. "city" has no detected PII.
@@ -200,14 +188,7 @@ def test_pii_replay_finds_detected_values_embedded_in_free_text():
             transform_functions={"gliner"},
         )
     }
-    evaluation_datasets = profiled_evaluation_datasets(
-        training,
-        synthetic,
-        column_statistics=column_statistics,
-        enable_sampling=False,
-    )
-
-    datum = PIIReplay.from_evaluation_datasets(evaluation_datasets).pii_replay_data[0]
+    datum = _replay(training, synthetic, column_statistics).pii_replay_data[0]
 
     assert datum.total_synthetic_data == 2
     assert datum.unique_synthetic_data == 2
@@ -227,14 +208,7 @@ def test_pii_replay_ignores_detected_values_inside_longer_words():
             transform_functions={"gliner"},
         )
     }
-    evaluation_datasets = profiled_evaluation_datasets(
-        training,
-        synthetic,
-        column_statistics=column_statistics,
-        enable_sampling=False,
-    )
-
-    datum = PIIReplay.from_evaluation_datasets(evaluation_datasets).pii_replay_data[0]
+    datum = _replay(training, synthetic, column_statistics).pii_replay_data[0]
 
     assert datum.total_synthetic_data == 1
     assert datum.unique_synthetic_data == 1
@@ -332,13 +306,7 @@ def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
             for column in profile.columns
         ]
     )
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
-        training, synthetic, enable_sampling=False, dataset_profile=profile
-    )
-
-    data = {
-        datum.column_name: datum for datum in PIIReplay.from_evaluation_datasets(evaluation_datasets).pii_replay_data
-    }
+    data = {datum.column_name: datum for datum in _replay(training, synthetic, dataset_profile=profile).pii_replay_data}
 
     # state is context, not PII, so it isn't checked. Whole notes aren't PII values, so without detection the
     # free-text column isn't checked either.

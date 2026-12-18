@@ -147,21 +147,11 @@ class MultimodalReport(EvaluationReport):
 
         pii_replay = PIIReplay(skipped_reason=pii_replay_skipped_reason)
         if config is not None and config.get("pii_replay_enabled"):
-            # PII Replay requires full df's. Make a one-off dataset for that call, of the columns both copies
-            # hold: generated data has every column, but synthetic data passed in directly may not.
+            # PII Replay reads every row, of the columns both copies hold: generated data has every column, but
+            # synthetic data passed in directly may not.
             shared = [col for col in training.columns if col in synthetic.columns]
-            pii_replay = PIIReplay.from_evaluation_datasets(
-                EvaluationDatasets.from_dataframes(
-                    training=training[shared],
-                    synthetic=synthetic[shared],
-                    test=test,
-                    column_statistics=column_statistics,
-                    dataset_profile=dataset_profile,
-                    rows=MultimodalReport._get_config_value("sqs_report_rows", DEFAULT_RECORD_COUNT, config),
-                    cols=MultimodalReport._get_config_value("sqs_report_columns", DEFAULT_SQS_REPORT_COLUMNS, config),
-                    enable_sampling=False,
-                ),
-                config=config,
+            pii_replay = PIIReplay.from_frames(
+                training[shared], synthetic[shared], dataset_profile, column_statistics, config
             )
             # Replay still compares whole values after automatic detection failed; keep the failure in the report.
             if pii_replay_skipped_reason is not None:
