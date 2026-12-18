@@ -194,9 +194,16 @@ class _Assemblers:
     """Builds assemblers from the shared test tokenizer, metadata, and cache, with shuffled column order by default."""
 
     tokenizer: PreTrainedTokenizer
+    """Shared tokenizer used by the test assemblers."""
+
     metadata: ModelMetadata
+    """Default model metadata for tabular and grouped assemblers."""
+
     sequential_metadata: ModelMetadata
+    """Default model metadata for time-series assemblers."""
+
     cache_dir: str | Path
+    """Directory where the assemblers cache intermediate datasets."""
 
     def tabular(self, dataset: Dataset, shuffle_column_order: bool = True) -> TabularDataExampleAssembler:
         return TabularDataExampleAssembler(
