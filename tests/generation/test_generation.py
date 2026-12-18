@@ -1,21 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-import logging
 from unittest.mock import MagicMock
 
-import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.data_processing.actions.data_actions import (
-    ActionExecutor,
-    CategoricalCol,
-    DateConstraint,
-    DropDuplicates,
-    data_actions_fn,
-)
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
-from nemo_safe_synthesizer.data_processing.record_utils import normalize_record_keys
 from nemo_safe_synthesizer.errors import GenerationError
 from nemo_safe_synthesizer.generation.batch import Batch
 from nemo_safe_synthesizer.generation.processors import ParsedRecord, ParsedResponse
@@ -240,66 +230,6 @@ def test_to_dataframe(fixture_stub_batches):
     assert len(df_with_max_records) == 2
 
 
-# Purpose: Integration of data_actions filtering and logging with Generation/Batches.
-# Data: Two prompts with records; actions: CategoricalCol on role, DateConstraint enforcing start_date < end_date.
-# Asserts: Log mentions date_constraint; final counts: 2 valid, 3 invalid.
-def test_apply_data_actions(fixture_mock_processor, caplog):
-    caplog.set_level(logging.INFO)
-
-    # We expect only 2 valid records, with the 0th and 1st records being
-    # rejected due to DateConstraint, and `contractor` being rejected
-    # as a valid CategoricalCl
-    data = pd.DataFrame(
-        {
-            "id": [1, 2, 3, 4, 5],
-            "first_name": ["Alice", "Bob", "Charlie", "David", "Eve"],
-            "start_date": pd.date_range("2024-01-01", periods=5),
-            "end_date": pd.date_range("2024-05-01", periods=5),
-            "role": ["intern", "fulltime", "intern", "contractor", "fulltime"],
-        }
-    )
-    data.loc[0, "end_date"] = pd.to_datetime("2023-01-01")
-    data.loc[1, "end_date"] = pd.to_datetime("2023-01-01")
-    batch = Batch(fixture_mock_processor)
-    batch._responses = [
-        ParsedResponse(
-            records=[
-                ParsedRecord(text=str(r), parsed=normalize_record_keys(r)) for r in data.iloc[:3].to_dict("records")
-            ],
-            prompt_number=1,
-        ),
-        ParsedResponse(
-            records=[
-                ParsedRecord(text=str(r), parsed=normalize_record_keys(r)) for r in data.iloc[3:].to_dict("records")
-            ],
-            prompt_number=2,
-        ),
-    ]
-
-    action_executor = ActionExecutor(
-        actions=[
-            CategoricalCol(name="role", values=["intern", "fulltime"]),
-            DateConstraint(colA="start_date", colB="end_date", operator="lt"),
-        ]
-    )
-
-    daf = data_actions_fn(action_executor)
-    generation = GenerationBatches(data_actions_fn=daf)
-    generation.add_batch(batch)
-    batch.log_summary()
-
-    # Extract ctx data from log records (logging passes extra data to record attributes)
-    ctx_data = [getattr(record, "ctx", None) for record in caplog.records if hasattr(record, "ctx")]
-    # Find error statistics record (contains tabular_data with error messages as keys)
-    error_ctx = next((ctx for ctx in ctx_data if ctx and ctx.get("title") == "Error Statistics"), None)
-    assert error_ctx is not None, "Expected error statistics log record"
-    error_data = error_ctx["tabular_data"]
-    assert any("Failed data_config validation due to [date_constraint]" in key for key in error_data)
-
-    assert generation.num_valid_records == 2
-    assert generation.num_invalid_records == 3
-
-
 # Purpose: When early stop condition is reached, log_status raises GenerationError.
 # Data: Sequence good → bad → good under stricter policy triggers STOP_METRIC_REACHED.
 # Asserts: GenerationError is raised by log_status.
@@ -420,31 +350,3 @@ class TestGenerateJobResultsFromBatches:
         assert results.tokens_per_second is None
         assert results.valid_tokens_per_second is None
         assert results.tokenization_overhead_sec is None
-
-
-def _single_record_batch(processor) -> tuple[Batch, ParsedRecord]:
-    record = ParsedRecord(text="row", parsed={"group_id": "A", "value": 2})
-    batch = Batch(processor)
-    batch._responses = [ParsedResponse(records=[record], prompt_number=0)]
-    return batch, record
-
-
-# Purpose: Rows rejected by a backend after data actions must not enter the data-action history.
-# Data: One row accepted by drop_duplicates, then invalidated by the backend; an identical retry follows.
-# Asserts: The retry is accepted when history is committed after backend checks, and rejected otherwise.
-@pytest.mark.parametrize(("defer_commit", "retry_valid"), [(True, True), (False, False)])
-def test_data_action_history_excludes_rows_rejected_after_postprocessing(
-    fixture_mock_processor, defer_commit, retry_valid
-):
-    generation = GenerationBatches(data_actions_fn=data_actions_fn(ActionExecutor(actions=[DropDuplicates()])))
-    first_batch, first_record = _single_record_batch(fixture_mock_processor)
-
-    generation.postprocess_batch(first_batch, commit_history=not defer_commit)
-    assert first_record.is_valid
-    first_record.invalidate(("Generated sequence index does not match", "TimeSeries"))
-    generation.commit_history(first_batch)
-
-    retry_batch, retry_record = _single_record_batch(fixture_mock_processor)
-    generation.postprocess_batch(retry_batch)
-
-    assert retry_record.is_valid is retry_valid

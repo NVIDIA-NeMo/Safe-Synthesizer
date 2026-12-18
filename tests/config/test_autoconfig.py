@@ -294,36 +294,6 @@ class TestAutoConfigResolver:
         else:
             assert result == {}
 
-    @pytest.mark.parametrize(
-        "max_seq_input, expected_dp, expected_non_dp, expected_timeseries",
-        [
-            pytest.param("auto", 1, 10, None, id="auto_max_seq"),
-            pytest.param(5, 1, 5, 5, id="explicit_max_seq"),
-            pytest.param(None, 1, None, None, id="none_max_seq"),
-        ],
-    )
-    def test_determine_max_sequences_per_example(
-        self, sample_data, config, max_seq_input, expected_dp, expected_non_dp, expected_timeseries
-    ):
-        """Max sequences resolution depends on DP, time-series, and explicit-value rules.
-
-        - DP enabled: always ``1`` regardless of input.
-        - Time-series mode (DP disabled): ``"auto"`` -> ``None``, explicit values preserved.
-        - Otherwise: ``"auto"`` -> ``10``, explicit values preserved.
-        """
-        config_copy = config.model_copy(deep=True)
-        config_copy.data.max_sequences_per_example = max_seq_input
-        resolver = AutoConfigResolver(sample_data, config_copy)
-        result = resolver._determine_max_sequences_per_example()
-
-        if config_copy.privacy.dp_enabled:
-            expected = expected_dp
-        elif config_copy.data.is_timeseries:
-            expected = expected_timeseries
-        else:
-            expected = expected_non_dp
-        assert result == {"max_sequences_per_example": expected}
-
     def test_resolve(self, sample_data, config, expected):
         """Full resolution should produce valid SafeSynthesizerParameters.
 

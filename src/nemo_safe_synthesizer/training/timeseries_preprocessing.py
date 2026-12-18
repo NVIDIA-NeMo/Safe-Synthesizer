@@ -9,8 +9,8 @@ import pandas as pd
 
 from ..config import SafeSynthesizerParameters
 from ..config.types import AUTO_STR
-from ..data_processing.actions.dates import strftime_extra
 from ..data_processing.dataset_profile import DatasetProfile
+from ..data_processing.date_patterns import strftime_extra
 from ..data_processing.flexible_timeseries import prepare_flexible_timeseries_data
 from ..data_processing.record_utils import parse_date_bound
 from ..data_processing.timeseries_validation import (

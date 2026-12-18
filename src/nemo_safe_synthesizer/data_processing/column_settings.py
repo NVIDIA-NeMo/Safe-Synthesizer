@@ -55,7 +55,6 @@ from ..config.replace_pii import (
 from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import InternalError, ParameterError
-from .actions.dates import pattern_has_date
 from .column_classification import MASK_ENTITY_TYPES, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
@@ -64,6 +63,7 @@ from .dataset_profile import (
     DatasetProfile,
     finalize_profile,
 )
+from .date_patterns import pattern_has_date
 from .record_utils import TWO_DIGIT_YEAR_RULE, TWO_DIGIT_YEARS, has_two_digit_year, parse_date_bound
 
 __all__ = [

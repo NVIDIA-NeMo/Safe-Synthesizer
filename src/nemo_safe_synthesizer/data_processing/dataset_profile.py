@@ -101,7 +101,7 @@ from ..config.replace_pii import EntityType, is_columns_to_replace_type
 from ..config.types import AUTO_STR
 from ..errors import DataError, InternalError, ParameterError
 from ..observability import get_logger
-from .actions.dates import (
+from .date_patterns import (
     is_strftime_pattern,
     maybe_d_str_to_fmt_multiple,
     padded_format,
@@ -1565,7 +1565,7 @@ def _candidate_formats(sample: list[str]) -> list[str]:
 def _two_digit_year_formats(value: str) -> set[str]:
     """Return the formats with a two-digit year that read ``value``, such as ``%d.%m.%y`` for ``23.10.55``.
 
-    pandas guesses no format for a two-digit year, whatever the separator. ``actions.dates`` tries
+    pandas guesses no format for a two-digit year, whatever the separator. ``date_patterns`` tries
     the day-month-year, month-day-year and year-month-day orders, so ``01.02.03`` allows
     ``%d.%m.%y``, ``%m.%d.%y`` and ``%y.%m.%d``. Its other formats are left to pandas' guesses.
     """

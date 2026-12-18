@@ -7,7 +7,7 @@ from datetime import datetime
 
 import pytest
 
-from nemo_safe_synthesizer.data_processing.actions.dates import (
+from nemo_safe_synthesizer.data_processing.date_patterns import (
     pattern_has_date,
     strftime_extra,
     strptime_extra,

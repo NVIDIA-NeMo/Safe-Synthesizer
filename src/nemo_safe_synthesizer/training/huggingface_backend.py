@@ -44,7 +44,6 @@ from ..config.training import PeftImplementation, Quantization
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
 from ..data_processing.dataset_profile import datetimes_to_text
-from ..data_processing.flexible_timeseries import finalize_flexible_timeseries_controls
 from ..defaults import (
     DEFAULT_VALID_RECORD_EVAL_BATCH_SIZE,
     EVAL_STEPS,
@@ -159,7 +158,6 @@ class HuggingFaceBackend(TrainingBackend):
             "eval_dataset",
             "generation_eval",
             "callbacks",
-            "action_executor",
             "rope_scaling_factor",
             "workdir",
         }
@@ -618,24 +616,6 @@ class HuggingFaceBackend(TrainingBackend):
         self.trainer = self._create_trainer(self.train_args, data_collator)
         self._configure_trainer_callbacks(self.trainer, training_args)
 
-    def _apply_preprocessing(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Apply action_executor preprocessing if available.
-
-        Args:
-            df: The DataFrame to preprocess.
-
-        Returns:
-            The preprocessed DataFrame.
-        """
-        if self.action_executor is None:
-            return df
-
-        logger.info("Applying data_config preprocessing")
-        logger.debug(f"Before preprocess: {utils.debug_fmt(df)}")
-        df = self.action_executor.preprocess(df)
-        logger.debug(f"After preprocess: {utils.debug_fmt(df)}")
-        return df
-
     def _process_timeseries(self, df: pd.DataFrame) -> pd.DataFrame:
         """Process time series data if enabled.
 
@@ -653,17 +633,6 @@ class HuggingFaceBackend(TrainingBackend):
         logger.info("Processing time series data")
         df, self.params, timeseries_metadata = process_timeseries_data(df, self.params, self.dataset_profile)
         self.model_metadata.timeseries_metadata = timeseries_metadata
-        return df
-
-    def _finalize_flexible_timeseries(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Recompute flexible control columns after preprocessing may have removed rows."""
-        metadata = self.model_metadata.timeseries_metadata
-        if metadata is None or metadata.flexible is None:
-            return df
-        df, flexible = finalize_flexible_timeseries_controls(df, self.params, metadata.flexible)
-        self.model_metadata.timeseries_metadata = metadata.model_copy(
-            update={"flexible": flexible, "stop_timestamp": flexible.max_records - 1}
-        )
         return df
 
     def _training_text(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -736,8 +705,6 @@ class HuggingFaceBackend(TrainingBackend):
         # Process time series data (sort by timestamp, infer intervals, etc.)
         training_df = self._process_timeseries(training_df)
 
-        training_df = self._apply_preprocessing(training_df)
-        training_df = self._finalize_flexible_timeseries(training_df)
         test_df = None
 
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)

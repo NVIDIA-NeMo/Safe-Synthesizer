@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from ..config import SafeSynthesizerParameters
 from ..config.generate import ValidationParameters
-from ..data_processing.actions.dates import strptime_pattern
+from ..data_processing.date_patterns import strptime_pattern
 from ..data_processing.record_utils import (
     DATETIME_BOUNDS_KEY,
     DATETIME_PATTERNS_KEY,

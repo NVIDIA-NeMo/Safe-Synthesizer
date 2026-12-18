@@ -19,7 +19,6 @@ from nemo_safe_synthesizer.config import (
     SafeSynthesizerParameters,
     TrainingHyperparams,
 )
-from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
 from nemo_safe_synthesizer.data_processing.assembler import Example
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     DatasetProfile,
@@ -859,7 +858,7 @@ class TestBuildModifiedSamplingParamsStopPropagation:
 class TestGenerateParallelGroups:
     """Tests for processing vLLM completions during parallel time-series generation."""
 
-    def test_data_action_rejection_prevents_completion_and_redacts_diagnostics(
+    def test_invalid_output_prevents_completion_and_redacts_diagnostics(
         self,
         timeseries_base_params,
         timeseries_model_metadata,
@@ -883,20 +882,14 @@ class TestGenerateParallelGroups:
                 outputs=[
                     SimpleNamespace(
                         finish_reason="stop",
-                        text='value":3}\n',
+                        text="not a record\n",
                         token_ids=[1, 2, 3],
                     )
                 ]
             )
         ]
 
-        def reject_all_records(batch: pd.DataFrame, df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-            assert df.empty
-            rejected_df = batch.copy()
-            rejected_df[MetadataColumns.REJECT_REASON.value] = "test rejection"
-            return batch.iloc[0:0].copy(), rejected_df
-
-        batches = GenerationBatches(target_num_records=100, data_actions_fn=reject_all_records)
+        batches = GenerationBatches(target_num_records=100)
         with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
             all_groups_succeeded = backend._generate_parallel_groups(
                 batches=batches,
@@ -1582,20 +1575,9 @@ class TestFlexibleTimeseries:
         return batch
 
     @staticmethod
-    def _select(backend, state, batch, batches=None) -> int | None:
-        outcomes = backend._evaluate_responses(state, batch, batches or GenerationBatches())
+    def _select(backend, state, batch) -> int | None:
+        outcomes = backend._evaluate_responses(state, batch)
         return backend._select_response(outcomes)
-
-    @staticmethod
-    def _reject_value(rejected_value: int):
-        """Data action that rejects rows whose ``value`` equals ``rejected_value``."""
-
-        def data_actions(batch: pd.DataFrame, df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-            rejected = batch[batch["value"] == rejected_value].copy()
-            rejected[MetadataColumns.REJECT_REASON.value] = "test rejection"
-            return batch[batch["value"] != rejected_value].copy(), rejected
-
-        return data_actions
 
     @pytest.mark.parametrize(
         ("samples", "expected_index"),
@@ -1622,26 +1604,6 @@ class TestFlexibleTimeseries:
 
         assert self._select(backend, state, self._sample_batch(*samples)) == expected_index
 
-    def test_flexible_selection_falls_back_when_data_actions_reject_marker_sample(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
-    ):
-        _enable_flexible_timeseries(timeseries_base_params, timeseries_model_metadata, max_records=10)
-        backend = create_timeseries_backend(
-            timeseries_base_params, timeseries_model_metadata, mock_workdir, self._schema()
-        )
-        state = backend._init_group_state("group_A")
-        batch = self._sample_batch([(0, True)], [(0, False), (1, True)])
-        marker_row = batch._responses[0].records[0].parsed
-        assert marker_row is not None
-        marker_row["value"] = 99
-        batches = GenerationBatches(data_actions_fn=self._reject_value(99))
-
-        outcomes = backend._evaluate_responses(state, batch, batches)
-
-        assert outcomes[0].accepted == []
-        assert backend._select_response(outcomes) == 1
-        assert outcomes[1].termination_reason == "terminal"
-
     def test_selected_flexible_response_is_retained_and_others_invalidated(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
     ):
@@ -1667,11 +1629,9 @@ class TestFlexibleTimeseries:
         state = backend._init_group_state("group_A")
         batch = self._sample_batch([(0, False), (1, False), (2, False)], [(0, False), (1, False)])
         for record in batch._responses[0].records[1:]:
-            assert record.parsed is not None
-            record.parsed["value"] = 99
-        batches = GenerationBatches(data_actions_fn=self._reject_value(99))
+            record.invalidate(("test rejection", "test"))
 
-        assert self._select(backend, state, batch, batches) == 1
+        assert self._select(backend, state, batch) == 1
 
     def test_flexible_generation_requests_multiple_samples(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
@@ -1756,7 +1716,7 @@ class TestFlexibleTimeseries:
     def test_pre_postprocessing_trim_does_not_check_source_timestamps(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
     ):
-        """Timestamps are checked after data actions restore the source representation."""
+        """Timestamps are checked after post-processing, not in the trim before it."""
         backend = self._timestamped_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
         state = backend._init_group_state("group_A")
         records = self._timestamped_records([60, 0])

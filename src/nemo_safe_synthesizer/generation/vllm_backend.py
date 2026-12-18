@@ -643,10 +643,7 @@ class VllmBackend(GeneratorBackend):
             },
         )
 
-    def generate(
-        self,
-        data_actions_fn: utils.DataActionsFn | None = None,
-    ) -> GenerateJobResults:
+    def generate(self) -> GenerateJobResults:
         """Generate synthetic tabular data in batches until the target count is reached.
 
         Iterates over generation batches, applying the processor to each
@@ -666,10 +663,6 @@ class VllmBackend(GeneratorBackend):
         config probed at engine-init time. Sampler is degraded-mode when
         NVML is unavailable; the event still emits with ``peak_vram_gb=None``.
 
-        Args:
-            data_actions_fn: Optional post-processing / validation function
-                applied to each batch of generated records.
-
         Returns:
             Results containing the generated DataFrame and statistics.
         """
@@ -677,7 +670,7 @@ class VllmBackend(GeneratorBackend):
         sampler = NvmlPeakSampler()
         try:
             with sampler:
-                self._run_generation(data_actions_fn)
+                self._run_generation()
         finally:
             # Emit regardless of success: the sampler thread has been joined
             # by ``with`` exit, so ``sampler.peak_gb`` is the final peak, and
@@ -687,7 +680,7 @@ class VllmBackend(GeneratorBackend):
 
         return self.gen_results
 
-    def _run_generation(self, data_actions_fn: utils.DataActionsFn | None) -> None:
+    def _run_generation(self) -> None:
         """Run the batch-generation loop until the target or a stop condition fires.
 
         Populates ``self.gen_results`` and ``self.elapsed_time``. Extracted
@@ -718,7 +711,6 @@ class VllmBackend(GeneratorBackend):
             target_num_records=self.config.generation.num_records,
             invalid_fraction_threshold=self.config.generation.invalid_fraction_threshold,
             patience=self.config.generation.patience,
-            data_actions_fn=data_actions_fn,
         )
 
         with heartbeat(
