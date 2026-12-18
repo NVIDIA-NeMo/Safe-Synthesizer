@@ -13,6 +13,7 @@ import pytest
 from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.column_settings import (
+    Classification,
     check_column_names,
     columns_to_read_as_text,
     resolve_column_settings,
@@ -53,8 +54,8 @@ def _finalize(
     df, profile = read_columns(text, from_text=True)
     user = _settings(settings)
     check_column_names(user, profile_names(profile))
-    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user))
-    _, decided = resolve_column_settings(profile, user)
+    _, profile = read_as_text(df, profile, columns_to_read_as_text(profile, user, Classification()))
+    _, decided = resolve_column_settings(profile, user, classification=Classification())
     return decided
 
 
