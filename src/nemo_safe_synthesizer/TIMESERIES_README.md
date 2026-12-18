@@ -106,14 +106,14 @@ to the record cap minus one, and the marker is `false` or `true`; a generated
 elapsed-seconds timestamp runs from 0 to the common stop. During generation, source timestamps are
 checked after data actions restore the source representation: they must not
 decrease within a group and must follow `timestamp_interval_seconds` when it is
-set. Both control columns are removed from final output; the original
-source-column order is restored, followed by any columns added by
-preprocessing.
+set. Both control columns are removed from final output; the input's column
+order, which the dataset profile lists, is restored, followed by any columns
+added by preprocessing.
 
 The resolved representation is persisted as internal `TimeseriesMetadata`
 (defined in `llm/metadata.py`) on the trained model's
-`ModelMetadata.timeseries_metadata`. It always records the original source
-column order and the resolved timestamp format, start and stop. For flexible routing, its nested `FlexibleTimeseriesMetadata`
+`ModelMetadata.timeseries_metadata`. It always records the resolved timestamp
+format, start and stop. For flexible routing, its nested `FlexibleTimeseriesMetadata`
 holds the control-column names, record cap, and source timestamp column,
 format, and asserted interval; `use_flexible_timeseries` reports which route
 was selected. None of these are user-configurable time-series parameters.
@@ -682,5 +682,5 @@ The `timestamp_validation_mode` parameter controls how timestamps are handled du
 | `evaluation/components/autocorrelation_similarity.py` | ACF evaluation metric |
 | `evaluation/components/window_group_mia.py` | Window membership inference protection metric |
 | `evaluation/components/time_series_common.py` | Component base class and grouping and column helpers shared by time-series metrics |
-| `llm/metadata.py` | Typed time-series group registry and source column order |
+| `llm/metadata.py` | Typed time-series group registry and the resolved timestamp format and range |
 | `defaults.py` | `PSEUDO_GROUP_COLUMN` constant |

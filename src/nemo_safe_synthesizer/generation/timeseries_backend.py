@@ -1133,13 +1133,10 @@ class TimeseriesBackend(VllmBackend):
         if PSEUDO_GROUP_COLUMN in df.columns:
             df = df.drop(columns=[PSEUDO_GROUP_COLUMN])
 
-        source_columns = self._timeseries_metadata.source_columns if self._timeseries_metadata is not None else ()
-        if source_columns:
-            restored_columns = [column for column in source_columns if column in df.columns]
-            extra_columns = [column for column in df.columns if column not in restored_columns]
-            df = df.loc[:, [*restored_columns, *extra_columns]]
-
-        return df
+        # The profile lists the input's columns in their order.
+        restored_columns = [column.name for column in self._dataset_profile.columns if column.name in df.columns]
+        extra_columns = [column for column in df.columns if column not in restored_columns]
+        return df.loc[:, [*restored_columns, *extra_columns]]
 
     def _build_modified_sampling_params(
         self,

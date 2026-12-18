@@ -710,9 +710,7 @@ def resolve_timeseries_routing(
             decision.sequence_max_records,
             decision.timestamp_format,
         )
-    metadata = TimeseriesMetadata(
-        source_columns=tuple(data.columns), flexible=flexible, timestamp_format=decision.timestamp_format
-    )
+    metadata = TimeseriesMetadata(flexible=flexible, timestamp_format=decision.timestamp_format)
     return replace(decision, timeseries_metadata=metadata)
 
 
