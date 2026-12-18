@@ -5,10 +5,10 @@
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.artifacts.base.fields import FieldType
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
+from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
 
 
 def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, fixture_test_df):

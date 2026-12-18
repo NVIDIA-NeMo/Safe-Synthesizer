@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 import torch
 
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.evaluation.components.privacy_metric_utils import (
     column_roles,
     divide_tabular_text,
@@ -74,7 +75,7 @@ def test_column_roles_splits_text_numeric_and_label_columns():
         }
     )
 
-    text, numeric, label = column_roles(df, None)
+    text, numeric, label = column_roles(df, build_profile(df)[1])
 
     assert text == ["note"]
     assert numeric == ["amount", "age"]
@@ -92,7 +93,7 @@ def test_column_roles_come_from_the_profile():
         }
     )
 
-    text, numeric, label = column_roles(df, None)
+    text, numeric, label = column_roles(df, build_profile(df)[1])
 
     # A categorical integer is a label, not a number.
     assert (text, numeric, label) == (["notes"], ["amount"], ["rating", "name"])

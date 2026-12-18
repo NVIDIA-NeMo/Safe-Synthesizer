@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from ...artifacts.base.fields import FieldType
 from ...evaluation.components.column_distribution import ColumnDistribution
 from ...evaluation.components.component import Component
 from ...evaluation.components.composite_score import CompositeScore
+from ...evaluation.data_model.evaluation_field import FieldType
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...observability import get_logger
 

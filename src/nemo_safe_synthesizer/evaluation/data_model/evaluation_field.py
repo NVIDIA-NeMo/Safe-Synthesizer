@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from enum import StrEnum
 from functools import reduce
 
 import numpy as np
@@ -11,14 +12,107 @@ import pandas as pd
 from pandas.api.types import is_bool_dtype, is_integer_dtype, is_numeric_dtype
 from pydantic import BaseModel, Field
 
-from ...artifacts.analyzers.field_features import describe_values
-from ...artifacts.base.fields import FieldFeatures, FieldType
+from ...config.columns import ValueType
+from ...data_processing.dataset_profile import ColumnProfile
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...evaluation.statistics import stats
 from ...observability import get_logger
 from ...pii_replacer.transform_result import ColumnStatistics
 
 logger = get_logger(__name__)
+
+
+class FieldType(StrEnum):
+    """How the quality metrics treat a column, from its dataset profile; see ``field_type``.
+
+    Used by ``evaluation`` to dispatch type-specific
+    processing logic (e.g., numeric metrics vs. text similarity).
+    """
+
+    EMPTY = "empty"
+    NUMERIC = "numeric"
+    CATEGORICAL = "categorical"
+    TEXT = "text"
+    OTHER = "other"
+
+
+class FieldFeatures(BaseModel):
+    """Summary statistics of a single DataFrame column.
+
+    Captures the column's evaluation type, value counts, missing-data rates and
+    mean string length. Produced by ``describe_values``.
+    """
+
+    name: str = Field(description="Column name in the source DataFrame.")
+    type: FieldType = Field(description="How the quality metrics treat the column, from its dataset profile.")
+
+    count: int = Field(description="Number of non-null values.")
+
+    unique_count: int = Field(description="Number of unique non-null values.")
+    unique_percent: float = Field(description="Percentage of values that are unique, relative to non-null count.")
+
+    missing_count: int = Field(description="Number of null/missing values.")
+    missing_percent: float = Field(description="Percentage of values that are missing, relative to total count.")
+
+    avg_str_length: float = Field(
+        description="Mean string-representation length among non-null values.",
+    )
+
+
+def field_type(column: ColumnProfile) -> FieldType:
+    """Return how the quality metrics treat a column, from its profile.
+
+    Evaluation never guesses a column's type from its values, so a column's training and
+    synthetic copies always get the same type.
+
+    - ``EMPTY``: every value is missing.
+    - ``OTHER``: the profile's ``evaluate_quality`` is false, so no quality metric scores it,
+      such as IDs, names and dates that aren't categorical. Changes in #867.
+    - ``CATEGORICAL``: categorical; metrics compare each value's share.
+    - ``NUMERIC``: INTEGER or DECIMAL and not categorical; metrics compare histograms.
+    - ``TEXT``: TEXT and not categorical, which ``evaluate_quality`` allows only for free text;
+      scored by the text metrics. Changes in #867.
+    """
+    if column.value_type == ValueType.EMPTY:
+        return FieldType.EMPTY
+    if not column.evaluate_quality:
+        return FieldType.OTHER
+    if column.categorical:
+        return FieldType.CATEGORICAL
+    if column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+        return FieldType.NUMERIC
+    if column.value_type == ValueType.TEXT:
+        return FieldType.TEXT
+    return FieldType.OTHER
+
+
+def describe_values(field_name: str, data: pd.Series, evaluation_type: FieldType) -> FieldFeatures:
+    """Count a column's values for the report; ``evaluation_type`` comes from ``field_type``.
+
+    Args:
+        field_name: Column name used as the ``FieldFeatures.name``.
+        data: The column data as a pandas Series.
+        evaluation_type: The column's evaluation type.
+
+    Returns:
+        A ``FieldFeatures`` with the column's counts and mean string length.
+    """
+    total_count = len(data)
+    non_na_data = data.dropna()
+    non_na_count = int(non_na_data.count())
+    unique_count = int(non_na_data.nunique())
+    missing_count = total_count - non_na_count
+    lengths = [len(str(entry)) for entry in non_na_data]
+    return FieldFeatures(
+        name=field_name,
+        type=evaluation_type,
+        count=non_na_count,
+        unique_count=unique_count,
+        unique_percent=(round(unique_count / non_na_count * 100, 4) if non_na_count > 0 else 0),
+        missing_count=missing_count,
+        missing_percent=(round(missing_count / total_count * 100, 4) if total_count > 0 else 0),
+        avg_str_length=round(sum(lengths) / non_na_count, 4) if non_na_count > 0 else 0,
+    )
 
 
 def _comparable_numbers(training: pd.Series, synthetic: pd.Series) -> tuple[pd.Series, pd.Series]:
@@ -83,7 +177,7 @@ class EvaluationField(BaseModel):
             training: Training column data.
             synthetic: Synthetic column data.
             field_type: How the quality metrics treat the column, from its dataset profile
-                (see ``field_type`` in ``artifacts.analyzers.field_features``). Both copies share it.
+                (see ``field_type``). Both copies share it.
             column_statistics: PII entity metadata to attach, if available.
 
         Returns:

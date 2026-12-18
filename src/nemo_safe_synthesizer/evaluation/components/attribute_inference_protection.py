@@ -246,7 +246,7 @@ class AttributeInferenceProtection(Component):
         training_df: pd.DataFrame,
         synthetic_df: pd.DataFrame,
         quasi_identifier_count: int,
-        dataset_profile: DatasetProfile | None = None,
+        dataset_profile: DatasetProfile,
     ) -> tuple[EvaluationScore, pd.DataFrame | None]:
         """Core attribute inference attack implementation.
 
