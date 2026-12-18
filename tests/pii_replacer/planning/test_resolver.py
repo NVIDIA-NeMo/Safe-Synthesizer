@@ -858,7 +858,10 @@ class TestIntegerCodes:
             sampler_value_catalog=_GENDER_CATALOG,
         )
 
-        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["sex"] == {"0": ["male"], "1": ["female"]}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["sex"] == {
+            "0": ["male"],
+            "1": ["female"],
+        }
 
     def test_replacement_off_skips_the_check(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [0, 1, 0]})

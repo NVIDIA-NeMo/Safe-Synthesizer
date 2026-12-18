@@ -41,7 +41,7 @@ from ...config.replace_pii import (
     is_columns_to_replace_type,
 )
 from ...data_processing.column_settings import Classification
-from ...data_processing.dataset_profile import REPLACED_WHEN_PERSONAL, ColumnProfile, format_datetimes
+from ...data_processing.dataset_profile import REPLACED_WHEN_PERSONAL, ColumnProfile, DatasetProfile, format_datetimes
 from ...errors import GenerationError, InternalError, ParameterError
 from ...observability import get_logger
 from ..llm_client import (
@@ -188,18 +188,21 @@ def _column_evidence(dataframe: pd.DataFrame, column: ColumnProfile) -> dict[str
         ``{"column_name": "dob", "value_type": "datetime", "pattern": "%m/%d/%Y", "non_null_count": 98,
         "null_count": 2, "unique_count": 95, "singleton_count": 92, "samples": ["01/15/1980", ...]}``
     """
+    stats = column.stats
+    if stats is None:
+        # Only profiles made at load reach the LLM; a profile rebuilt from a saved run keeps no counts.
+        raise InternalError(f"column {column.name!r} has no counts to show the LLM; it was rebuilt from a saved run")
     payload: dict[str, object] = {"column_name": column.name, "value_type": column.value_type.value}
     if column.pattern is not None:
         payload["pattern"] = column.pattern
-    if (stats := column.stats) is not None:
-        payload |= {
-            "non_null_count": stats.non_null_count,
-            "null_count": stats.null_count,
-            "unique_count": stats.unique_count,
-            "singleton_count": stats.singleton_count,
-        }
-        if column.value_type == ValueType.TEXT:
-            payload["mean_spaces"] = round(stats.mean_spaces, 2)
+    payload |= {
+        "non_null_count": stats.non_null_count,
+        "null_count": stats.null_count,
+        "unique_count": stats.unique_count,
+        "singleton_count": stats.singleton_count,
+    }
+    if column.value_type == ValueType.TEXT:
+        payload["mean_spaces"] = round(stats.mean_spaces, 2)
     payload["samples"] = list(_column_samples(dataframe[column.name], column))
     return payload
 
@@ -516,23 +519,18 @@ def _pattern_syntax_name(entity_type: EntityType, pattern: str | None) -> str | 
 
 
 DependencyOptions = dict[str, dict[EntityType, list[str]]]
-"""Target column -> source entity type -> permitted source columns, in settings order."""
+"""Target column -> source entity type -> permitted source columns, in profile order."""
 
-SelectedDependencies = dict[str, list[str]]
-"""Target column -> the source columns the LLM selected for it, for targets with at least one.
-
-Removed in #866: plan completion reads dependency sources straight from the plan.
-"""
+Dependencies = dict[str, list[ConditioningColumn]]
+"""Target column -> the source columns selected for it."""
 
 
-def _dependency_options(
-    plan: PiiReplacementPlan, entity_types: Mapping[str, EntityType], targets: Set[str]
-) -> DependencyOptions:
-    """Return the sources each of ``targets`` may depend on, by source entity type.
+def _dependency_options(plan: PiiReplacementPlan, profile: DatasetProfile, targets: Set[str]) -> DependencyOptions:
+    """Return the source columns each replaced column in ``targets`` may depend on, by entity type.
 
-    A source has an entity type the target's allows (``ALLOWED_DEPENDS_ON``) and is another
-    column; a source whose entity type PII replacement replaces is offered only when it is
-    replaced too, so a fake value never follows a real one.
+    A source is any other column whose entity type the target's allows (``ALLOWED_DEPENDS_ON``). A column whose
+    entity type is replaced, such as ``first_name``, is a source only if ``plan`` replaces it, so a target never
+    matches a value that is kept. A target with no source is left out.
     """
     replaced = {spec.column_name for spec in plan.columns_to_replace}
     options: DependencyOptions = {}
@@ -540,36 +538,25 @@ def _dependency_options(
         if spec.column_name not in targets:
             continue
         allowed = ALLOWED_DEPENDS_ON.get(spec.entity_type, frozenset())
-        for source, entity_type in entity_types.items():
-            if source == spec.column_name or entity_type not in allowed:
-                continue
-            if is_columns_to_replace_type(entity_type) and source not in replaced:
-                continue
-            options.setdefault(spec.column_name, {}).setdefault(entity_type, []).append(source)
+        for column in profile.columns:
+            if (
+                column.entity_type in allowed
+                and column.name != spec.column_name
+                and (not is_columns_to_replace_type(column.entity_type) or column.name in replaced)
+            ):
+                options.setdefault(spec.column_name, {}).setdefault(column.entity_type, []).append(column.name)
     return options
 
 
-def _with_dependencies(
-    plan: PiiReplacementPlan, selected: Mapping[str, Sequence[str]], entity_types: Mapping[str, EntityType]
-) -> PiiReplacementPlan:
-    """Return ``plan`` with each target in ``selected`` depending on its selected sources.
+def _with_dependencies(plan: PiiReplacementPlan, selected: Dependencies) -> PiiReplacementPlan:
+    """Return ``plan`` with each target in ``selected`` depending on its selected columns.
 
-    A target without a selection keeps the dependencies ``plan`` gives it, such as those the user
-    set. The new plan is validated, so its rules, such as not mixing exclusive source groups,
-    reject a selection that breaks them.
+    A target not in ``selected`` keeps the dependencies ``plan`` gives it. The plan is built anew, so its rules,
+    such as the one against mutually exclusive sources, check the selection.
     """
     return PiiReplacementPlan(
         columns_to_replace=[
-            spec.model_copy(
-                update={
-                    "depends_on": [
-                        ConditioningColumn(column_name=source, entity_type=entity_types[source])
-                        for source in selected[spec.column_name]
-                    ]
-                }
-            )
-            if spec.column_name in selected
-            else spec
+            spec.model_copy(update={"depends_on": selected[spec.column_name]}) if spec.column_name in selected else spec
             for spec in plan.columns_to_replace
         ],
         data_to_sampler_value_mapping=plan.data_to_sampler_value_mapping,
@@ -617,14 +604,16 @@ def _dependency_response_model(options: DependencyOptions) -> type[_StructuredRe
     return _create_response_model("_DependencySelectionResponse", target_fields)
 
 
-def _selected_dependencies(response: _StructuredResponse, options: DependencyOptions) -> SelectedDependencies:
-    selected: SelectedDependencies = {}
+def _selected_dependencies(response: _StructuredResponse, options: DependencyOptions) -> Dependencies:
+    selected: Dependencies = {}
     for target_index, (target_column, sources_by_type) in enumerate(options.items()):
         choices = getattr(response, f"target_{target_index}")
-        for type_index in range(len(sources_by_type)):
+        for type_index, entity_type in enumerate(sources_by_type):
             source_column = getattr(choices, f"source_{type_index}")
             if source_column is not None:
-                selected.setdefault(target_column, []).append(source_column)
+                selected.setdefault(target_column, []).append(
+                    ConditioningColumn(column_name=source_column, entity_type=entity_type)
+                )
     return selected
 
 
@@ -735,12 +724,10 @@ def _dependency_selection_messages(targets: Sequence[Mapping[str, object]]) -> l
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def _apply_dependency_selection(
-    plan: PiiReplacementPlan, selected: SelectedDependencies, entity_types: Mapping[str, EntityType]
-) -> PiiReplacementPlan:
+def _apply_dependency_selection(plan: PiiReplacementPlan, selected: Dependencies) -> PiiReplacementPlan:
     """Apply selected dependencies, raising ``_RejectedResponseError`` with specific feedback when invalid."""
     try:
-        return _with_dependencies(plan, selected, entity_types)
+        return _with_dependencies(plan, selected)
     except (ParameterError, ValidationError) as exc:
         raise _RejectedResponseError(
             "selected dependencies do not form a valid replacement plan: " + _validation_feedback(exc)
@@ -932,15 +919,19 @@ class LLMPlanEnhancer(PlanEnhancer):
         only if that column is replaced too.
         """
         plan = self._with_proposed_patterns(completion)
-        options = _dependency_options(plan, completion.entity_types, completion.select_dependencies)
+        options = _dependency_options(plan, completion.profile, completion.select_dependencies)
         if not options:
             return plan
-        return self._select_dependencies(plan, options, completion.entity_types, completion.dataframe)
+        return self._select_dependencies(plan, options, completion.dataframe)
 
     def _with_proposed_patterns(self, completion: PlanCompletion) -> PiiReplacementPlan:
         """Return the plan with a proposed pattern for each column in ``propose_patterns``, repaired to fit the data."""
         plan = completion.plan
-        wanted = {name: completion.entity_types[name] for name in completion.propose_patterns}
+        wanted = {
+            spec.column_name: spec.entity_type
+            for spec in plan.columns_to_replace
+            if spec.column_name in completion.propose_patterns
+        }
         if not wanted:
             return plan
         columns = {
@@ -1115,11 +1106,7 @@ class LLMPlanEnhancer(PlanEnhancer):
         )
 
     def _select_dependencies(
-        self,
-        plan: PiiReplacementPlan,
-        options: DependencyOptions,
-        entity_types: Mapping[str, EntityType],
-        dataframe: pd.DataFrame,
+        self, plan: PiiReplacementPlan, options: DependencyOptions, dataframe: pd.DataFrame
     ) -> PiiReplacementPlan:
         batches = _bounded_batches(
             _dependency_target_payloads(plan, options, dataframe),
@@ -1127,12 +1114,12 @@ class LLMPlanEnhancer(PlanEnhancer):
             name_key="target_column",
             max_entries=MAX_BATCH_ENTRIES,
         )
-        select = partial(self._select_batch_dependencies, plan, options, entity_types)
-        selected: SelectedDependencies = {}
-        for batch in self._map_batches(select, batches):
-            selected.update(batch)
+        select = partial(self._select_batch_dependencies, plan, options)
+        selected = {
+            target: sources for batch in self._map_batches(select, batches) for target, sources in batch.items()
+        }
         try:
-            return _with_dependencies(plan, selected, entity_types)
+            return _with_dependencies(plan, selected)
         except (ParameterError, ValidationError) as exc:
             # Every selection rule applies to one target, and the entity catalog's
             # dependency graph is acyclic, so batches valid on their own stay valid together.
@@ -1142,15 +1129,14 @@ class LLMPlanEnhancer(PlanEnhancer):
         self,
         plan: PiiReplacementPlan,
         options: DependencyOptions,
-        entity_types: Mapping[str, EntityType],
         targets: Sequence[Mapping[str, object]],
-    ) -> SelectedDependencies:
+    ) -> Dependencies:
         batch_options = {str(target["target_column"]): options[str(target["target_column"])] for target in targets}
 
-        def parse(response: _StructuredResponse) -> SelectedDependencies:
+        def parse(response: _StructuredResponse) -> Dependencies:
             selected = _selected_dependencies(response, batch_options)
             # Validate this batch on its own so retry feedback names its specific conflicts.
-            _apply_dependency_selection(plan, selected, entity_types)
+            _apply_dependency_selection(plan, selected)
             return selected
 
         return self._request_structured(

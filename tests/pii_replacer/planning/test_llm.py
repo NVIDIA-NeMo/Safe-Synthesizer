@@ -151,9 +151,17 @@ def resolve_plan(
             profile=profile,
             group_column=data_config.group_training_examples_by,
             protected_columns=protected,
+            classify=frozenset(column.name for column in profile.columns),
         )
     )
-    entity_types = {str(name): answers.entity_types.get(str(name), EntityType.OTHER) for name in dataframe.columns}
+    entity_types = {column.name: answers.entity_types.get(column.name, EntityType.OTHER) for column in profile.columns}
+    profile = profile.model_copy(
+        update={
+            "columns": [
+                column.model_copy(update={"entity_type": entity_types[column.name]}) for column in profile.columns
+            ]
+        }
+    )
     # An ID or free-text column whose values the LLM found hold no personal information is kept, as column
     # settings decide.
     kept = {name for name, value in answers.replace.items() if not value}
@@ -175,13 +183,12 @@ def resolve_plan(
             PlanCompletion(
                 dataframe=dataframe,
                 plan=plan,
-                entity_types=entity_types,
                 profile=profile,
                 propose_patterns=propose,
                 select_dependencies=frozenset(targets) if replacing else frozenset(),
             )
         )
-    validate_plan(dataframe, plan, data_config=data_config)
+    validate_plan(dataframe, plan, data_config=data_config, check_patterns=set())
     return plan
 
 
@@ -621,6 +628,7 @@ class TestLLMPlanEnhancer:
                 group_column=None,
                 protected_columns=frozenset(),
                 rule_classifications=rules,
+                classify=frozenset(map(str, dataframe.columns)),
             )
         )
 
@@ -652,9 +660,7 @@ class TestLLMPlanEnhancer:
         dataframe, profile = read_columns(
             pd.DataFrame({"name": ["Ada Byron", "Grace Hopper"], "weight": ["50.5", "60.25"]}), from_text=True
         )
-        rules = {
-            name: EntityType.OTHER for name in ("name", "weight")
-        }
+        rules = {name: EntityType.OTHER for name in ("name", "weight")}
         enhancer, transport = _enhancer([_classifications({"name": "full_name"})])
 
         classified = enhancer.classify(
@@ -1014,7 +1020,11 @@ class TestLLMPlanEnhancer:
 
         enhancer.classify(
             PlanDiscoveryInput(
-                dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
+                dataframe=dataframe,
+                profile=_profile(dataframe),
+                group_column=None,
+                protected_columns=frozenset(),
+                classify=frozenset(map(str, dataframe.columns)),
             )
         )
 
@@ -1037,6 +1047,7 @@ class TestLLMPlanEnhancer:
                     group_column=None,
                     protected_columns=frozenset(),
                     rule_classifications=rules,
+                    classify=frozenset(map(str, dataframe.columns)),
                 )
             )
 
@@ -1052,7 +1063,11 @@ class TestLLMPlanEnhancer:
 
         classified = enhancer.classify(
             PlanDiscoveryInput(
-                dataframe=dataframe, profile=_profile(dataframe), group_column=None, protected_columns=frozenset()
+                dataframe=dataframe,
+                profile=_profile(dataframe),
+                group_column=None,
+                protected_columns=frozenset(),
+                classify=frozenset(map(str, dataframe.columns)),
             )
         )
 
@@ -1064,7 +1079,13 @@ class TestLLMPlanEnhancer:
         enhancer, transport = _enhancer([_classifications({"phone": "phone_number"})])
 
         classified = enhancer.classify(
-            PlanDiscoveryInput(dataframe=dataframe, profile=profile, group_column=None, protected_columns=frozenset())
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                classify=frozenset(map(str, dataframe.columns)),
+            )
         )
 
         assert profile["phone"].value_type == ValueType.INTEGER
@@ -1082,6 +1103,7 @@ class TestLLMPlanEnhancer:
                 group_column=None,
                 protected_columns=frozenset(),
                 fixed_value_types=frozenset({"phone"}),
+                classify=frozenset(map(str, dataframe.columns)),
             )
         )
 
@@ -1691,8 +1713,20 @@ class TestInferencePassedInCode:
 
 
 @pytest.mark.unit
+def _typed_profile(entity_types: Mapping[str, EntityType]) -> DatasetProfile:
+    """Return a profile of one-row text columns with the given resolved entity types."""
+    profile = _profile(pd.DataFrame({name: ["x"] for name in entity_types}))
+    return profile.model_copy(
+        update={
+            "columns": [
+                column.model_copy(update={"entity_type": entity_types[column.name]}) for column in profile.columns
+            ]
+        }
+    )
+
+
 class TestDependencyOptions:
-    """The sources each target may depend on come from the plan and the resolved entity types."""
+    """The sources each target may depend on come from the plan and the profile's resolved entity types."""
 
     def test_sources_follow_the_catalog_relationships(self) -> None:
         entity_types = {
@@ -1707,7 +1741,7 @@ class TestDependencyOptions:
             ]
         )
 
-        options = llm_module._dependency_options(plan, entity_types, {"email", "first_name"})
+        options = llm_module._dependency_options(plan, _typed_profile(entity_types), {"email", "first_name"})
 
         assert options == {
             "email": {EntityType.FIRST_NAME: ["first_name"], EntityType.ORGANIZATION: ["company"]},
@@ -1719,13 +1753,13 @@ class TestDependencyOptions:
         entity_types = {"email": EntityType.EMAIL, "first_name": EntityType.FIRST_NAME}
         plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
 
-        assert llm_module._dependency_options(plan, entity_types, {"email"}) == {}
+        assert llm_module._dependency_options(plan, _typed_profile(entity_types), {"email"}) == {}
 
     def test_selected_sources_become_the_targets_dependencies(self) -> None:
-        entity_types = {"email": EntityType.EMAIL, "company": EntityType.ORGANIZATION}
         plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
+        company = ConditioningColumn(column_name="company", entity_type=EntityType.ORGANIZATION)
 
-        result = llm_module._with_dependencies(plan, {"email": ["company"]}, entity_types)
+        result = llm_module._with_dependencies(plan, {"email": [company]})
 
         (dependency,) = result.columns_to_replace[0].depends_on
         assert (dependency.column_name, dependency.entity_type) == ("company", EntityType.ORGANIZATION)
@@ -1739,4 +1773,12 @@ class TestDependencyOptions:
         )
 
         with pytest.raises(ValidationError, match="mutually exclusive conditioner groups"):
-            llm_module._with_dependencies(plan, {"email": ["first", "full"]}, entity_types)
+            llm_module._with_dependencies(
+                plan,
+                {
+                    "email": [
+                        ConditioningColumn(column_name=name, entity_type=entity_types[name])
+                        for name in ("first", "full")
+                    ]
+                },
+            )
