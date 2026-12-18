@@ -440,9 +440,7 @@ class SafeSynthesizer(ConfigBuilder):
         if source_dataset.training.exists():
             logger.info("Loading cached train/test split from training run")
             # The training split persists the original training split for evaluation.
-            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(
-                source_dataset, saved_config.data.columns
-            )
+            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
             if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
             # Mark that we have fully loaded from the saved run, including cached splits.
@@ -966,9 +964,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._workdir.ensure_directories()
         # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
         # each column's value type from the dataset profile, so resuming reads the same values back.
-        # Its metadata holds the profile's stored form, from which resuming rebuilds the profile
-        # (see read_saved_profile).
-        # The saved data.columns gives the rebuilt profile's entity types and flags.
+        # Its metadata holds the decided profile, which resuming reads back (see read_saved_profile).
         write_parquet(
             self._original_training_df,
             self._workdir.dataset.training,
@@ -1279,13 +1275,10 @@ def _replaced_columns(result: TransformResult) -> set[str]:
     return {name for name, stats in result.column_statistics.items() if stats.is_transformed}
 
 
-def _read_cached_splits(
-    dataset_dir: _DatasetDir, settings: Mapping[str, ColumnSettings]
-) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
+def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
     """Read a training run's cached training and test splits and its dataset profile.
 
     The test split is missing when holdout was disabled.
-    ``settings`` is the saved configuration's resolved ``data.columns``.
 
     Raises:
         InternalError: If the training split holds no dataset profile; every run saves one there.
@@ -1295,7 +1288,7 @@ def _read_cached_splits(
 
     training = read_parquet(dataset_dir.training)
     test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-    profile = read_saved_profile(dataset_dir.training, settings)
+    profile = read_saved_profile(dataset_dir.training)
     if profile is None:
         raise InternalError(f"{dataset_dir.training} holds no dataset profile")
     return training, test, profile
