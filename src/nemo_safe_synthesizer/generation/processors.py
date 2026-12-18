@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from ..config import SafeSynthesizerParameters
 from ..config.generate import ValidationParameters
+from ..data_processing.actions.dates import strptime_pattern
 from ..data_processing.record_utils import (
     DATETIME_PATTERNS_KEY,
     ParsedRecord,
@@ -425,8 +426,10 @@ def create_processor(
         Processor instance matching the configured generation mode.
     """
     if datetime_patterns:
-        # A copy, so the schema sent to structured generation never sees the extra key.
-        schema = {**schema, DATETIME_PATTERNS_KEY: dict(datetime_patterns)}
+        # A copy, so the schema sent to structured generation never sees the extra key. Each pattern is
+        # turned into the form strptime reads once here, not for every generated record.
+        parse_patterns = {name: strptime_pattern(pattern) for name, pattern in datetime_patterns.items()}
+        schema = {**schema, DATETIME_PATTERNS_KEY: parse_patterns}
     if config.time_series.is_timeseries:
         processor = TimeSeriesDataProcessor(
             schema,

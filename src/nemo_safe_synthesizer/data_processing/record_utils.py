@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import jsonschema
 import numpy as np
@@ -39,7 +39,7 @@ DATETIME_MIN = datetime(1677, 9, 22)
 DATETIME_MAX = datetime(2262, 4, 10)
 
 DATETIME_PATTERNS_KEY = "x-nss-datetime-patterns"
-"""Key of the validation schema that maps DATETIME columns to their strftime patterns.
+"""Key of the validation schema that maps DATETIME columns to their patterns, in the form ``strptime`` reads.
 
 JSON Schema ignores unknown keywords, so the key affects only ``extract_and_validate_records``.
 It is added to the processor's copy of the schema, never to the one sent to structured generation.
@@ -338,21 +338,19 @@ def _parse_timestamp_to_seconds(value: object, time_format: str) -> int:
     return dt.hour * 3600 + dt.minute * 60 + dt.second
 
 
-def _check_datetime_patterns(record: RecordMapping, patterns: object) -> tuple[str, str] | None:
+def _check_datetime_patterns(record: RecordMapping, patterns: Mapping[str, str]) -> tuple[str, str] | None:
     """Return an error if a DATETIME value doesn't parse with its column's pattern, such as February 30.
 
-    ``patterns`` maps column names to strftime patterns, as ``create_processor`` stores them in the
-    validation schema under ``DATETIME_PATTERNS_KEY``. The message names the column and pattern but
-    not the value, so logs carry no data.
+    ``patterns`` maps column names to patterns in the form ``strptime`` reads, as ``create_processor``
+    stores them in the validation schema under ``DATETIME_PATTERNS_KEY``. The message names the
+    column and pattern but not the value, so logs carry no data.
     """
-    if not isinstance(patterns, Mapping):
-        return None
     for column, pattern in patterns.items():
-        value = record.get(str(column))
+        value = record.get(column)
         if value is None:
             continue
         try:
-            parsed = datetime.strptime(str(value), strptime_pattern(str(pattern)))
+            parsed = datetime.strptime(str(value), pattern)
         except ValueError:
             return (f"Value in column {column!r} is not a valid date in the format {pattern!r}", "Invalid date")
         if not DATETIME_MIN < parsed.replace(tzinfo=None) < DATETIME_MAX:
@@ -381,7 +379,9 @@ def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[Rec
 
         jsonschema.validate(matched_dict, schema)
 
-        if date_error := _check_datetime_patterns(matched_dict, schema.get(DATETIME_PATTERNS_KEY)):
+        # ``create_processor`` stores the patterns as a mapping of column names to strptime patterns.
+        patterns = cast(Mapping[str, str], schema.get(DATETIME_PATTERNS_KEY, {}))
+        if date_error := _check_datetime_patterns(matched_dict, patterns):
             return None, date_error
 
         error_msg = check_record_for_large_numbers(matched_dict)

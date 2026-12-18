@@ -18,8 +18,8 @@ such as ``#,##,##0``, is written by Babel. The one difference: infinity and NaN,
 read here holds, are written ``inf`` and ``nan`` rather than Babel's ``∞`` and ``NaN``.
 
 Example:
-    format_number(1234.5, "$#,##0.00", locale=None)  # "$1,234.50"
-    format_number(12.5, "0.00", babel_locale("de_DE"))  # "12,50"
+    format_numbers([1234.5], "$#,##0.00", locale=None)  # ["$1,234.50"]
+    format_numbers([12.5], "0.00", babel_locale("de_DE"))  # ["12,50"]
 """
 
 from __future__ import annotations
@@ -48,7 +48,6 @@ from ..observability import get_logger
 __all__ = [
     "MAX_SIGNIFICANT_DIGITS",
     "babel_locale",
-    "format_number",
     "format_numbers",
 ]
 
@@ -134,11 +133,6 @@ def babel_locale(locale: str | None) -> Locale | None:
 def _parse_locale(locale: str) -> Locale:
     """Parse a locale name, dropping an encoding suffix such as ``.UTF-8``."""
     return Locale.parse(locale.split(".")[0].split("@")[0].replace("-", "_"))
-
-
-def format_number(value: object, pattern: str, locale: Locale | None) -> str:
-    """Write a number with an LDML pattern, using the locale's separators (English with no locale)."""
-    return format_numbers([value], pattern, locale)[0]
 
 
 def format_numbers(values: Iterable[object], pattern: str, locale: Locale | None) -> list[str]:

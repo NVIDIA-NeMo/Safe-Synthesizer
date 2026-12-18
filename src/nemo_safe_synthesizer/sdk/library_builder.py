@@ -10,7 +10,7 @@ import os
 import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -33,7 +33,6 @@ from ..data_processing.dataset_profile import (
     read_saved_profile,
     restore_input_dtypes,
 )
-from ..data_processing.timeseries_utils import timestamps_as_text
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
 from ..errors import InternalError, ParameterError
 from ..llm.utils import get_device_name
@@ -617,11 +616,9 @@ class SafeSynthesizer(ConfigBuilder):
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
-        typed = self._replaced_with_value_types(result)
-        profile = self._dataset_profile
-        if profile is None:
-            output = typed
-        elif self._input_frame is not None:
+        typed = self._typed_replacement(result, dataframe)
+        profile = self._profile
+        if self._input_frame is not None:
             # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
             output = self._input_frame.copy(deep=False)
             for name in _replaced_columns(result):
@@ -667,70 +664,27 @@ class SafeSynthesizer(ConfigBuilder):
                 written[name] = text[name]
         return written
 
-    def _replaced_with_value_types(self, result: TransformResult) -> pd.DataFrame:
-        """Return standalone replacement's records in their profile's value types, as ``process_data`` reads them."""
+    @property
+    def _profile(self) -> DatasetProfile:
+        """The dataset profile, made when the data is loaded or read back with a saved run's splits."""
         if self._dataset_profile is None:
-            return result.transformed_df
-        assert isinstance(self._data_source, pd.DataFrame)
+            raise InternalError("the dataset profile was used before the data was loaded")
+        return self._dataset_profile
+
+    def _typed_replacement(self, result: TransformResult, original: pd.DataFrame) -> pd.DataFrame:
+        """Return PII-replaced records in their profile's value types; see ``convert_replaced_columns``.
+
+        Args:
+            result: The replacement's result.
+            original: The records that were replaced.
+        """
         return convert_replaced_columns(
             result.transformed_df,
-            self._data_source,
-            self._dataset_profile,
+            original,
+            self._profile,
             _replaced_columns(result),
             plan_patterns=_plan_patterns(result),
         )
-
-    @overload
-    def _with_text_dates(self, df: pd.DataFrame) -> pd.DataFrame: ...
-
-    @overload
-    def _with_text_dates(self, df: None) -> None: ...
-
-    def _with_text_dates(self, df: pd.DataFrame | None) -> pd.DataFrame | None:
-        """Return ``df`` with its DATETIME columns written as text in the input's format.
-
-        DATETIME columns are stored as datetimes. The only steps meant to read dates as text get
-        this view: autoconfig's token budget, and preflight's token and record-length checks,
-        which must measure the same text the model trains on. Training writes each date with the
-        same pattern as the assembler builds each record's JSON line. Every other step reads the
-        datetimes. A time-series timestamp column stays datetimes, for time-series validation;
-        ``timestamps_as_text`` writes it with its format where the text is measured.
-        """
-        if df is None or self._dataset_profile is None:
-            return df
-        text = datetimes_to_text(df, self._dataset_profile)
-        # Time-series validation reads the timestamp column as datetimes; training writes it as text.
-        time_series = self._nss_config.time_series if self._nss_config is not None else None
-        column = time_series.timestamp_column if time_series is not None and time_series.is_timeseries else None
-        if column is not None and column in df.columns:
-            text[column] = df[column]
-        return text
-
-    def _with_profile_value_types(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Return ``df``, such as replaced or generated records, with the value type the profile gives each column."""
-        if self._dataset_profile is None:
-            return df
-        return apply_value_types(df, self._dataset_profile)
-
-    def _with_replaced_value_types(self, result: TransformResult) -> pd.DataFrame:
-        """Return PII-replaced records in their profile's value types; see ``convert_replaced_columns``."""
-        df = result.transformed_df
-        if self._dataset_profile is None:
-            return df
-        assert self._original_training_df is not None
-        return convert_replaced_columns(
-            df,
-            self._original_training_df,
-            self._dataset_profile,
-            _replaced_columns(result),
-            plan_patterns=_plan_patterns(result),
-        )
-
-    def _for_output(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Return ``df`` as it is written to a CSV file: dates and decimals in the input's formats."""
-        if self._dataset_profile is None:
-            return df
-        return format_for_output(df, self._dataset_profile)
 
     def _use_profile_timestamp_format(self) -> None:
         """Give time series the timestamp format found at load, unless the user set one.
@@ -739,12 +693,12 @@ class SafeSynthesizer(ConfigBuilder):
         back every value, so time series no longer guesses the format from the first timestamp.
         """
         config = self._nss_config
-        if config is None or self._dataset_profile is None:
+        if config is None:
             return
         time_series = config.time_series
         if not time_series.is_timeseries or time_series.timestamp_format is not None:
             return
-        column = self._dataset_profile.get(time_series.timestamp_column or "")
+        column = self._profile.get(time_series.timestamp_column or "")
         if column is None or column.value_type != ValueType.DATETIME or column.pattern is None:
             return
         timestamp_format = strptime_pattern(column.pattern)
@@ -849,12 +803,12 @@ class SafeSynthesizer(ConfigBuilder):
         # final training split and real metadata for split-dependent checks.
         self._stage = RunStageEnum.PREFLIGHT
         preflight = run_preflight(
-            self._with_text_dates(self._data_source),
+            self._data_source,
             self._nss_config,
             ModelMetadata.stub(self._nss_config),
             stages=frozenset({PreflightStage.CONFIG, PreflightStage.DATAFRAME}),
             inference=self._inference,
-            dataset_profile=self._dataset_profile,
+            dataset_profile=self._profile,
         )
         self.preflight_report = preflight
         if preflight.errors:
@@ -878,10 +832,8 @@ class SafeSynthesizer(ConfigBuilder):
         self._column_statistics = None
         self._pii_replay_skipped_reason = None
 
-        resolver = AutoConfigResolver(
-            timestamps_as_text(self._with_text_dates(self._training_df), self._nss_config.time_series),
-            self._nss_config,
-        )
+        # Autoconfig's token estimate measures dates as training writes them.
+        resolver = AutoConfigResolver(datetimes_to_text(self._training_df, self._profile), self._nss_config)
         resolved_config = resolver()
         self._nss_config = resolved_config
 
@@ -896,7 +848,7 @@ class SafeSynthesizer(ConfigBuilder):
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
             ).replace(original_training_df, check_pattern_coverage=False)
-            self._training_df = self._with_replaced_value_types(replacement_result)
+            self._training_df = self._typed_replacement(replacement_result, original_training_df)
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -944,11 +896,11 @@ class SafeSynthesizer(ConfigBuilder):
             self._preflight_config_path = config_path
 
         preflight = run_preflight(
-            self._with_text_dates(self._training_df),
+            self._training_df,
             self._nss_config,
             metadata_for_preflight,
             inference=self._inference,
-            dataset_profile=self._dataset_profile,
+            dataset_profile=self._profile,
         )
         self.preflight_report = preflight
         for issue in preflight.warnings:
@@ -982,7 +934,7 @@ class SafeSynthesizer(ConfigBuilder):
         write_parquet(
             self._original_training_df,
             self._workdir.dataset.training,
-            metadata=self._dataset_profile.stored_form() if self._dataset_profile is not None else None,
+            metadata=self._profile.stored_form(),
         )
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
@@ -1039,7 +991,7 @@ class SafeSynthesizer(ConfigBuilder):
             maybe_split_dataset=True,
             artifact_path=None,
             workdir=self._workdir,
-            dataset_profile=self._dataset_profile,
+            dataset_profile=self._profile,
         )
         self.trainer.load_model()
         self.trainer.train()
@@ -1088,7 +1040,7 @@ class SafeSynthesizer(ConfigBuilder):
             config=self._nss_config,
             model_metadata=self._llm_metadata,
             workdir=self._workdir,
-            dataset_profile=self._dataset_profile,
+            dataset_profile=self._profile,
         )
 
         try:
@@ -1099,7 +1051,7 @@ class SafeSynthesizer(ConfigBuilder):
         gen_results = self.generator.gen_results
         if gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
             # Generated records are read from JSON; give each column the value type the profile gives the input.
-            gen_results.df = self._with_profile_value_types(gen_results.df)
+            gen_results.df = apply_value_types(gen_results.df, self._profile)
         self._generated = True
         return self
 
@@ -1145,7 +1097,7 @@ class SafeSynthesizer(ConfigBuilder):
                 test_df=self._test_df,
                 workdir=self._workdir,
                 pii_replay_skipped_reason=self._pii_replay_skipped_reason,
-                dataset_profile=self._dataset_profile,
+                dataset_profile=self._profile,
             )
             self.evaluator.evaluate()
             evaluation_time = self.evaluator.evaluation_time
@@ -1172,9 +1124,9 @@ class SafeSynthesizer(ConfigBuilder):
             report=report,
             generate_results=self.generator.gen_results,
         )
-        if self._dataset_profile is not None and isinstance(self.results.synthetic_data, pd.DataFrame):
+        if isinstance(self.results.synthetic_data, pd.DataFrame):
             # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
-            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._dataset_profile)
+            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._profile)
         return self
 
     def run(self, output_file: Path | str | None = None) -> None:
@@ -1251,7 +1203,7 @@ class SafeSynthesizer(ConfigBuilder):
         output_file.parent.mkdir(parents=True, exist_ok=True)
         # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
         # DATETIME columns with the input's date format.
-        self._for_output(self.results.synthetic_data).to_csv(str(output_file), index=False)
+        format_for_output(self.results.synthetic_data, self._profile).to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report
@@ -1304,14 +1256,20 @@ def _plan_patterns(result: TransformResult) -> dict[str, str]:
     return {column.column_name: column.pattern for column in plan.columns_to_replace if column.pattern is not None}
 
 
-def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile | None]:
+def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
     """Read a training run's cached training and test splits and its dataset profile.
 
     The test split is missing when holdout was disabled.
+
+    Raises:
+        InternalError: If the training split holds no dataset profile; every run saves one there.
     """
     # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
     from ..data_processing.parquet_io import read_parquet
 
     training = read_parquet(dataset_dir.training)
     test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
-    return training, test, read_saved_profile(dataset_dir.training)
+    profile = read_saved_profile(dataset_dir.training)
+    if profile is None:
+        raise InternalError(f"{dataset_dir.training} holds no dataset profile")
+    return training, test, profile

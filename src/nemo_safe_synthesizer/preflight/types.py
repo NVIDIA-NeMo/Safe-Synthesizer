@@ -193,7 +193,7 @@ class PreflightContext:
     dataset_profile: DatasetProfile | None = None
     """The job's dataset profile, made from the full input at load, or ``None`` outside a job.
 
-    DataFrame checks read column statistics from it instead of counting values again.
+    The token budget check writes dates with its patterns, as training does.
     """
 
 

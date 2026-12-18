@@ -29,7 +29,7 @@ def _grouped_datasets() -> EvaluationDatasets:
     test_df = pd.DataFrame(
         {"group_id": np.repeat(np.arange(100, 103), 4), "x": np.arange(12, dtype=float), "site": ["a"] * 12}
     )
-    return EvaluationDatasets(training=training_df, synthetic=synthetic_df, test=test_df)
+    return EvaluationDatasets.from_dataframes(training_df, synthetic_df, test_df, enable_sampling=False)
 
 
 def test_mia_excluded_columns_are_dropped_before_attack(monkeypatch: pytest.MonkeyPatch):

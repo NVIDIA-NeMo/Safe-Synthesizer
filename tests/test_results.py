@@ -63,7 +63,8 @@ def _report_with_autocorrelation(score: float | None) -> MultimodalReport:
             AutocorrelationSimilarity(score=EvaluationScore.finalize_grade(raw_score=score / 10, score=score))
         )
     return MultimodalReport(
-        evaluation_datasets=EvaluationDatasets(training=frame, synthetic=frame.copy()), components=components
+        evaluation_datasets=EvaluationDatasets.from_dataframes(frame, frame.copy(), enable_sampling=False),
+        components=components,
     )
 
 
@@ -81,7 +82,8 @@ class TestMakeNssSummaryTimeSeriesScores:
         frame = pd.DataFrame({"value": [1, 2]})
         component = component_cls(score=EvaluationScore.finalize_grade(raw_score=0.75, score=7.5))
         report = MultimodalReport(
-            evaluation_datasets=EvaluationDatasets(training=frame, synthetic=frame.copy()), components=[component]
+            evaluation_datasets=EvaluationDatasets.from_dataframes(frame, frame.copy(), enable_sampling=False),
+            components=[component],
         )
 
         summary = make_nss_summary(SafeSynthesizerTiming(), None, report)
