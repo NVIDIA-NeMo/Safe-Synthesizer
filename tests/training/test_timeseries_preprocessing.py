@@ -386,7 +386,6 @@ def test_process_flexible_timeseries_normalizes_timestamp_sort_key():
 
     assert metadata is not None
     assert metadata.flexible is not None
-    assert metadata.source_columns == ("value", "group", "timestamp")
     assert metadata.flexible.source_timestamp_format == "%m/%d/%Y"
     assert list(result.columns) == ["group", "_time_idx", "value", "timestamp", "_is_last_row"]
     group_a = result[result["group"] == "A"]
@@ -545,7 +544,6 @@ def test_process_fixed_shape_uses_standard_pipeline():
 
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert metadata.source_columns == ("group", "timestamp", "value")
     assert "_time_idx" not in result.columns
     assert "_is_last_row" not in result.columns
     assert list(result.columns) == ["group", "timestamp", "value"]
@@ -567,7 +565,6 @@ def test_process_sequence_resolves_control_column_collisions():
     assert metadata is not None
     assert metadata.flexible is not None
     assert metadata.flexible.index_column == "_time_idx_1"
-    assert metadata.source_columns == ("group", "timestamp", "_time_idx", "value")
     assert list(result.columns) == [
         "group",
         "_time_idx_1",

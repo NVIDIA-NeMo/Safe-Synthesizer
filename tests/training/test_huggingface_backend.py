@@ -804,7 +804,6 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     assert metadata.use_flexible_timeseries is True
     assert metadata.flexible is not None
     assert metadata.flexible.max_records == 2
-    assert metadata.source_columns == ("group", "timestamp", "value")
     assert metadata.flexible.source_timestamp_column == "timestamp"
     assert list(result.columns) == ["group", "_time_idx", "timestamp", "value", "_is_last_row"]
 
@@ -857,7 +856,6 @@ def test_process_timeseries_stores_deterministic_metadata(backend):
     metadata = backend.model_metadata.timeseries_metadata
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert metadata.source_columns == ("group", "timestamp", "value")
 
 
 def test_resolved_timestamps_are_saved_with_the_model(backend):

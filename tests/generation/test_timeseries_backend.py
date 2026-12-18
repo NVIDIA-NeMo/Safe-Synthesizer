@@ -21,7 +21,12 @@ from nemo_safe_synthesizer.config import (
 )
 from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
 from nemo_safe_synthesizer.data_processing.assembler import Example
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, finalize_profile, read_columns
+from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    DatasetProfile,
+    build_profile,
+    finalize_profile,
+    read_columns,
+)
 from nemo_safe_synthesizer.data_processing.record_utils import ParsedRecord, ParsedResponse
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import GenerationError
@@ -98,7 +103,7 @@ def _with_resolved_timestamps(
     metadata: ModelMetadata, *, timestamp_format: str, start: str | int | None, stop: str | int | None
 ) -> ModelMetadata:
     """Set the timestamp format and range training preprocessing resolves into the model's time-series metadata."""
-    saved = metadata.timeseries_metadata or TimeseriesMetadata(source_columns=())
+    saved = metadata.timeseries_metadata or TimeseriesMetadata()
     metadata.timeseries_metadata = saved.model_copy(
         update={"timestamp_format": timestamp_format, "start_timestamp": start, "stop_timestamp": stop}
     )
@@ -426,12 +431,9 @@ class TestSortDataframe:
         assert df_result.empty
 
     def test_restores_source_column_order(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
-        """Generated output should match the user's input column order."""
-        assert timeseries_model_metadata.timeseries_metadata is not None
-        timeseries_model_metadata.timeseries_metadata = timeseries_model_metadata.timeseries_metadata.model_copy(
-            update={"source_columns": ("value", "group_id", "timestamp")}
-        )
+        """Generated output follows the input's column order, which the profile lists."""
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+        backend._dataset_profile = build_profile(pd.DataFrame({"value": [1], "group_id": ["A"], "timestamp": [0]}))[1]
         df = pd.DataFrame(
             {
                 "group_id": ["A"],
@@ -1066,11 +1068,7 @@ def _enable_flexible_timeseries(
     source_timestamp_column: str | None = None,
     source_interval_seconds: int | None = None,
 ) -> None:
-    source_columns = ("value", "group_id")
-    if source_timestamp_column is not None:
-        source_columns = (*source_columns, source_timestamp_column)
     metadata.timeseries_metadata = TimeseriesMetadata(
-        source_columns=source_columns,
         flexible=FlexibleTimeseriesMetadata(
             max_records=max_records,
             source_timestamp_column=source_timestamp_column,
@@ -1392,6 +1390,8 @@ class TestFlexibleTimeseries:
             mock_workdir,
             self._schema(),
         )
+        # The profile lists the input's columns in their order.
+        backend._dataset_profile = build_profile(pd.DataFrame({"value": [1], "group_id": ["A"]}))[1]
         internal = pd.DataFrame(
             {
                 "group_id": ["group_A"],
@@ -1426,6 +1426,8 @@ class TestFlexibleTimeseries:
             mock_workdir,
             self._schema(),
         )
+        # The profile lists the input's columns in their order.
+        backend._dataset_profile = build_profile(pd.DataFrame({"value": [1], "group_id": ["A"]}))[1]
         internal = pd.DataFrame(
             {
                 "group_id": ["group_A"],
@@ -1768,7 +1770,6 @@ class TestFlexibleTimeseries:
     ):
         _enable_flexible_timeseries(timeseries_base_params, timeseries_model_metadata, max_records=10)
         timeseries_model_metadata.timeseries_metadata = TimeseriesMetadata(
-            source_columns=("value", "group_id", "ts"),
             flexible=FlexibleTimeseriesMetadata(
                 max_records=10,
                 source_timestamp_column="ts",
