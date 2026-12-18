@@ -12,6 +12,7 @@ from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.planning.patterns import (
     describe_pattern,
     extract_name_components,
+    pattern_grammar_catalog,
     render_character_mask,
     render_name_pattern,
 )
@@ -69,3 +70,23 @@ class TestNameComponentExtraction:
     )
     def test_adjacent_placeholders_are_not_split_by_guessing(self, pattern: str, value: str) -> None:
         assert extract_name_components(EntityType.FULL_NAME, pattern, value) == ()
+
+
+@pytest.mark.unit
+def test_pattern_grammar_catalog_documents_supported_tokens() -> None:
+    grammars = pattern_grammar_catalog()
+
+    assert grammars["character_mask"]["tokens"] == {
+        "#": "digit 0-9",
+        "^": "uppercase letter A-Z",
+        "@": "lowercase letter a-z",
+        "&": "digit or uppercase letter",
+        "%": "digit or lowercase letter",
+        "*": "digit or letter",
+        "[abc]": "one literal character from the brackets",
+        "\\x": r"literal escaped special character; for example, \# matches #",
+    }
+    name_placeholders = grammars["name_parts"]["placeholders"]
+    assert isinstance(name_placeholders, dict)
+    assert "{domain}" in name_placeholders
+    assert {"{F}", "{M}", "{L}"} <= name_placeholders.keys()

@@ -21,9 +21,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, WithJsonSche
 
 from ...config.column_classification import ColumnClassificationParameters
 from ...config.replace_pii import (
+    ALLOWED_DEPENDS_ON,
     ENTITIES,
     ENTITY_BY_TYPE,
     EXCLUSIVE_DEPENDS_ON_GROUPS,
+    ConditioningColumn,
     DataToSamplerValueMapping,
     EntityType,
     PiiColumnPlan,
@@ -43,12 +45,6 @@ from ..llm_client import (
 from ..sampler_catalog import SamplerValueCatalog
 from .dependency_mappings import DependencyMappingInput, mapping_inputs
 from .patterns import pattern_grammar_catalog
-from .plan_builder import (
-    ColumnClassification,
-    DependencyCandidate,
-    apply_dependencies,
-    derive_dependency_candidates,
-)
 from .resolver import ColumnProfile, PlanCompletion, PlanDiscoveryInput, PlanEnhancer
 from .validation import column_pattern_issue, column_pattern_syntax_issue, identifier_mask_capacity_issue
 
@@ -110,9 +106,8 @@ class _ClassificationResponse(_StructuredResponse):
 class _ProposedPattern(_StructuredResponse):
     """One LLM pattern proposal before NSS drops a pattern it cannot use.
 
-    ``ColumnClassification`` rejects ineligible patterns, which is right for
-    heuristic and user-authored input. An LLM pattern that cannot apply is
-    harmless and unambiguous to drop, so it must not fail the whole batch.
+    An LLM pattern that cannot apply is harmless and unambiguous to drop, so it must not fail the
+    whole batch.
     """
 
     column_name: str
@@ -444,20 +439,61 @@ def _pattern_syntax_name(entity_type: EntityType, pattern: str | None) -> str | 
 
 
 DependencyOptions = dict[str, dict[EntityType, list[str]]]
-"""Target column -> source entity type -> permitted source columns, in candidate order."""
+"""Target column -> source entity type -> permitted source columns, in settings order."""
+
+SelectedDependencies = dict[str, list[str]]
+"""Target column -> the source columns the LLM selected for it, for targets with at least one."""
 
 
 def _dependency_options(
-    candidates: Sequence[DependencyCandidate],
-    entity_types: Mapping[str, EntityType],
+    plan: PiiReplacementPlan, entity_types: Mapping[str, EntityType], targets: Set[str]
 ) -> DependencyOptions:
+    """Return the sources each of ``targets`` may depend on, by source entity type.
+
+    A source has an entity type the target's allows (``ALLOWED_DEPENDS_ON``) and is another
+    column; a source whose entity type PII replacement replaces is offered only when it is
+    replaced too, so a fake value never follows a real one.
+    """
+    replaced = {spec.column_name for spec in plan.columns_to_replace}
     options: DependencyOptions = {}
-    for candidate in candidates:
-        source_entity_type = entity_types[candidate.source_column]
-        options.setdefault(candidate.target_column, {}).setdefault(source_entity_type, []).append(
-            candidate.source_column
-        )
+    for spec in plan.columns_to_replace:
+        if spec.column_name not in targets:
+            continue
+        allowed = ALLOWED_DEPENDS_ON.get(spec.entity_type, frozenset())
+        for source, entity_type in entity_types.items():
+            if source == spec.column_name or entity_type not in allowed:
+                continue
+            if is_columns_to_replace_type(entity_type) and source not in replaced:
+                continue
+            options.setdefault(spec.column_name, {}).setdefault(entity_type, []).append(source)
     return options
+
+
+def _with_dependencies(
+    plan: PiiReplacementPlan, selected: Mapping[str, Sequence[str]], entity_types: Mapping[str, EntityType]
+) -> PiiReplacementPlan:
+    """Return ``plan`` with each target in ``selected`` depending on its selected sources.
+
+    A target without a selection keeps the dependencies ``plan`` gives it, such as those the user
+    set. The new plan is validated, so its rules, such as not mixing exclusive source groups,
+    reject a selection that breaks them.
+    """
+    return PiiReplacementPlan(
+        columns_to_replace=[
+            spec.model_copy(
+                update={
+                    "depends_on": [
+                        ConditioningColumn(column_name=source, entity_type=entity_types[source])
+                        for source in selected[spec.column_name]
+                    ]
+                }
+            )
+            if spec.column_name in selected
+            else spec
+            for spec in plan.columns_to_replace
+        ],
+        data_to_sampler_value_mapping=plan.data_to_sampler_value_mapping,
+    )
 
 
 def _create_response_model(name: str, fields: Mapping[str, tuple[object, object]]) -> type[_StructuredResponse]:
@@ -501,14 +537,14 @@ def _dependency_response_model(options: DependencyOptions) -> type[_StructuredRe
     return _create_response_model("_DependencySelectionResponse", target_fields)
 
 
-def _selected_dependencies(response: _StructuredResponse, options: DependencyOptions) -> list[DependencyCandidate]:
-    selected: list[DependencyCandidate] = []
+def _selected_dependencies(response: _StructuredResponse, options: DependencyOptions) -> SelectedDependencies:
+    selected: SelectedDependencies = {}
     for target_index, (target_column, sources_by_type) in enumerate(options.items()):
         choices = getattr(response, f"target_{target_index}")
         for type_index in range(len(sources_by_type)):
             source_column = getattr(choices, f"source_{type_index}")
             if source_column is not None:
-                selected.append(DependencyCandidate(target_column=target_column, source_column=source_column))
+                selected.setdefault(target_column, []).append(source_column)
     return selected
 
 
@@ -620,13 +656,11 @@ def _dependency_selection_messages(targets: Sequence[Mapping[str, object]]) -> l
 
 
 def _apply_dependency_selection(
-    plan: PiiReplacementPlan,
-    selected: Sequence[DependencyCandidate],
-    classifications: Sequence[ColumnClassification],
+    plan: PiiReplacementPlan, selected: SelectedDependencies, entity_types: Mapping[str, EntityType]
 ) -> PiiReplacementPlan:
     """Apply selected dependencies, raising ``_RejectedResponseError`` with specific feedback when invalid."""
     try:
-        return apply_dependencies(plan, selected, classifications=classifications)
+        return _with_dependencies(plan, selected, entity_types)
     except (ParameterError, ValidationError) as exc:
         raise _RejectedResponseError(
             "selected dependencies do not form a valid replacement plan: " + _validation_feedback(exc)
@@ -807,27 +841,10 @@ class LLMPlanEnhancer(PlanEnhancer):
         only if that column is replaced too.
         """
         plan = self._with_proposed_patterns(completion)
-        if not completion.select_dependencies:
+        options = _dependency_options(plan, completion.entity_types, completion.select_dependencies)
+        if not options:
             return plan
-        classifications = [
-            ColumnClassification(column_name=name, entity_type=entity_type)
-            for name, entity_type in completion.entity_types.items()
-        ]
-        targets = {spec.column_name for spec in plan.columns_to_replace}
-        candidates = [
-            candidate
-            for candidate in derive_dependency_candidates(
-                classifications, expected_columns=set(completion.entity_types)
-            )
-            if candidate.target_column in completion.select_dependencies
-            and (
-                not is_columns_to_replace_type(completion.entity_types[candidate.source_column])
-                or candidate.source_column in targets
-            )
-        ]
-        if not candidates:
-            return plan
-        return self._select_dependencies(plan, candidates, classifications, completion.dataframe)
+        return self._select_dependencies(plan, options, completion.entity_types, completion.dataframe)
 
     def _with_proposed_patterns(self, completion: PlanCompletion) -> PiiReplacementPlan:
         """Return the plan with a proposed pattern for each column in ``propose_patterns``, repaired to fit the data."""
@@ -991,26 +1008,22 @@ class LLMPlanEnhancer(PlanEnhancer):
     def _select_dependencies(
         self,
         plan: PiiReplacementPlan,
-        candidates: Sequence[DependencyCandidate],
-        classifications: Sequence[ColumnClassification],
+        options: DependencyOptions,
+        entity_types: Mapping[str, EntityType],
         dataframe: pd.DataFrame,
     ) -> PiiReplacementPlan:
-        entity_types = {
-            classification.column_name: classification.entity_type
-            for classification in classifications
-            if classification.entity_type is not None
-        }
-        options = _dependency_options(candidates, entity_types)
         batches = _bounded_batches(
             _dependency_target_payloads(plan, options, dataframe),
             kind="Dependency options",
             name_key="target_column",
             max_entries=MAX_BATCH_ENTRIES,
         )
-        select = partial(self._select_batch_dependencies, plan, options, classifications)
-        selected = [dependency for batch in self._map_batches(select, batches) for dependency in batch]
+        select = partial(self._select_batch_dependencies, plan, options, entity_types)
+        selected: SelectedDependencies = {}
+        for batch in self._map_batches(select, batches):
+            selected.update(batch)
         try:
-            return apply_dependencies(plan, selected, classifications=classifications)
+            return _with_dependencies(plan, selected, entity_types)
         except (ParameterError, ValidationError) as exc:
             # Every selection rule applies to one target, and the entity catalog's
             # dependency graph is acyclic, so batches valid on their own stay valid together.
@@ -1020,15 +1033,15 @@ class LLMPlanEnhancer(PlanEnhancer):
         self,
         plan: PiiReplacementPlan,
         options: DependencyOptions,
-        classifications: Sequence[ColumnClassification],
+        entity_types: Mapping[str, EntityType],
         targets: Sequence[Mapping[str, object]],
-    ) -> list[DependencyCandidate]:
+    ) -> SelectedDependencies:
         batch_options = {str(target["target_column"]): options[str(target["target_column"])] for target in targets}
 
-        def parse(response: _StructuredResponse) -> list[DependencyCandidate]:
+        def parse(response: _StructuredResponse) -> SelectedDependencies:
             selected = _selected_dependencies(response, batch_options)
             # Validate this batch on its own so retry feedback names its specific conflicts.
-            _apply_dependency_selection(plan, selected, classifications)
+            _apply_dependency_selection(plan, selected, entity_types)
             return selected
 
         return self._request_structured(
