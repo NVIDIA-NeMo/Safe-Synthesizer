@@ -57,6 +57,8 @@ def test_a_yaml_date_bound_is_kept_as_iso_text():
         ({"entity_type": "email", "sampler_values": {"F": ["female"]}}, "which no column can depend on"),
         ({"value_type": "text", "max_value": 120}, "they bound integer, decimal and datetime columns"),
         ({"value_type": "integer", "max_str_length": 3}, "they bound text"),
+        ({"categorical": True, "max_value": 5}, "max_value on a categorical column; .*set categorical: false"),
+        ({"enum_values": ["a", "b"], "min_str_length": 1}, "min_str_length on a column with enum_values"),
         (
             {"value_type": "datetime", "categorical": False, "evaluate_quality": True},
             r"doesn't score these columns yet \(date metrics are planned, SDGR-150\)",

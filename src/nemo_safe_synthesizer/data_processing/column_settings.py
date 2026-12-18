@@ -153,6 +153,7 @@ def resolve_column_settings(
     *,
     classification: Classification | None = None,
     protected_columns: Set[str] = frozenset(),
+    timestamp_column: str | None = None,
     replacing: bool = True,
 ) -> tuple[dict[str, ColumnSettings], DatasetProfile]:
     """Return every column's settings with each ``auto`` field inferred, and the profile that matches them.
@@ -171,7 +172,7 @@ def resolve_column_settings(
       ``replacing`` false a replaced column's ``depends_on`` stays ``auto``: no run chose it, and a
       later run that replaces does.
     - ``categorical`` and ``evaluate_quality``: the column flag rules in
-      ``dataset_profile.finalize_profile``.
+      ``dataset_profile.finalize_profile``; ``timestamp_column`` is never categorical.
 
     ``sampler_values`` and the allowed values stay as the user set them, ``auto`` included: see
     ``with_sampler_values`` and ``fill_allowed_values``.
@@ -181,6 +182,7 @@ def resolve_column_settings(
         user_settings: ``data.columns``, by column name.
         classification: LLM classification's results, if it ran.
         protected_columns: Columns that are never replaced unless the user says so.
+        timestamp_column: The time-series timestamp column, which is never inferred categorical.
         replacing: Whether this run replaces PII; false for ``replace_pii: null``.
 
     Returns:
@@ -200,7 +202,7 @@ def resolve_column_settings(
         partial[column.name] = _decide_descriptive_fields(
             column, user, classification, protected_columns, replacing=replacing
         )
-    decided = finalize_profile(profile, settings=partial)
+    decided = finalize_profile(profile, settings=partial, timestamp_column=timestamp_column)
     resolved: dict[str, ColumnSettings] = {}
     for column in decided.columns:
         user = user_settings.get(column.name) or ColumnSettings()

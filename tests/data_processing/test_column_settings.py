@@ -53,12 +53,13 @@ def _resolve(
     *,
     classification: Classification | None = None,
     protected: frozenset[str] = frozenset(),
+    timestamp: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, ColumnSettings], DatasetProfile]:
     """Read ``columns`` as ``_read`` does and resolve their settings, as ``resolve_columns`` does."""
     df, profile = _read(columns, raw)
     df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, _settings(raw), classification))
     settings, decided = resolve_column_settings(
-        profile, _settings(raw), classification=classification, protected_columns=protected
+        profile, _settings(raw), classification=classification, protected_columns=protected, timestamp_column=timestamp
     )
     return df, settings, decided
 
@@ -210,7 +211,7 @@ class TestResolve:
     def test_a_two_digit_year_bound_outside_its_years_is_an_error(self, bound: str):
         births = ["23.10.55", "01.02.71", "15.06.99", "30.11.03"] * 5
         with pytest.raises(ParameterError, match=r"is outside 1969 to 2068.*00 to 68 as 2000 to 2068"):
-            _resolve({"dob": births}, {"dob": {"min_value": bound}})
+            _resolve({"dob": births}, {"dob": {"categorical": False, "min_value": bound}})
 
     def test_evaluate_quality_on_an_inferred_date_column_is_an_error(self):
         dates = [f"2024-01-{day:02d}" for day in range(1, 29)]
@@ -311,6 +312,20 @@ class TestResolve:
             {"id": [f"A{i}" for i in range(20)]}, classification=classification, protected=frozenset({"id"})
         )
         assert settings["id"].replace is False
+
+    def test_a_bound_on_an_inferred_categorical_column_is_a_config_error(self):
+        with pytest.raises(ParameterError, match="min_value on a categorical column.*categorical was inferred as true"):
+            _resolve({"rating": [1, 2, 3] * 10}, {"rating": {"min_value": 0}})
+
+    def test_the_time_series_timestamp_column_is_never_inferred_categorical(self):
+        # Ten dates repeated in ten groups would be categorical, but the timestamp column's bounds
+        # are where generation starts and stops.
+        dates = [f"2024-01-{day:02d}" for day in range(1, 11)] * 10
+        _, settings, _ = _resolve({"ts": dates}, {"ts": {"min_value": "2024-01-01"}}, timestamp="ts")
+        assert settings["ts"].categorical is False
+        assert settings["ts"].min_value == "2024-01-01"
+        _, settings, _ = _resolve({"ts": dates}, {"ts": {"categorical": True}}, timestamp="ts")
+        assert settings["ts"].categorical is True
 
     def test_replace_true_on_the_ordering_column_is_a_config_error(self):
         with pytest.raises(ParameterError, match="column that orders records"):
