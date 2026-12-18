@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config import SafeSynthesizerTiming
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
@@ -63,7 +64,9 @@ def _report_with_autocorrelation(score: float | None) -> MultimodalReport:
             AutocorrelationSimilarity(score=EvaluationScore.finalize_grade(raw_score=score / 10, score=score))
         )
     return MultimodalReport(
-        evaluation_datasets=EvaluationDatasets.from_dataframes(frame, frame.copy(), enable_sampling=False),
+        evaluation_datasets=EvaluationDatasets.from_dataframes(
+            frame, frame.copy(), enable_sampling=False, dataset_profile=build_profile(frame)[1]
+        ),
         components=components,
     )
 
@@ -82,7 +85,9 @@ class TestMakeNssSummaryTimeSeriesScores:
         frame = pd.DataFrame({"value": [1, 2]})
         component = component_cls(score=EvaluationScore.finalize_grade(raw_score=0.75, score=7.5))
         report = MultimodalReport(
-            evaluation_datasets=EvaluationDatasets.from_dataframes(frame, frame.copy(), enable_sampling=False),
+            evaluation_datasets=EvaluationDatasets.from_dataframes(
+                frame, frame.copy(), enable_sampling=False, dataset_profile=build_profile(frame)[1]
+            ),
             components=[component],
         )
 

@@ -723,7 +723,9 @@ def _builder_with_mock_results(tmp_path: Path) -> SafeSynthesizer:
 
 
 def _report_data() -> EvaluationReportData:
-    datasets = EvaluationDatasets.from_dataframes(_SMALL_DF, _SMALL_DF, enable_sampling=False)
+    datasets = EvaluationDatasets.from_dataframes(
+        _SMALL_DF, _SMALL_DF, enable_sampling=False, dataset_profile=build_profile(_SMALL_DF)[1]
+    )
     return build_report_data(MultimodalReport(evaluation_datasets=datasets, components=[]))
 
 

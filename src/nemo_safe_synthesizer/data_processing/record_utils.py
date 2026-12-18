@@ -25,7 +25,7 @@ import pandas as pd
 
 from ..observability import get_logger
 from .actions.dates import pattern_has_date, strptime_pattern
-from .records.json_types import JsonSchema, JsonValue, is_json_object
+from .records.json_types import JsonSchema, is_json_object
 
 RECORD_REGEX_PATTERN = r"{.+?}(?:\r?\n|$)"
 RECORD_REGEX_PATTERN_LOOKAHEAD = r"{.+?}(?=\r?\n|$)"
@@ -33,7 +33,7 @@ RECORD_REGEX_PATTERN_LOOKAHEAD = r"{.+?}(?=\r?\n|$)"
 logger = get_logger()
 
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
-_UINT64_MAX = 2**64 - 1
+UINT64_MAX = 2**64 - 1
 # A day inside pandas' datetime range (1677-09-21 to 2262-04-11), so an offset can't push a value past it.
 DATETIME_MIN = datetime(1677, 9, 22)
 DATETIME_MAX = datetime(2262, 4, 10)
@@ -137,33 +137,10 @@ class ParsedResponse:
         return [r.error for r in self.records if r.error is not None]
 
 
-def is_safe_for_float_conversion(value: JsonValue) -> bool:
-    """Check if a value can be safely converted to float64 without overflow.
-
-    Only ``int`` values can cause overflow; all other types are considered safe.
-
-    Args:
-        value: The value to check.
-
-    Returns:
-        True if the value can be safely converted to float64, False otherwise.
-    """
-    # not considering Decimal because the input of this validation
-    # is coming from converting a jsonl string to JSON object.
-    # JSON object only supports int or float for numeric numbers
-
-    # only int could have overflow error
-    if isinstance(value, int):
-        try:
-            float(value)
-            return True
-        except (OverflowError, ValueError):
-            return False
-    return True
-
-
 def check_record_for_large_numbers(record: RecordMapping) -> str | None:
-    """Check if a record contains any numbers that would cause float64 or int64 overflow.
+    """Check if a record contains an integer that a 64-bit integer column can't store.
+
+    Any integer that would overflow float64 is far outside this range too.
 
     Args:
         record: Dictionary of field names to values.
@@ -173,11 +150,7 @@ def check_record_for_large_numbers(record: RecordMapping) -> str | None:
         or None if all values are safe.
     """
     for key, value in record.items():
-        if not is_safe_for_float_conversion(value):
-            # If a column contains a value that is too large to convert to float64,
-            # then the entire record is invalid
-            return f"Value {value} in field '{key}' is too large to convert to float64"
-        if isinstance(value, int) and not isinstance(value, bool) and not INT64_MIN <= value <= _UINT64_MAX:
+        if isinstance(value, int) and not isinstance(value, bool) and not INT64_MIN <= value <= UINT64_MAX:
             # pandas and Parquet can't store it; the message leaves out the value, so logs carry no data. The
             # unsigned range is allowed for uint64 input columns, such as hashes.
             return f"An integer in field '{key}' is too large to store as a 64-bit integer"

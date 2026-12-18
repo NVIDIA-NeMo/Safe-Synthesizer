@@ -767,6 +767,7 @@ class VllmBackend(GeneratorBackend):
             columns=self.columns,
             max_num_records=max_num_records,
             elapsed_time=self.elapsed_time,
+            dataset_profile=self._dataset_profile,
         )
 
     def _emit_generation_observability(

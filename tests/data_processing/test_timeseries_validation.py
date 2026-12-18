@@ -222,24 +222,6 @@ def test_routing_does_not_fallback_for_null_timestamps():
     assert exc_info.value.reason is TimeSeriesValidationReason.TIMESTAMP_NULLS
 
 
-def test_flexible_metadata_reports_duplicate_source_columns_as_data_error():
-    data = pd.DataFrame(
-        [
-            ["A", 0, 1, 2],
-            ["A", 60, 3, 4],
-            ["B", 0, 5, 6],
-        ],
-        columns=["group", "ts", "value", "value"],
-    )
-    config = _routing_config()
-
-    with pytest.raises(TimeSeriesDataValidationError) as exc_info:
-        resolve_timeseries_routing(data, config)
-
-    assert exc_info.value.reason is TimeSeriesValidationReason.DUPLICATE_COLUMNS
-    assert "Rename or remove duplicate columns" in str(exc_info.value)
-
-
 def test_validate_start_stop_consistency_valid():
     """Validation passes when all groups have the same start/stop."""
     stats = [
@@ -465,14 +447,13 @@ def test_validate_timeseries_data_generated_timestamp_uses_unique_column_name():
 @pytest.mark.parametrize(
     "values,expected_reason",
     [
-        pytest.param([True, False, True], TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID, id="boolean"),
         pytest.param([0.0, float("nan"), 60.0], TimeSeriesValidationReason.TIMESTAMP_NULLS, id="nan"),
         pytest.param([0.0, float("inf"), 60.0], TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID, id="pos_inf"),
         pytest.param([0.0, float("-inf"), 60.0], TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID, id="neg_inf"),
     ],
 )
 def test_validate_timeseries_data_rejects_invalid_elapsed_second_values(values, expected_reason):
-    """Elapsed-seconds timestamps reject boolean, null, and infinite values before interval work."""
+    """Elapsed-seconds timestamps reject null and infinite values before interval work."""
     df = pd.DataFrame({"group": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,

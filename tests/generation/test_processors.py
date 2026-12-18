@@ -189,29 +189,6 @@ def test_grouped_data_processor_orders_dates_by_date(fixture_validation_config: 
     assert response.errors == []
 
 
-# Purpose: A blank order value is invalid, so its record is rejected instead of crashing the date sort.
-# Data: One group whose middle record has a null month-first date; invalid records are ignored.
-# Asserts: The null record is dropped and the other two stay valid, in date order.
-def test_grouped_data_processor_rejects_a_blank_order_value():
-    schema = make_json_schema(pd.DataFrame({"user": ["a", "a", "b"], "day": ["02/01/2019", None, "01/13/2020"]}))
-    group = BOS + '{"user":"a","day":"02/01/2019"}\n{"user":"a","day":null}\n{"user":"a","day":"01/13/2020"}\n' + EOS
-    config = ValidationParameters(
-        group_by_accept_no_delineator=False,
-        group_by_ignore_invalid_records=True,
-        group_by_fix_non_unique_value=False,
-        group_by_fix_unordered_records=False,
-    )
-    response = GroupedDataProcessor(
-        schema={**schema, DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"}},
-        config=config,
-        group_by="user",
-        order_by="day",
-        bos_token=BOS,
-        eos_token=EOS,
-    )(1, group)
-    assert [record["day"] for record in response.valid_records] == ["02/01/2019", "01/13/2020"]
-
-
 # Purpose: group_by_accept_no_delineator=True treats raw JSONL (no BOS/EOS) as a single group.
 # Data: Raw JSONL without BOS/EOS (same as test_grouped_data_processor_with_no_groups).
 # Asserts: 5 valid; 0 invalid; 0 errors.

@@ -263,7 +263,8 @@ class EvaluationDatasets(BaseModel):
         cols: int = DEFAULT_SQS_REPORT_COLUMNS,
         mandatory_columns: list[str] | None = None,
         enable_sampling: bool = True,
-        dataset_profile: DatasetProfile | None = None,
+        *,
+        dataset_profile: DatasetProfile,
     ) -> EvaluationDatasets:
         """Build an ``EvaluationDatasets`` with optional column/row subsampling.
 
@@ -280,8 +281,8 @@ class EvaluationDatasets(BaseModel):
             cols: Target column count for subsampling.
             mandatory_columns: Columns to always include in subsampling.
             enable_sampling: When ``False``, skip all subsampling.
-            dataset_profile: The job's dataset profile. Columns it lacks, or every column when it is
-                None, are profiled from ``training``.
+            dataset_profile: A profile of every training column, whose value types all three frames
+                hold, as ``profile_frames`` returns them.
 
         Returns:
             A fully initialized ``EvaluationDatasets``.
@@ -289,10 +290,6 @@ class EvaluationDatasets(BaseModel):
         # Spot check df's before doing anything.
         EvaluationDatasets.check_dataframe(training, "Training")
         EvaluationDatasets.check_dataframe(synthetic, "Synthetic")
-        # Every column's type comes from the profile; columns it lacks are profiled from the training data.
-        training, synthetic, test, dataset_profile = EvaluationDatasets.profile_frames(
-            training, synthetic, test, dataset_profile
-        )
 
         # Sample while we have config params in hand.
         if enable_sampling:

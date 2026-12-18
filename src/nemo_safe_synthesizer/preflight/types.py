@@ -188,13 +188,13 @@ class PreflightContext:
     data: pd.DataFrame
     config: SafeSynthesizerParameters
     metadata: ModelMetadata
-    inference: InferenceEnvironment | None = None
-    """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
-    dataset_profile: DatasetProfile | None = None
-    """The job's dataset profile, made from the full input at load, or ``None`` outside a job.
+    dataset_profile: DatasetProfile
+    """The job's dataset profile, made from the full input at load.
 
     The token budget check writes dates with its patterns, as training does.
     """
+    inference: InferenceEnvironment | None = None
+    """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
 
 
 @dataclass(frozen=True)
@@ -223,7 +223,8 @@ class DataFrameView:
 
     config: SafeSynthesizerParameters
     data: pd.DataFrame
-    dataset_profile: DatasetProfile | None = None
+    dataset_profile: DatasetProfile
+    """The dataset profile made at load, as in ``PreflightContext.dataset_profile``."""
 
 
 @dataclass(frozen=True)
@@ -238,5 +239,5 @@ class MetadataView:
     config: SafeSynthesizerParameters
     data: pd.DataFrame
     metadata: ModelMetadata
-    dataset_profile: DatasetProfile | None = None
+    dataset_profile: DatasetProfile
     """The dataset profile made at load, as in ``PreflightContext.dataset_profile``."""

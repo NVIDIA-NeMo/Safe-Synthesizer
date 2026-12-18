@@ -273,7 +273,6 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
     issue_codes = {
         TimeSeriesValidationReason.COLUMN_NOT_FOUND: "column_not_found",
         TimeSeriesValidationReason.COLUMN_NULLS: "column_nulls",
-        TimeSeriesValidationReason.DUPLICATE_COLUMNS: "duplicate_columns",
         TimeSeriesValidationReason.PSEUDO_COLUMN_COLLISION: "pseudo_column_collision",
         TimeSeriesValidationReason.TIMESTAMP_NOT_FOUND: "timestamp_not_found",
         TimeSeriesValidationReason.TIMESTAMP_NULLS: "timestamp_nulls",

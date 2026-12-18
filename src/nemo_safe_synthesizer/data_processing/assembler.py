@@ -988,9 +988,13 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
         if self.group_by_column not in self.training_dataset.column_names:
             return []
 
+        raw_values = self.training_dataset[self.group_by_column]
+        if (pattern := self.datetime_patterns.get(self.group_by_column)) is not None:
+            # A DATETIME group column's values are its text, as the training records write it.
+            raw_values = format_datetimes(pd.Series(raw_values), pattern).tolist()
         group_values: list[TimeSeriesGroupValue] = []
         seen_values: set[TimeSeriesGroupValue] = set()
-        for raw_value in self.training_dataset[self.group_by_column]:
+        for raw_value in raw_values:
             value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
             if not isinstance(value, (str, int, float, bool)) or (
                 isinstance(value, float) and not math.isfinite(value)

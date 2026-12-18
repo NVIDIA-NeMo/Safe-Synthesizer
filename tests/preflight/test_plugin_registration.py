@@ -13,6 +13,7 @@ import pytest
 
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.preflight import PreflightParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.preflight import (
     CRASH_CODE,
@@ -33,6 +34,9 @@ from nemo_safe_synthesizer.preflight.orchestrator import _run_registry
 from .conftest import make_ctx
 
 pf_mod = importlib.import_module("nemo_safe_synthesizer.preflight")
+
+_DATA = pd.DataFrame({"a": range(300)})
+_PROFILE = build_profile(_DATA)[1]
 
 
 @pytest.fixture(autouse=True)
@@ -84,7 +88,7 @@ def test_plugin_check_fires_via_run_preflight():
 
     with patch("torch.cuda.is_available", return_value=True):
         with patch.dict("os.environ", {"NSS_INFERENCE_KEY": "x", "HF_TOKEN": "y"}):
-            report = run_preflight(pd.DataFrame({"a": range(300)}), config, metadata)
+            report = run_preflight(_DATA, config, metadata, dataset_profile=_PROFILE)
 
     assert any(c.name == "myplugin.fires" for c in report.checks)
     assert any(i.code == "plugin_signal" for i in report.issues)
@@ -239,7 +243,7 @@ def test_disabled_checks_skips_named_check(sample_df):
 
     with patch("torch.cuda.is_available", return_value=True):
         with patch.dict("os.environ", {"NSS_INFERENCE_KEY": "x", "HF_TOKEN": "y"}):
-            report = run_preflight(sample_df, config, metadata)
+            report = run_preflight(sample_df, config, metadata, dataset_profile=build_profile(sample_df)[1])
 
     assert not any(c.name == "gpu.cuda" for c in report.checks)
 
@@ -279,7 +283,7 @@ def test_disabled_dep_gates_dependents():
 
     with patch("torch.cuda.is_available", return_value=True):
         with patch.dict("os.environ", {"NSS_INFERENCE_KEY": "x", "HF_TOKEN": "y"}):
-            report = run_preflight(pd.DataFrame({"a": range(300)}), config, metadata)
+            report = run_preflight(_DATA, config, metadata, dataset_profile=_PROFILE)
 
     by_name = {c.name: c for c in report.checks}
     # Prereq is disabled by config -- it is filtered before the orchestrator
@@ -300,7 +304,7 @@ def test_unknown_disabled_checks_name_warns():
     with patch("nemo_safe_synthesizer.preflight.orchestrator.logger.user.warning") as mock_warn:
         with patch("torch.cuda.is_available", return_value=True):
             with patch.dict("os.environ", {"NSS_INFERENCE_KEY": "x", "HF_TOKEN": "y"}):
-                run_preflight(pd.DataFrame({"a": range(300)}), config, metadata)
+                run_preflight(_DATA, config, metadata, dataset_profile=_PROFILE)
 
     assert mock_warn.called
     rendered = " ".join(
@@ -324,10 +328,12 @@ def test_run_preflight_accepts_custom_registry():
 
     from nemo_safe_synthesizer.preflight import build_registry
 
+    data = pd.DataFrame({"a": [1, 2, 3]})
     report = run_preflight(
-        pd.DataFrame({"a": [1, 2, 3]}),
+        data,
         SafeSynthesizerParameters(),
         metadata,
+        dataset_profile=build_profile(data)[1],
         registry=build_registry((SoloCheck(),)),
     )
 

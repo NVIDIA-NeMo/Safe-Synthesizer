@@ -242,8 +242,7 @@ class GroupedDataProcessor(Processor):
         order_by: str | None = None,
         tokenizer: EncodeOnlyTokenizer | None = None,
     ):
-        if order_by is not None:
-            schema = _with_required_value(schema, order_by)
+        # Preflight rejects blanks in the order column, so the schema already requires a value in it.
         super().__init__(schema=schema, config=config, tokenizer=tokenizer)
         self.group_by: list[str] = [group_by]
         self.order_by = order_by
@@ -384,20 +383,6 @@ def _reject_group_records(records: list[ParsedRecord], error: tuple[str, str]) -
     for record in records:
         record.parsed = None
         record.error = error
-
-
-def _with_required_value(schema: dict[str, Any], column: str) -> dict[str, Any]:
-    """Return a copy of ``schema`` in which ``column`` must be present and not null.
-
-    A group is checked and sorted by its order column, so a record with a blank order value is
-    rejected like any other invalid record. The copy is used only to validate generated records;
-    structured generation keeps its own schema.
-    """
-    properties = dict(schema.get("properties", {}))
-    if column in properties:
-        properties[column] = {"allOf": [properties[column], {"not": {"type": "null"}}]}
-    required = list(dict.fromkeys([*schema.get("required", []), column]))
-    return {**schema, "properties": properties, "required": required}
 
 
 def create_processor(

@@ -15,9 +15,10 @@ from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
+
+from .conftest import profiled_evaluation_datasets
 
 MONTHS = [f"2024-{i % 12 + 1:02d}-01" for i in range(144)]
 # Days after the 12th, so each value reads only month first.
@@ -34,7 +35,7 @@ class TestEvaluationReadsDatetimes:
     def test_report_fields_show_dates_as_the_input_wrote_them(self):
         df, profile = _typed({"month": MONTHS})
         assert pd.api.types.is_datetime64_any_dtype(df["month"])
-        field = EvaluationDatasets.from_dataframes(df, df.copy(), dataset_profile=profile).evaluation_fields[0]
+        field = profiled_evaluation_datasets(df, df.copy(), dataset_profile=profile).evaluation_fields[0]
         # "2024-01-01", not "2024-01-01 00:00:00".
         assert field.training_field_features.avg_str_length == 10
         assert field.synthetic_field_features.avg_str_length == 10
@@ -44,7 +45,7 @@ class TestEvaluationReadsDatetimes:
             {"month": MONTHS, "color": ["red", "green", "blue"] * 48, "age": [str(i % 50 + 20) for i in range(144)]}
         )
         synthetic = df.sample(frac=1, random_state=0).reset_index(drop=True)
-        datasets = EvaluationDatasets.from_dataframes(df, synthetic, dataset_profile=profile, enable_sampling=False)
+        datasets = profiled_evaluation_datasets(df, synthetic, dataset_profile=profile, enable_sampling=False)
         attribute_inference = AttributeInferenceProtection.from_evaluation_datasets(
             datasets, SafeSynthesizerParameters()
         )
@@ -89,7 +90,7 @@ def test_numbers_written_as_text_are_converted_in_every_frame() -> None:
     """A DataFrame passed in directly with numbers as strings is read as INTEGER in training and synthetic alike."""
     training = pd.DataFrame({"n": ["2", "10", "30", "10"], "name": ["a", "b", "c", "d"]})
     synthetic = pd.DataFrame({"n": ["4", "10", "20", "30"], "name": ["e", "f", "g", "h"]})
-    datasets = EvaluationDatasets.from_dataframes(training=training, synthetic=synthetic, enable_sampling=False)
+    datasets = profiled_evaluation_datasets(training=training, synthetic=synthetic, enable_sampling=False)
     assert datasets.dataset_profile is not None
     assert datasets.dataset_profile["n"].value_type.value == "integer"
     assert datasets.training["n"].tolist() == [2, 10, 30, 10]
@@ -102,7 +103,7 @@ def test_a_value_that_does_not_convert_becomes_blank() -> None:
     """A synthetic "oops" in a column read as decimals becomes blank, as a job's generated records do."""
     training = pd.DataFrame({"price": ["1.25", "2.50", None, "3.75"], "rate": ["0.5", "1.5", "2.5", "3.5"]})
     synthetic = pd.DataFrame({"price": ["1.25", "oops", None, "3.75"], "rate": ["0.5", None, "2.5", "3.5"]})
-    datasets = EvaluationDatasets.from_dataframes(training=training, synthetic=synthetic, enable_sampling=False)
+    datasets = profiled_evaluation_datasets(training=training, synthetic=synthetic, enable_sampling=False)
     assert str(datasets.synthetic["price"].dtype) == "Float64"
     assert datasets.synthetic["price"].isna().tolist() == [False, True, True, False]
     assert str(datasets.synthetic["rate"].dtype) == "Float64"

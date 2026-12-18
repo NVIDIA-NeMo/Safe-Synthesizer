@@ -51,7 +51,6 @@ class TimeSeriesValidationReason(Enum):
 
     COLUMN_NOT_FOUND = auto()
     COLUMN_NULLS = auto()
-    DUPLICATE_COLUMNS = auto()
     PSEUDO_COLUMN_COLLISION = auto()
     TIMESTAMP_NOT_FOUND = auto()
     TIMESTAMP_NULLS = auto()
@@ -292,19 +291,12 @@ def _detect_elapsed_seconds_format(data: pd.DataFrame, ts_config: TimeSeriesPara
 
 
 def _validate_elapsed_seconds_column(column: pd.Series, timestamp_col: str) -> None:
-    """Raise when elapsed-seconds data cannot safely feed interval inference."""
-    if pd.api.types.is_bool_dtype(column):
-        raise TimeSeriesDataValidationError(
-            TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID,
-            f"timestamp_format='elapsed_seconds' requires timestamp column '{timestamp_col}' "
-            "to contain numeric elapsed seconds, not boolean values.",
-        )
+    """Raise when elapsed seconds hold an infinity, which a typed ``Float64`` input can.
 
-    invalid_mask = column.isna()
-    if pd.api.types.is_numeric_dtype(column):
-        invalid_mask = invalid_mask | column.isin([float("inf"), float("-inf")])
-
-    if bool(invalid_mask.any()):
+    Booleans never reach here, because the profile stores them as TEXT, and blanks are rejected
+    before, by ``check_timestamp_column``.
+    """
+    if pd.api.types.is_numeric_dtype(column) and bool(column.isin([float("inf"), float("-inf")]).any()):
         raise TimeSeriesDataValidationError(
             TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID,
             f"timestamp_format='elapsed_seconds' requires timestamp column '{timestamp_col}' "
@@ -743,17 +735,6 @@ def _inspect_timeseries_constraints(
     )
 
 
-def _check_duplicate_columns(data: pd.DataFrame) -> None:
-    """Raise when the source data contains duplicate column names."""
-    if data.columns.has_duplicates:
-        duplicates = data.columns[data.columns.duplicated()].unique().tolist()
-        raise TimeSeriesDataValidationError(
-            TimeSeriesValidationReason.DUPLICATE_COLUMNS,
-            f"Input dataset contains duplicate column names {duplicates!r}. "
-            "Rename or remove duplicate columns before running the pipeline.",
-        )
-
-
 def validate_timeseries_source_data(data: pd.DataFrame, config: SafeSynthesizerParameters) -> None:
     """Validate time-series source data without selecting a representation.
 
@@ -773,7 +754,6 @@ def validate_timeseries_source_data(data: pd.DataFrame, config: SafeSynthesizerP
     """
     if not config.time_series.is_timeseries:
         return
-    _check_duplicate_columns(data)
     _inspect_timeseries_constraints(data, config)
 
 
@@ -797,8 +777,6 @@ def resolve_timeseries_routing(
     """
     if not config.time_series.is_timeseries:
         return None
-    _check_duplicate_columns(data)
-
     _resolve_timestamp_order_columns(config)
     ts_config = config.time_series
     decision = _inspect_timeseries_constraints(data, config)

@@ -19,7 +19,6 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     extract_and_validate_timeseries_records,
     extract_groups_from_jsonl_string,
     extract_records_from_jsonl_string,
-    is_safe_for_float_conversion,
     records_to_dataframe,
 )
 from nemo_safe_synthesizer.data_processing.records.json_record import flatten
@@ -55,30 +54,6 @@ def test_json_type_guards_reject_non_finite_numbers(value: str):
     response = extract_and_validate_records('{"value": ' + value + "}", {"type": "object"})
     assert response.valid_records == []
     assert response.errors == [("Object contains a value that is not valid JSON", "Invalid JSON value")]
-
-
-def test_is_safe_for_float_conversion():
-    # Test with safe values
-    assert is_safe_for_float_conversion(100) is True
-    assert is_safe_for_float_conversion(100.0) is True
-    assert is_safe_for_float_conversion(-100) is True
-    assert is_safe_for_float_conversion(0) is True
-
-    # Test with values at the edge of float64
-    max_safe = sys.float_info.max
-    assert is_safe_for_float_conversion(max_safe) is True
-    assert is_safe_for_float_conversion(-max_safe) is True
-
-    # Test with unsafe values
-    unsafe_value = 10**309  # This is way beyond float64's capacity
-    assert is_safe_for_float_conversion(unsafe_value) is False
-    assert is_safe_for_float_conversion(-unsafe_value) is False
-
-    # Test with non-numeric values
-    assert is_safe_for_float_conversion("100") is True  # strings are considered safe
-    assert is_safe_for_float_conversion(None) is True
-    assert is_safe_for_float_conversion([]) is True
-    assert is_safe_for_float_conversion({}) is True
 
 
 def test_check_record_for_large_numbers():
@@ -143,7 +118,7 @@ def test_extract_and_validate_records_with_invalid_records_with_large_numbers(
     assert len(result.invalid_records) == 1
     assert len(result.errors) == 1
     assert len(result.errors[0]) == 2
-    assert "is too large to convert to float64" in result.errors[0][0]
+    assert "is too large to store as a 64-bit integer" in result.errors[0][0]
     assert result.errors[0][1] == "Float Conversion"
 
 

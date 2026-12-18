@@ -14,7 +14,7 @@ import pandas as pd
 from ...config.replace_pii import DataToSamplerValueMapping, EntityType, PiiReplacementPlan
 from ...errors import ParameterError
 from ...observability import get_logger
-from ..replacement.canonicalization import canonicalize_scalar, readable_value
+from ..replacement.canonicalization import canonicalize_scalar
 from ..sampler_catalog import SamplerValueCatalog
 
 logger = get_logger(__name__)
@@ -297,7 +297,7 @@ def distinct_source_values(values: pd.Series) -> tuple[str, ...]:
         )
     distinct: dict[str, str] = {}
     for raw in _conditioning_values(values):
-        value = readable_value(canonicalize_scalar(raw))
+        value = canonicalize_scalar(raw).normalized_value
         distinct.setdefault(value.casefold(), value)
     return tuple(distinct.values())
 
@@ -307,7 +307,7 @@ def _non_categorical_issue(values: pd.Series) -> str | None:
     unique = _conditioning_values(values)
     if len(unique) > MAX_CONDITIONER_DISTINCT_VALUES:
         return f"has more than {MAX_CONDITIONER_DISTINCT_VALUES} distinct values"
-    if any(len(readable_value(canonicalize_scalar(raw))) > MAX_MAPPING_SOURCE_VALUE_LENGTH for raw in unique):
+    if any(len(canonicalize_scalar(raw).normalized_value) > MAX_MAPPING_SOURCE_VALUE_LENGTH for raw in unique):
         return f"has values longer than {MAX_MAPPING_SOURCE_VALUE_LENGTH} characters"
     return None
 

@@ -22,7 +22,6 @@ from nemo_safe_synthesizer.evaluation.components.membership_inference_protection
 from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay, PIIReplayData
 from nemo_safe_synthesizer.evaluation.components.text_semantic_similarity import TextSemanticSimilarity
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import EvaluationScore, Grade, PrivacyGrade
 from nemo_safe_synthesizer.evaluation.render import _get_template, render_report
 from nemo_safe_synthesizer.evaluation.report_context import report_context
@@ -30,6 +29,8 @@ from nemo_safe_synthesizer.evaluation.report_data import build_report_data
 from nemo_safe_synthesizer.evaluation.reports.multimodal import multimodal_report as multimodal_report_module
 from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
 from nemo_safe_synthesizer.pii_replacer import ColumnStatistics
+
+from ..conftest import profiled_evaluation_datasets
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +52,7 @@ def stub_text_semantic_similarity(monkeypatch: pytest.MonkeyPatch) -> None:
 def _minimal_multimodal_report() -> MultimodalReport:
     training_df = pd.DataFrame({"x": [1, 2], "y": [3, 4]})
     synthetic_df = pd.DataFrame({"x": [1, 2], "y": [3, 4]})
-    datasets = EvaluationDatasets.from_dataframes(training_df, synthetic_df, enable_sampling=False)
+    datasets = profiled_evaluation_datasets(training_df, synthetic_df, enable_sampling=False)
     return MultimodalReport(evaluation_datasets=datasets, components=[])
 
 
@@ -166,6 +167,7 @@ def test_from_dataframes_applies_mia_excluded_columns_to_mia_only(
 def test_multimodal_report(
     fixture_training_df, fixture_synthetic_df, fixture_test_df, fixture_skip_privacy_metrics_config
 ):
+
     report = MultimodalReport.from_dataframes(
         training=fixture_training_df,
         synthetic=fixture_synthetic_df,
@@ -452,7 +454,7 @@ def _replacement_off_report(
     column_statistics: dict[str, ColumnStatistics] | None, replay: PIIReplay
 ) -> MultimodalReport:
     training = pd.DataFrame({"full_name": ["Ada Lovelace", "Alan Turing"], "age": [36, 41]})
-    datasets = EvaluationDatasets.from_dataframes(
+    datasets = profiled_evaluation_datasets(
         training, training.copy(), column_statistics=column_statistics, enable_sampling=False
     )
     return MultimodalReport(

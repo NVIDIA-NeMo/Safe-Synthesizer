@@ -17,9 +17,23 @@ from nemo_safe_synthesizer.config.parameters import (
     EvaluationParameters,
     SafeSynthesizerParameters,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import PrivacyGrade
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
+
+
+def profiled_evaluation_datasets(
+    training: pd.DataFrame,
+    synthetic: pd.DataFrame,
+    test: pd.DataFrame | None = None,
+    *args: object,
+    dataset_profile: DatasetProfile | None = None,
+    **kwargs: object,
+) -> EvaluationDatasets:
+    """Run ``EvaluationDatasets.from_dataframes`` on frames in any types, profiled first as a report does."""
+    training, synthetic, test, profile = EvaluationDatasets.profile_frames(training, synthetic, test, dataset_profile)
+    return EvaluationDatasets.from_dataframes(training, synthetic, test, *args, dataset_profile=profile, **kwargs)  # ty: ignore[invalid-argument-type]
 
 
 def make_df(seed: int, n: int = 100):
@@ -108,7 +122,7 @@ def fixture_evaluation_datasets_5k(
     fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df
 ) -> EvaluationDatasets:
     """EvaluationDatasets built from 5k training/synthetic and 100-row test."""
-    return EvaluationDatasets.from_dataframes(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df)
+    return profiled_evaluation_datasets(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df)
 
 
 @pytest.fixture
