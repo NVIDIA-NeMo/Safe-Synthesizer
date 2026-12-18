@@ -20,6 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings
@@ -167,7 +168,7 @@ class TestResolveColumns:
         assert resolved.settings["name"].replace is True
         assert resolved.settings["patient_id"].entity_type is EntityType.OTHER
         assert resolved.profile["email"].entity_type is EntityType.EMAIL
-        assert _targets(resolved.plan) == ["name", "email"]
+        assert _targets(replacement_plan(resolved.settings)) == ["name", "email"]
         assert all(
             column.user_set() == frozenset(SETTING_FIELDS) or column.enum_values == "auto"
             for column in resolved.settings.values()
@@ -197,7 +198,7 @@ class TestResolveColumns:
 
         assert not resolved.used_llm
         assert fixture_fake_local_servers == []
-        assert resolved.plan.columns_to_replace == []
+        assert replacement_plan(resolved.settings).columns_to_replace == []
 
     def test_use_llm_false_uses_rules_only(
         self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
@@ -210,7 +211,7 @@ class TestResolveColumns:
         assert fixture_fake_local_servers == []
         assert resolved.settings["notes"].entity_type is EntityType.FREE_TEXT
         assert resolved.settings["name"].entity_type is EntityType.OTHER
-        assert _targets(resolved.plan) == ["notes"]
+        assert _targets(replacement_plan(resolved.settings)) == ["notes"]
 
     def test_kept_columns_are_not_replacement_targets(self, fixture_patient_df: pd.DataFrame) -> None:
         classifier = ScriptedClassifier({"name": EntityType.FULL_NAME, "email": EntityType.EMAIL}, _EMAIL_PLAN)
@@ -220,7 +221,7 @@ class TestResolveColumns:
 
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is False
-        assert _targets(resolved.plan) == ["email"]
+        assert _targets(replacement_plan(resolved.settings)) == ["email"]
 
     def test_user_depends_on_is_kept(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Alan"], "sex": ["female", "male"]})
@@ -233,7 +234,10 @@ class TestResolveColumns:
 
         assert all("first_name" not in completion.select_dependencies for completion in classifier.completions)
         assert resolved.settings["first_name"].depends_on == ["sex"]
-        assert [dependency.column_name for dependency in resolved.plan.columns_to_replace[0].depends_on] == ["sex"]
+        assert [
+            dependency.column_name
+            for dependency in replacement_plan(resolved.settings).columns_to_replace[0].depends_on
+        ] == ["sex"]
 
     def test_auto_sampler_values_get_built_ins_and_llm_entries_while_set_ones_are_kept(self) -> None:
         dataframe = pd.DataFrame(
@@ -260,8 +264,8 @@ class TestResolveColumns:
         assert mapper.calls == 1
         assert resolved.settings["sex"].sampler_values == {"F": ["female"], "M": ["male"], "X": ["female", "male"]}
         assert resolved.settings["race"].sampler_values == {"Latino": ["hispanic"]}
-        assert resolved.plan.data_to_sampler_value_mapping["race"] == {"Latino": ["hispanic"]}
-        assert resolved.plan.data_to_sampler_value_mapping["sex"]["X"] == ["female", "male"]
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["race"] == {"Latino": ["hispanic"]}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["sex"]["X"] == ["female", "male"]
 
     def test_replacement_off_skips_value_mapping_and_leaves_sampler_values_auto(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["F", "X"]})
@@ -297,7 +301,7 @@ class TestResolveColumns:
 
         assert resolved.settings["Unnamed: 0"].entity_type is EntityType.OTHER
         assert resolved.settings["Unnamed: 0"].replace is False
-        assert _targets(resolved.plan) == ["customer_id", "name"]
+        assert _targets(replacement_plan(resolved.settings)) == ["customer_id", "name"]
 
     def test_unmatched_dependency_values_error_names_sampler_values(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["female", "Q"]})
@@ -317,7 +321,7 @@ class TestResolveColumns:
             resolved = resolve_columns(dataframe, _profile(dataframe), config)
 
         assert "pattern '###-####' covers only 90.0% of non-null values" in caplog.text
-        assert resolved.plan.columns_to_replace[0].pattern == "###-####"
+        assert replacement_plan(resolved.settings).columns_to_replace[0].pattern == "###-####"
 
     def test_unknown_column_names_are_an_error(self, fixture_patient_df: pd.DataFrame) -> None:
         with pytest.raises(ParameterError, match="not in the data: \\['nmae'\\]"):
@@ -403,7 +407,7 @@ class TestResolveColumnsWithLocalServer:
         )
         assert classifier.running_during == {"classify": True, "map": True}
         assert not fixture_fake_local_servers[0].running
-        assert resolved.plan.data_to_sampler_value_mapping == {"sex": {"X": ["female", "male"]}}
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {"sex": {"X": ["female", "male"]}}
 
     def test_server_stops_when_classification_fails(
         self,

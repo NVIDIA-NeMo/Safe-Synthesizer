@@ -417,8 +417,10 @@ overrides.
 
 Values are matched to sampler values ignoring case. `F`, `Woman`, and `Girl`
 map to `female`, and `M`, `Man`, and `Boy` to `male`, for every sampler; these
-entries are written into the resolved plan, and a user entry for the same value
-wins. Discovery writes a sparse mapping that omits identity matches. A plan
+entries are written into each conditioning column's `sampler_values` in the
+resolved settings, and a user entry for the same value wins. The settings are
+the only source of the plan: `replacement_plan(settings)` gives the plan that
+runs. Discovery writes a sparse mapping that omits identity matches. A plan
 does not name its sampler; each run checks the mapping against its own
 `sampler` and `locale`.
 

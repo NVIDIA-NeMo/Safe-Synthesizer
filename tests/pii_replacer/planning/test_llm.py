@@ -25,6 +25,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiColumnPlan,
     PiiReplacementPlan,
 )
+from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
@@ -410,7 +411,7 @@ class TestLLMPlanEnhancer:
             },
         )
 
-        assert resolved.plan.data_to_sampler_value_mapping == {
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping == {
             "sex": {"Non-binary": ["female", "male"]},
             "race": {"Asian": ["east asian", "south asian"]},
         }
@@ -1449,4 +1450,7 @@ class TestInferencePassedInCode:
         )
 
         assert {request.url.host for request in requests} == {"gateway.example"}
-        assert resolved.plan.data_to_sampler_value_mapping["sex"]["Non-binary"] == ["female", "male"]
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["sex"]["Non-binary"] == [
+            "female",
+            "male",
+        ]
