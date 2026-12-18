@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from datasets import Dataset
 from transformers import EvalPrediction, IntervalStrategy
 
 from nemo_safe_synthesizer.cli.artifact_structure import Workdir
@@ -992,3 +993,22 @@ class TestPropagateMaxTokensPerExample:
         backend._propagate_max_tokens_per_example()
 
         assert backend.model_metadata.max_tokens_per_example == 1001
+
+
+@pytest.mark.parametrize("shuffled", [False, True])
+def test_prepare_training_data_records_how_the_assembler_ordered_columns(backend, shuffled):
+    """The saved flag comes from the assembler that built the training examples."""
+    backend.training_dataset = Dataset.from_dict({"a": list(range(20)), "b": [f"v{i}" for i in range(20)]})
+    backend.model_metadata.timeseries_metadata = None
+    assembler = MagicMock(num_records_train=20, shuffle_column_order=shuffled)
+    assembler.assemble_training_examples.return_value = MagicMock(stats={}, train=[])
+
+    with (
+        patch("nemo_safe_synthesizer.training.huggingface_backend.AutoConfigResolver") as resolver,
+        patch.object(backend, "_create_example_assembler", return_value=assembler),
+        patch.object(backend, "_log_dataset_statistics"),
+    ):
+        resolver.return_value.resolve.return_value = backend.params
+        backend.prepare_training_data()
+
+    assert backend.model_metadata.trained_with_shuffled_order is shuffled

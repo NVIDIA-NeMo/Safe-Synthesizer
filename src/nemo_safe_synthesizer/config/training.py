@@ -393,6 +393,30 @@ class TrainingHyperparams(Parameters):
         ),
     ] = "sdpa"
 
+    use_shuffled_order: Annotated[
+        bool,
+        Field(
+            title="use_shuffled_order",
+            description=(
+                "Train with each record's columns in a random order, drawn again for every pass over the "
+                "data and seeded by ``training.seed``. When false, records keep the dataset's column order."
+            ),
+        ),
+    ] = False
+
+    seed: Annotated[
+        int | None,
+        Field(
+            title="seed",
+            ge=0,
+            le=2**32 - 1,
+            description=(
+                "Optional seed for the column orders used when ``use_shuffled_order`` is true. "
+                "Must be in [0, 2**32 - 1]. When None, a fixed default seed (0) is used."
+            ),
+        ),
+    ] = None
+
     @property
     def effective_batch_size(self) -> int:
         """Effective batch size = ``batch_size * gradient_accumulation_steps``.
