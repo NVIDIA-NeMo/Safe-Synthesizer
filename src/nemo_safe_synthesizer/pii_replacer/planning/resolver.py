@@ -313,7 +313,7 @@ def resolve_columns(
                 "or dates, such as phone numbers or ZIP codes",
                 extra={"columns": as_text},
             )
-            df, profile = read_as_text(df, profile, as_text, locale=data_config.locale)
+            df, profile = read_as_text(df, profile, as_text)
         settings, decided = resolve_column_settings(
             profile,
             user,
