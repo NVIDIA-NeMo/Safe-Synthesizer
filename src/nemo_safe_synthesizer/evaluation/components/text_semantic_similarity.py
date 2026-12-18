@@ -22,7 +22,6 @@ from tenacity import (
     wait_exponential,
 )
 
-from ...artifacts.base.fields import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.components.component import Component
@@ -31,6 +30,7 @@ from ...evaluation.constants import (
     MIN_RECORDS_FOR_TEXT_METRICS_WITHOUT_WARNING,
 )
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
+from ...evaluation.data_model.evaluation_field import FieldType
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...evaluation.statistics import stats
 from ...observability import get_logger

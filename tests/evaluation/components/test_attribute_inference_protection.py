@@ -15,6 +15,7 @@ pytest.importorskip(
     reason="sentence_transformers is required for these tests (install with: uv sync --extra cpu)",
 )
 
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 
 from ..conftest import profiled_evaluation_datasets
@@ -42,6 +43,7 @@ def test_aia_tabular_unit_exercises_entropy_weighting(monkeypatch: pytest.Monkey
         training_df=training_df,
         synthetic_df=synthetic_df,
         quasi_identifier_count=1,
+        dataset_profile=build_profile(training_df)[1],
     )
 
     assert score.score is not None
@@ -67,6 +69,7 @@ def test_aia_wide_table_uses_windowed_quasi_identifier_combinations(monkeypatch:
         training_df=training_df,
         synthetic_df=synthetic_df,
         quasi_identifier_count=500,
+        dataset_profile=build_profile(training_df)[1],
     )
 
     assert score.score is not None
@@ -98,6 +101,7 @@ def test_aia_preserves_non_string_column_labels(monkeypatch: pytest.MonkeyPatch)
         training_df=training_df,
         synthetic_df=synthetic_df,
         quasi_identifier_count=1,
+        dataset_profile=build_profile(training_df)[1],
     )
 
     assert score.score is not None
@@ -210,6 +214,7 @@ def test_aia_text_column_similarity_returns_scalar(monkeypatch: pytest.MonkeyPat
             training_df=training_df,
             synthetic_df=synthetic_df,
             quasi_identifier_count=1,
+            dataset_profile=build_profile(training_df)[1],
         )
 
     assert score.score is not None

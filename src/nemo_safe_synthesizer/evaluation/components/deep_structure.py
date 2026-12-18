@@ -10,12 +10,10 @@ import pandas as pd
 from category_encoders.count import CountEncoder
 from pydantic import ConfigDict, Field
 
-from ...artifacts.analyzers.field_features import field_type
 from ...config.parameters import SafeSynthesizerParameters
-from ...data_processing.dataset_profile import build_profile
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
-from ...evaluation.data_model.evaluation_field import EvaluationField
+from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...evaluation.statistics import stats
 from ...observability import get_logger
@@ -263,13 +261,13 @@ class DeepStructure(Component):
 
         try:
             sum_pca_distances = 0.0
-            _, profile = build_profile(training_pca)
+            # Principal components are continuous, so they are compared as numbers.
             pca_df_fields = [
                 EvaluationField.from_series(
                     field,
                     training=training_pca[field],
                     synthetic=synthetic_pca[field],
-                    field_type=field_type(profile[str(field)]),
+                    field_type=FieldType.NUMERIC,
                 )
                 for field in training_pca.columns
             ]

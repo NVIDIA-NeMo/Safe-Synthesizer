@@ -657,20 +657,11 @@ def _rule_entity_type(column: ColumnProfile) -> EntityType:
     Used for the columns the PII plan doesn't name: a TEXT column whose values average more than
     2 spaces is free text, and any other column is ``other``. Changes in #865.
     """
-    if column.value_type == ValueType.TEXT and _counts(column).mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
-        return EntityType.FREE_TEXT
-    return EntityType.OTHER
-
-
-def _counts(column: ColumnProfile) -> ColumnStats:
-    """Return the counts value type detection made of a column, which the column flags read.
-
-    Raises:
-        InternalError: If the profile was rebuilt from a saved run, which keeps no counts.
-    """
     if column.stats is None:
         raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
-    return column.stats
+    if column.value_type == ValueType.TEXT and column.stats.mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
+        return EntityType.FREE_TEXT
+    return EntityType.OTHER
 
 
 def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: bool, override: bool | None) -> bool:
@@ -685,7 +676,9 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return False
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
-    stats = _counts(column)
+    stats = column.stats
+    if stats is None:
+        raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
     filled = stats.non_null_count
     # Whole-number powers, because float roots round down: 64 ** (1 / 3) is 3.9999999999999996.
     return stats.unique_count**2 <= filled and stats.singleton_count**3 <= filled

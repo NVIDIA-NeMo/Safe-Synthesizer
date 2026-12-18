@@ -6,12 +6,11 @@ from __future__ import annotations
 import pandas as pd
 from pydantic import Field
 
-from ...artifacts.base.fields import FieldType
 from ...config.evaluation_report_data import Distribution
 from ...config.parameters import SafeSynthesizerParameters
 from ...evaluation.components.component import Component
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
-from ...evaluation.data_model.evaluation_field import EvaluationField
+from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...observability import get_logger
 from ...pii_replacer.transform_result import ColumnStatistics
