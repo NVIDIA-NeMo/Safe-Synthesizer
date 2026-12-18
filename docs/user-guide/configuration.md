@@ -192,6 +192,7 @@ for the full field list.
 | `training.validation_ratio` | `0.0` | Fraction of training data held out for validation loss monitoring | Leave at 0.0 unless you specifically want to monitor validation loss |
 | `training.max_vram_fraction` | `0.8` | Fraction of total GPU VRAM to allocate for training. Must be in [0, 1] | Lower if other GPU consumers are active on the same device |
 | `training.use_shuffled_order` | `false` | Train with each record's columns in a random order, redrawn for every pass over the data | Leave at `false`. See [Shuffled column order](#shuffled-column-order) |
+| `training.seed` | `null` | Seed for the column orders when `training.use_shuffled_order` is `true`. A fixed default (`0`) is used when unset | Leave unset unless you need different column orders across runs |
 
 !!! note "validation_ratio vs holdout"
     `training.validation_ratio` splits the training data to monitor
@@ -252,13 +253,12 @@ training:
 
 Set `training.use_shuffled_order: true` to train with each record's columns
 in a random order. Every pass over the training data draws new orders, seeded
-by `data.random_state`. The default, `false`, keeps the dataset's column order.
+by `training.seed`. The default, `false`, keeps the dataset's column order.
 
 ```yaml
 training:
   use_shuffled_order: true
-data:
-  random_state: 42   # optional, makes the column orders reproducible
+  seed: 42   # optional, unset uses a fixed default seed
 ```
 
 Time-series training keeps the group and timestamp columns at the start of

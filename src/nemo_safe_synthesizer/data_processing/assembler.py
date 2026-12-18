@@ -470,7 +470,7 @@ class TrainingExampleAssembler(ABC):
         """
         kwargs = {
             "shuffle_column_order": config.training.use_shuffled_order,
-            "column_order_seed": config.data.random_state,
+            "column_order_seed": config.training.seed,
             **kwargs,
         }
         if config.time_series.is_timeseries:
