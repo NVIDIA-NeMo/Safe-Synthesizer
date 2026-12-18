@@ -71,7 +71,7 @@ def _enum_schema(series: pd.Series) -> dict:
 
 def make_json_schema(
     df: pd.DataFrame,
-    profile: DatasetProfile | None = None,
+    profile: DatasetProfile,
     string_length_multiple: float = STRING_LENGTH_MULTIPLE,
 ) -> dict:
     """Generate a JSON schema from the given DataFrame.
@@ -85,8 +85,8 @@ def make_json_schema(
     Args:
         df: DataFrame to derive a JSON schema from, such as the replaced training split.
         profile: The job's dataset profile, which gives each column's value type and says which
-            columns are categorical. Columns it lacks, or every column when it is None, are
-            profiled from ``df``.
+            columns are categorical. Columns it lacks, such as the time-series control columns,
+            are profiled from ``df``.
         string_length_multiple: Multiplier applied to observed string lengths
             to set ``minLength`` (divided) and ``maxLength`` (multiplied)
             bounds in the schema.

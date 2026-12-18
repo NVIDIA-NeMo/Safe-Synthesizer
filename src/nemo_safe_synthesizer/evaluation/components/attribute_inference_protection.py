@@ -25,7 +25,13 @@ from ..components.component import Component
 from ..data_model.evaluation_datasets import EvaluationDatasets
 from ..data_model.evaluation_score import EvaluationScore, PrivacyGrade
 from ..nearest_neighbors import NearestNeighborSearch
-from .privacy_metric_utils import column_roles, divide_tabular_text, embed_text
+from .privacy_metric_utils import (
+    SentenceModelLoader,
+    column_roles,
+    divide_tabular_text,
+    embed_text,
+    load_sentence_model,
+)
 
 logger = get_logger(__name__)
 
@@ -51,7 +57,9 @@ class AttributeInferenceProtection(Component):
 
     @staticmethod
     def from_evaluation_datasets(
-        evaluation_datasets: EvaluationDatasets, config: SafeSynthesizerParameters | None = None
+        evaluation_datasets: EvaluationDatasets,
+        config: SafeSynthesizerParameters | None = None,
+        sentence_model: SentenceModelLoader = load_sentence_model,
     ) -> AttributeInferenceProtection:
         """Run the attribute inference attack and return the protection score."""
         quasi_identifier_count = config.evaluation.quasi_identifier_count if config else QUASI_IDENTIFIER_COUNT
@@ -61,6 +69,7 @@ class AttributeInferenceProtection(Component):
             synthetic_df=evaluation_datasets.synthetic,
             quasi_identifier_count=quasi_identifier_count,
             dataset_profile=evaluation_datasets.dataset_profile,
+            sentence_model=sentence_model,
         )
         return AttributeInferenceProtection(score=score, col_accuracy_df=col_accuracy_df)
 
@@ -68,8 +77,6 @@ class AttributeInferenceProtection(Component):
     def _normalize(
         training_df: pd.DataFrame, synthetic_df: pd.DataFrame, nominal_columns: list[str]
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        training_df = training_df.infer_objects()
-        synthetic_df = synthetic_df.infer_objects()
         df = pd.concat([training_df, synthetic_df])
 
         encoder = ce.BinaryEncoder(cols=nominal_columns, return_df=True)
@@ -82,25 +89,6 @@ class AttributeInferenceProtection(Component):
             num_encoder.fit(df_norm),
         )
         df_norm = pd.DataFrame(model.transform(df_norm), columns=df_norm.columns).fillna(0)
-
-        training_df_norm = df_norm.head(len(training_df))
-        synthetic_df_norm = df_norm.tail(len(synthetic_df))
-
-        return training_df_norm, synthetic_df_norm
-
-    @staticmethod
-    def _normalize_onehot(
-        training_df: pd.DataFrame, synthetic_df: pd.DataFrame, nominal_columns: list[str]
-    ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        training_df = training_df.infer_objects()
-        synthetic_df = synthetic_df.infer_objects()
-        df = pd.concat([training_df, synthetic_df])
-
-        df_norm = pd.get_dummies(df, columns=nominal_columns)
-
-        num_encoder = QuantileTransformer()
-        num_encoder.fit(df_norm)
-        df_norm = pd.DataFrame(num_encoder.transform(df_norm), columns=df_norm.columns).fillna(0)
 
         training_df_norm = df_norm.head(len(training_df))
         synthetic_df_norm = df_norm.tail(len(synthetic_df))
@@ -136,14 +124,9 @@ class AttributeInferenceProtection(Component):
         # Normalize the tabular data if there is any
         tabular_columns = numeric_columns + nominal_columns
         if len(tabular_columns) > 0:
-            try:
-                training_df_norm, synthetic_df_norm = AttributeInferenceProtection._normalize(
-                    training_df_use, synthetic_df_use, nominal_columns
-                )
-            except Exception:
-                training_df_norm, synthetic_df_norm = AttributeInferenceProtection._normalize_onehot(
-                    training_df_use, synthetic_df_use, nominal_columns
-                )
+            training_df_norm, synthetic_df_norm = AttributeInferenceProtection._normalize(
+                training_df_use, synthetic_df_use, nominal_columns
+            )
 
         # If all tabular, use nearest neighbor search (torch CUDA or sklearn CPU fallback)
         if len(text_columns) == 0:
@@ -247,6 +230,7 @@ class AttributeInferenceProtection(Component):
         synthetic_df: pd.DataFrame,
         quasi_identifier_count: int,
         dataset_profile: DatasetProfile,
+        sentence_model: SentenceModelLoader = load_sentence_model,
     ) -> tuple[EvaluationScore, pd.DataFrame | None]:
         """Core attribute inference attack implementation.
 
@@ -260,6 +244,7 @@ class AttributeInferenceProtection(Component):
             quasi_identifier_count: Number of columns to use as quasi-identifiers.
             dataset_profile: The job's dataset profile, whose flags say which columns the attack compares
                 as free text, as numbers and as labels (see ``column_roles``).
+            sentence_model: Loads the model text columns are embedded with; called only when there are text columns.
 
         Returns:
             Tuple of (overall protection score, per-column accuracy dataframe).
@@ -299,10 +284,7 @@ class AttributeInferenceProtection(Component):
             text_columns, numeric_columns, nominal_columns = column_roles(training_df, dataset_profile)
 
             # If there are text columns, create an embedder
-            if len(text_columns) > 0:
-                embedder = SentenceTransformer("distiluse-base-multilingual-cased-v2")
-            else:
-                embedder = None
+            embedder = sentence_model() if text_columns else None
 
             # Pick the attack dataset. This will be 1% of the training data, with a minimum of 200 records
             desired_size = max(int(len(training_df) * 0.01), 200)
@@ -370,10 +352,7 @@ class AttributeInferenceProtection(Component):
                 synth_values = {}
                 for column in predict_columns:
                     if column in numeric_columns:
-                        try:
-                            synth_values[column] = np.mean(synth_rows[column])
-                        except Exception:
-                            synth_values[column] = 0
+                        synth_values[column] = np.mean(synth_rows[column])
                     elif column in nominal_columns:
                         temp = synth_rows[column].value_counts()
                         if len(temp.index) == 0:

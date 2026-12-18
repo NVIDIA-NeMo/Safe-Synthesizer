@@ -4,6 +4,7 @@
 # ruff: noqa: E402
 import logging
 import warnings
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -199,10 +200,6 @@ def test_aia_text_column_similarity_returns_scalar(monkeypatch: pytest.MonkeyPat
             return np.ones((len(list(sentences)), 8), dtype=np.float32)
 
     monkeypatch.setattr(
-        "nemo_safe_synthesizer.evaluation.components.attribute_inference_protection.SentenceTransformer",
-        lambda *_args, **_kwargs: StubEmbedder(),
-    )
-    monkeypatch.setattr(
         AttributeInferenceProtection,
         "_get_synth_nn",
         staticmethod(lambda *_args, **_kwargs: synthetic_df.head(2)),
@@ -215,6 +212,7 @@ def test_aia_text_column_similarity_returns_scalar(monkeypatch: pytest.MonkeyPat
             synthetic_df=synthetic_df,
             quasi_identifier_count=1,
             dataset_profile=build_profile(training_df)[1],
+            sentence_model=lambda: cast(Any, StubEmbedder()),
         )
 
     assert score.score is not None

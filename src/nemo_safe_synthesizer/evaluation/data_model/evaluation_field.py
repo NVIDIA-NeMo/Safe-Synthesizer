@@ -183,8 +183,7 @@ class EvaluationField(BaseModel):
         Returns:
             A fully populated ``EvaluationField`` with computed distributions
             and stability score. NUMERIC columns compare histograms and CATEGORICAL columns
-            compare each value's share; other columns, and NUMERIC columns whose synthetic copy
-            holds non-numbers, get no distribution.
+            compare each value's share; other columns get no distribution.
         """
         training_field_features = describe_values(name, training, field_type)
         synthetic_field_features = describe_values(name, synthetic, field_type)
@@ -193,18 +192,17 @@ class EvaluationField(BaseModel):
         distribution_distance = None
         distribution_stability = None
         has_values = training_field_features.count > 0 and synthetic_field_features.count > 0
-        # Generated values that aren't numbers, possible only in DataFrames passed in directly, can't be binned.
-        both_numeric = is_numeric_dtype(training) and is_numeric_dtype(synthetic)
 
         # TODO Synthesizer only, but not making conditional until more new config/control is baked up.
-        if field_type == FieldType.NUMERIC and has_values and both_numeric:
+        if field_type == FieldType.NUMERIC and has_values:
             bins = stats.get_numeric_distribution_bins(training, synthetic)
             training_distribution = stats.get_numeric_field_distribution(training, bins)
             synthetic_distribution = stats.get_numeric_field_distribution(synthetic, bins)
             distribution_distance = stats.compute_distribution_distance(training_distribution, synthetic_distribution)
             distribution_stability = EvaluationField.get_field_distribution_stability(distribution_distance)
         elif field_type == FieldType.CATEGORICAL and has_values:
-            if both_numeric:
+            if is_numeric_dtype(training):
+                # An INTEGER column keeps a copy with fractions as decimals, so 1 and 1.0 must match.
                 training, synthetic = _comparable_numbers(training, synthetic)
             training_distribution = stats.get_categorical_field_distribution(training)
             synthetic_distribution = stats.get_categorical_field_distribution(synthetic)

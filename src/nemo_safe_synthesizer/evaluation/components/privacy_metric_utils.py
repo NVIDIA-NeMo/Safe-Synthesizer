@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import pandas as pd
 import torch
+from tenacity import RetryError, Retrying, before_sleep_log, stop_after_attempt, wait_exponential
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -14,6 +17,44 @@ if TYPE_CHECKING:
 from ...config.columns import ValueType
 from ...config.replace_pii import EntityType
 from ...data_processing.dataset_profile import DatasetProfile
+from ...observability import get_logger
+
+logger = get_logger(__name__)
+
+SENTENCE_MODEL_NAME = "distiluse-base-multilingual-cased-v2"
+
+
+def load_sentence_model() -> SentenceTransformer | None:
+    """Load the sentence model that the text metrics and the privacy attacks embed text with.
+
+    Downloads are retried with exponential backoff. ``MultimodalReport`` wraps this in
+    ``functools.cache`` and passes it to each metric, so a report loads the model at most once.
+
+    Returns:
+        The model, or ``None`` when ``sentence_transformers`` isn't installed or the download keeps failing.
+    """
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        return None
+
+    try:
+        for attempt in Retrying(
+            # TODO(PLAT-2537): Temporarily increase retries, but we will bundle this model next, so download is not required.
+            # Retry: 10 times, start with 1 second and increase by 2x each time, until 120 secs.
+            # Retry timings: 1, 2, 4, 8, 16, 32, 64, 120, 120, 120. Total wait max: 367 seconds.
+            stop=stop_after_attempt(10),
+            wait=wait_exponential(max=120),
+            before_sleep=before_sleep_log(logger, logging.WARNING),
+        ):
+            with attempt:
+                return SentenceTransformer(SENTENCE_MODEL_NAME)
+    except RetryError:
+        return None
+    return None
+
+
+SentenceModelLoader = Callable[[], "SentenceTransformer | None"]
 
 
 def column_roles(df: pd.DataFrame, dataset_profile: DatasetProfile) -> tuple[list[str], list[str], list[str]]:

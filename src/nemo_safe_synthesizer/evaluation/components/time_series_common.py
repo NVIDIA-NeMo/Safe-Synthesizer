@@ -101,10 +101,7 @@ def excluded_columns_note(excluded: list[str]) -> str | None:
     """Return a report note naming numeric training columns left out of evaluation."""
     if not excluded:
         return None
-    return (
-        f"Left out {len(excluded)} numeric training columns that synthetic data lacks "
-        f"or stores as non-numeric values: {', '.join(excluded)}."
-    )
+    return f"Left out {len(excluded)} numeric training columns that synthetic data lacks: {', '.join(excluded)}."
 
 
 def resolve_group_column(
@@ -167,8 +164,7 @@ def select_value_columns(
 
     Returns:
         Selected column names, an optional validation error, and the numeric
-        training columns left out because synthetic data lacks them or stores
-        them as non-numeric values.
+        training columns left out because synthetic data lacks them.
     """
     if value_columns is not None:
         invalid = invalid_value_columns(datasets, value_columns, timestamp_column, group_column)
@@ -191,7 +187,7 @@ def select_value_columns(
     columns: list[str] = []
     excluded: list[str] = []
     for column in candidates:
-        if column in datasets.synthetic and pd.api.types.is_numeric_dtype(datasets.synthetic[column]):
+        if column in datasets.synthetic:
             columns.append(column)
         else:
             excluded.append(column)
@@ -219,11 +215,9 @@ def invalid_value_columns(
         if missing_from:
             invalid.append(f"{column!r} is missing from {' and '.join(missing_from)} data")
             continue
+        # The synthetic copy holds the training column's value type, so a numeric training column is numeric in both.
         if not pd.api.types.is_numeric_dtype(datasets.training[column]):
             invalid.append(f"{column!r} is not numeric in training data")
-            continue
-        if not pd.api.types.is_numeric_dtype(datasets.synthetic[column]):
-            invalid.append(f"{column!r} is not numeric in synthetic data")
     return invalid
 
 

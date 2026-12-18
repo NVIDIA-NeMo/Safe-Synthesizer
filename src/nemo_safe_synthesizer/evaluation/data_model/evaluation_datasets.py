@@ -10,7 +10,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...config.evaluate import DEFAULT_RECORD_COUNT, DEFAULT_SQS_REPORT_COLUMNS
-from ...data_processing.dataset_profile import DatasetProfile, apply_value_types, build_profile, format_datetimes
+from ...data_processing.dataset_profile import DatasetProfile, format_datetimes
 from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType, field_type
 from ...evaluation.statistics import stats
 from ...observability import get_logger
@@ -49,8 +49,8 @@ class EvaluationDatasets(BaseModel):
     )
     dataset_profile: DatasetProfile = Field(
         description=(
-            "A profile of every training column, which gives each column's type. The frames hold its value types; "
-            "``from_dataframes`` makes both."
+            "A profile of every training column, which gives each column's type. The frames hold its value types, "
+            "as a job's splits and generated records do."
         ),
     )
     evaluation_fields: list[EvaluationField] = Field(
@@ -126,30 +126,6 @@ class EvaluationDatasets(BaseModel):
 
         self.evaluation_fields = evaluation_fields
         return self
-
-    @staticmethod
-    def profile_frames(
-        training: pd.DataFrame,
-        synthetic: pd.DataFrame,
-        test: pd.DataFrame | None,
-        dataset_profile: DatasetProfile | None,
-    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
-        """Profile the training columns ``dataset_profile`` lacks, and give every frame the profile's value types.
-
-        Types come from the training data, as a job's profile comes from its input. The synthetic
-        and test frames are converted with the whole profile, as a job converts generated records,
-        so all three hold the same value types. A value that doesn't convert, such as ``oops`` in a
-        DECIMAL column, becomes blank.
-
-        Returns:
-            The training, synthetic and test frames, and a profile of every training column.
-
-        Removed in #853: evaluation takes typed frames and the profile.
-        """
-        training, profile = build_profile(training, dataset_profile)
-        synthetic = apply_value_types(synthetic, profile)
-        test = None if test is None else apply_value_types(test, profile)
-        return training, synthetic, test, profile
 
     @staticmethod
     def subsample_columns(
@@ -267,8 +243,8 @@ class EvaluationDatasets(BaseModel):
             cols: Target column count for subsampling.
             mandatory_columns: Columns to always include in subsampling.
             enable_sampling: When ``False``, skip all subsampling.
-            dataset_profile: A profile of every training column, whose value types all three frames
-                hold, as ``profile_frames`` returns them.
+            dataset_profile: The job's dataset profile, with every training column. All three
+                frames must hold its value types, as a job's splits and generated records do.
 
         Returns:
             A fully initialized ``EvaluationDatasets``.
@@ -276,7 +252,6 @@ class EvaluationDatasets(BaseModel):
         # Spot check df's before doing anything.
         EvaluationDatasets.check_dataframe(training, "Training")
         EvaluationDatasets.check_dataframe(synthetic, "Synthetic")
-
         # Sample while we have config params in hand.
         if enable_sampling:
             training, synthetic, test = EvaluationDatasets.subsample_columns(

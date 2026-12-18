@@ -78,20 +78,11 @@ class DeepStructure(Component):
             A dataframe containing only ``numeric_columns`` with NaNs replaced,
             or ``None`` if ``numeric_columns`` is empty.
         """
-        df_num = df.reindex(columns=numeric_columns)
-        int64_dtypes = df_num.columns[df_num.dtypes == pd.Int64Dtype()]
-        # Check that all columns are numeric, especially needed for the synthetic_df
-        # which may have different column types than the training_df
-        for col in numeric_columns:
-            if not pd.api.types.is_numeric_dtype(df_num[col]):
-                raise ValueError(f"Column {col} is not numeric.")
         if len(numeric_columns) == 0:
             return None
-        if len(int64_dtypes) > 0:
-            # pd.Int64Dtype only accepts integers, hence convert any float median to an integer.
-            df_num[int64_dtypes] = df_num[int64_dtypes].fillna(df_num[int64_dtypes].median().astype(int))
-        df_num = df_num.fillna(df_num.median())
-        return df_num
+        # As floats, so a blank in an INTEGER column can take a median such as 2.5; PCA standardizes to floats anyway.
+        df_num = df.reindex(columns=numeric_columns).astype("float64")
+        return df_num.fillna(df_num.median())
 
     @staticmethod
     def _encode_categorical_columns(
@@ -156,15 +147,7 @@ class DeepStructure(Component):
         # Columns of all blanks were dropped before this; keep the training column order.
         categorical = set(categorical_columns)
         categorical_columns = [name for name in training_df.columns if name in categorical]
-        # A numeric column whose synthetic copy holds non-numbers can't be projected, so it is left out.
-        numeric_columns = [
-            name
-            for name in training_df.columns
-            if name not in categorical
-            and name in synthetic_df.columns
-            and pd.api.types.is_numeric_dtype(training_df[name])
-            and pd.api.types.is_numeric_dtype(synthetic_df[name])
-        ]
+        numeric_columns = [name for name in training_df.columns if name not in categorical]
         # TODO: use embeddings to represent text columns
 
         if len(categorical_columns) + len(numeric_columns) == 0:

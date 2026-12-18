@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import random
+from typing import Any
 
 import faker
 import numpy as np
@@ -17,23 +18,54 @@ from nemo_safe_synthesizer.config.parameters import (
     EvaluationParameters,
     SafeSynthesizerParameters,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, apply_value_types, build_profile
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import PrivacyGrade
+from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
+
+
+def profile_frames(
+    training: pd.DataFrame,
+    synthetic: pd.DataFrame,
+    test: pd.DataFrame | None = None,
+    dataset_profile: DatasetProfile | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
+    """Profile the training columns ``dataset_profile`` lacks, and give every frame the profile's value types.
+
+    The synthetic and test frames are converted with the whole profile, as a job converts generated
+    records; a value that doesn't convert, such as ``oops`` in a DECIMAL column, becomes blank.
+    """
+    training, profile = build_profile(training, dataset_profile)
+    synthetic = apply_value_types(synthetic, profile)
+    test = None if test is None else apply_value_types(test, profile)
+    return training, synthetic, test, profile
 
 
 def profiled_evaluation_datasets(
     training: pd.DataFrame,
     synthetic: pd.DataFrame,
     test: pd.DataFrame | None = None,
-    *args: object,
+    *args: Any,
     dataset_profile: DatasetProfile | None = None,
-    **kwargs: object,
+    **kwargs: Any,
 ) -> EvaluationDatasets:
-    """Run ``EvaluationDatasets.from_dataframes`` on frames in any types, profiled first as a report does."""
-    training, synthetic, test, profile = EvaluationDatasets.profile_frames(training, synthetic, test, dataset_profile)
-    return EvaluationDatasets.from_dataframes(training, synthetic, test, *args, dataset_profile=profile, **kwargs)  # ty: ignore[invalid-argument-type]
+    """``EvaluationDatasets.from_dataframes`` on frames profiled by ``profile_frames``."""
+    training, synthetic, test, profile = profile_frames(training, synthetic, test, dataset_profile)
+    return EvaluationDatasets.from_dataframes(training, synthetic, test, *args, dataset_profile=profile, **kwargs)
+
+
+def profiled_report(
+    training: pd.DataFrame,
+    synthetic: pd.DataFrame,
+    test: pd.DataFrame | None = None,
+    *args: Any,
+    dataset_profile: DatasetProfile | None = None,
+    **kwargs: Any,
+) -> MultimodalReport:
+    """``MultimodalReport.from_dataframes`` on frames profiled by ``profile_frames``."""
+    training, synthetic, test, profile = profile_frames(training, synthetic, test, dataset_profile)
+    return MultimodalReport.from_dataframes(training, synthetic, test, *args, dataset_profile=profile, **kwargs)
 
 
 def make_df(seed: int, n: int = 100):

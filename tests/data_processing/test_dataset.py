@@ -4,7 +4,7 @@
 import pandas as pd
 
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema, relax_numeric_bounds
-from nemo_safe_synthesizer.data_processing.dataset_profile import finalize_profile, read_columns
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile, finalize_profile, read_columns
 
 
 def test_relax_numeric_bounds_strips_float_bounds():
@@ -67,7 +67,7 @@ def test_relax_numeric_bounds_on_make_json_schema_output():
             "txt": ["a", "bb", "ccc", "dd", "e", "ff", "g", "hh", "iii", "j", "kk", "l"],
         }
     )
-    schema = make_json_schema(df)
+    schema = make_json_schema(*build_profile(df))
     assert schema["properties"]["flt"]["type"] == "number"
     assert "maximum" in schema["properties"]["flt"]
 
@@ -91,6 +91,7 @@ def test_make_json_schema_types_columns_by_their_value_type():
 
 def test_make_json_schema_takes_bounds_from_numbers_written_as_text():
     """Text would put "10" first and "9" last; the bounds come from the numbers."""
-    schema = make_json_schema(pd.DataFrame({"x": [str(n) for n in [2, 10, 3, 4, 5, 6, 7, 8, 9, 11, 12, 30]]}))
+    df = pd.DataFrame({"x": [str(n) for n in [2, 10, 3, 4, 5, 6, 7, 8, 9, 11, 12, 30]]})
+    schema = make_json_schema(*build_profile(df))
 
     assert schema["properties"]["x"] == {"type": "integer", "minimum": 2.0, "maximum": 30.0}

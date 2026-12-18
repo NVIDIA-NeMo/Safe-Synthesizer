@@ -334,7 +334,7 @@ class AutocorrelationDetails(ReportDataModel):
         )
     )
     excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them or has non-numeric values."
+        description="Numeric training columns left out because the synthetic data lacks them."
     )
     groups_only_in_training_count: int = Field(description="Groups found only in the training data.")
     groups_only_in_synthetic_count: int = Field(description="Groups found only in the synthetic data.")
@@ -416,7 +416,7 @@ class WindowMembershipInferenceDetails(ReportDataModel):
     )
     columns: list[str] = Field(description="Columns in each window, in the order of window values.")
     excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them or has non-numeric values."
+        description="Numeric training columns left out because the synthetic data lacks them."
     )
     window_size: int | None = Field(description="Steps per window, or null.")
     counts: WindowCounts | None = Field(description="Window counts, or null.")

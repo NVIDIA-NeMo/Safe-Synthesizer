@@ -3,12 +3,14 @@
 
 import logging
 
+import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.evaluation.components.correlation import (
     Correlation,
 )
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import Grade
+from nemo_safe_synthesizer.evaluation.statistics.stats import calculate_correlation
 
 from ..conftest import profiled_evaluation_datasets
 
@@ -79,3 +81,14 @@ def test_correlation_not_enough_columns(fixture_training_df_5k, fixture_syntheti
     assert correlation.training_correlation is None
     assert correlation.synthetic_correlation is None
     assert correlation.correlation_difference is None
+
+
+@pytest.mark.parametrize("dtype", ["Float64", "UInt64"])
+def test_correlation_fills_blanks_in_typed_label_columns(dtype):
+    """A typed label column with blanks, such as a categorical DECIMAL, can't hold the blank proxy text."""
+    values = [1.5, 2.0, 2.5, None] * 25 if dtype == "Float64" else [1, 2, 3, None] * 25
+    df = pd.DataFrame({"rating": pd.Series(values, dtype=dtype), "amount": [float(i) for i in range(100)]})
+
+    corr = calculate_correlation(df, nominal_columns=["rating"])
+
+    assert corr.shape == (2, 2)

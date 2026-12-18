@@ -494,11 +494,11 @@ def fixture_lmsys_dataset_jsonl_and_schema(
 ) -> tuple[str, dict]:
     """LMSYS non-English chat dataset serialized as JSONL with its inferred JSON schema."""
     from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
     from nemo_safe_synthesizer.data_processing.record_utils import records_to_jsonl
 
-    return records_to_jsonl(fixture_lmsys_chat_non_english_dataset), make_json_schema(
-        fixture_lmsys_chat_non_english_dataset
-    )
+    df = fixture_lmsys_chat_non_english_dataset
+    return records_to_jsonl(df), make_json_schema(*build_profile(df))
 
 
 @pytest.fixture
@@ -509,8 +509,9 @@ def fixture_valid_iris_dataset_jsonl_and_schema(
     from io import StringIO
 
     from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 
     sample_df = pd.DataFrame(fixture_iris_dataset[:5])
     str_buffer = StringIO()
     sample_df.to_json(str_buffer, orient="records", lines=True)
-    return str_buffer.getvalue(), make_json_schema(sample_df)
+    return str_buffer.getvalue(), make_json_schema(*build_profile(sample_df))
