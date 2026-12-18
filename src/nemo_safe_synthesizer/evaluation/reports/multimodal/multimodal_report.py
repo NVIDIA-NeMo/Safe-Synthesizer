@@ -41,7 +41,7 @@ from ....evaluation.components.text_semantic_similarity import TextSemanticSimil
 from ....evaluation.components.text_structure_similarity import TextStructureSimilarity
 from ....evaluation.components.time_series_common import TimeSeriesComponent
 from ....evaluation.components.window_group_mia import WindowGroupMIA
-from ....evaluation.data_model.evaluation_datasets import EvaluationDatasets
+from ....evaluation.data_model.evaluation_datasets import EvaluationDatasets, with_training_columns
 from ....evaluation.data_model.evaluation_report import EvaluationReport
 from ....evaluation.data_model.evaluation_score import (
     EvaluationScore,
@@ -95,7 +95,8 @@ class MultimodalReport(EvaluationReport):
 
         Args:
             training: Training dataframe.
-            synthetic: Synthetic dataframe.
+            synthetic: Synthetic dataframe. A training column it lacks is scored as all blank, as in
+                generated data whose records leave the column out.
             test: Optional holdout dataframe for privacy metrics.
             column_statistics: Per-column PII entity metadata.
             config: Pipeline configuration controlling which metrics are enabled.
@@ -147,11 +148,9 @@ class MultimodalReport(EvaluationReport):
 
         pii_replay = PIIReplay(skipped_reason=pii_replay_skipped_reason)
         if config is not None and config.get("pii_replay_enabled"):
-            # PII Replay reads every row, of the columns both copies hold: generated data has every column, but
-            # synthetic data passed in directly may not.
-            shared = [col for col in training.columns if col in synthetic.columns]
+            # PII Replay reads every row.
             pii_replay = PIIReplay.from_frames(
-                training[shared], synthetic[shared], dataset_profile, column_statistics, config
+                training, with_training_columns(synthetic, training), dataset_profile, column_statistics, config
             )
             # Replay still compares whole values after automatic detection failed; keep the failure in the report.
             if pii_replay_skipped_reason is not None:

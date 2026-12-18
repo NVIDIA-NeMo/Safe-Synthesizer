@@ -39,7 +39,6 @@ __all__ = [
     "GroupSelection",
     "GroupSelectionPolicy",
     "GroupSimilarity",
-    "LeftOutColumn",
     "MembershipInferenceMetric",
     "Metric",
     "MetricScore",
@@ -334,9 +333,6 @@ class AutocorrelationDetails(ReportDataModel):
             "Group and column pairs left out, at most the first 12 the report lists; `counts.skipped` is the total."
         )
     )
-    excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them."
-    )
     groups_only_in_training_count: int = Field(description="Groups found only in the training data.")
     groups_only_in_synthetic_count: int = Field(description="Groups found only in the synthetic data.")
 
@@ -416,9 +412,6 @@ class WindowMembershipInferenceDetails(ReportDataModel):
         description="'full', 'copy_diagnostics_only' without a usable holdout, or 'unavailable'."
     )
     columns: list[str] = Field(description="Columns in each window, in the order of window values.")
-    excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them."
-    )
     window_size: int | None = Field(description="Steps per window, or null.")
     counts: WindowCounts | None = Field(description="Window counts, or null.")
     exact_copy_rate: float | None = Field(
@@ -545,13 +538,6 @@ class ColumnResult(ReportDataModel):
     )
 
 
-class LeftOutColumn(ReportDataModel):
-    """A training column left out of the sampled column table and standard quality metrics."""
-
-    name: str = Field(description="Column name.")
-    reason: str = Field(description="Why it was left out, such as missing from the synthetic data.")
-
-
 class PatternSymbol(ReportDataModel):
     """One symbol of a replacement pattern and what it stands for."""
 
@@ -616,14 +602,14 @@ class EvaluationReportData(ReportDataModel):
     metrics: Metrics = Field(description="Per-metric results.")
     dataset: DatasetCounts | None = Field(description="Dataset counts, or null when they were not computed.")
     columns: list[ColumnResult] = Field(
-        description=(
-            "Evaluated training columns, in training order: those also in the synthetic data, "
-            "sampled down to `evaluation.sqs_report_columns`."
-        )
+        description=("Evaluated training columns, in training order, sampled down to `evaluation.sqs_report_columns`.")
     )
-    left_out_columns: list[LeftOutColumn] = Field(
+    left_out_columns: list[str] = Field(
         default_factory=list,
-        description="Training columns not in `columns`, in training order, with the reason each was left out.",
+        description=(
+            "Training columns not in `columns`, in training order: those not picked when columns were sampled "
+            "down to `evaluation.sqs_report_columns`."
+        ),
     )
     any_column_transformed: bool = Field(
         description="Whether PII replacement transformed any training column, including ones not in `columns`."

@@ -36,7 +36,6 @@ from .autocorrelation_similarity_figures import (
 from .time_series_common import (
     FigureSpec,
     TimeSeriesComponent,
-    excluded_columns_note,
     group_frame,
     resolve_group_column,
     select_value_columns,
@@ -177,13 +176,13 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
         if group_error is not None:
             return AutocorrelationSimilarity(score=EvaluationScore(notes=group_error))
 
-        columns, column_error, excluded_columns = select_value_columns(
+        columns, column_error = select_value_columns(
             datasets, cfg.value_columns, timestamp_column, group_column, "autocorrelation"
         )
         if column_error is not None:
             return AutocorrelationSimilarity(score=EvaluationScore(notes=column_error))
         if not columns:
-            return AutocorrelationSimilarity._unavailable("No shared numeric value columns.", excluded_columns)
+            return AutocorrelationSimilarity._unavailable("No numeric value columns.")
 
         groups, missing_training, missing_synthetic, shared_group_count = shared_groups(
             datasets.training,
@@ -193,7 +192,7 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
             _GROUP_SELECTION_SEED,
         )
         if not groups:
-            return AutocorrelationSimilarity._unavailable("No shared groups to evaluate.", excluded_columns)
+            return AutocorrelationSimilarity._unavailable("No shared groups to evaluate.")
         omitted_groups = shared_group_count - len(groups)
         group_selection = {
             "shared_groups": shared_group_count,
@@ -229,7 +228,6 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
                 )
             return AutocorrelationSimilarity._unavailable(
                 unavailable_note,
-                excluded_columns,
                 {
                     "counts": {
                         "groups": len(groups),
@@ -253,9 +251,6 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
             notes.append(f"Skipped {len(skipped)} unusable group/column comparisons.")
         if omitted_groups:
             notes.append(f"Evaluated {len(groups)} of {shared_group_count} shared groups using a reproducible sample.")
-        excluded_note = excluded_columns_note(excluded_columns)
-        if excluded_note is not None:
-            notes.append(excluded_note)
         if notes:
             score.notes = " ".join(notes)
 
@@ -278,7 +273,6 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
             "per_column": summaries(profiles, "column"),
             "profiles": profiles,
             "skipped": skipped,
-            "excluded_columns": excluded_columns,
             "groups_only_in_training": missing_training,
             "groups_only_in_synthetic": missing_synthetic,
         }
@@ -292,15 +286,10 @@ class AutocorrelationSimilarity(TimeSeriesComponent[AutocorrelationSimilarityMet
     @staticmethod
     def _unavailable(
         note: str,
-        excluded_columns: list[str],
         details: dict[str, Any] | None = None,
     ) -> AutocorrelationSimilarity:
-        """Return an unscored component whose notes and details still name left-out columns."""
-        excluded_note = excluded_columns_note(excluded_columns)
-        return AutocorrelationSimilarity(
-            score=EvaluationScore(notes=note if excluded_note is None else f"{note} {excluded_note}"),
-            details={**(details or {}), "excluded_columns": excluded_columns},
-        )
+        """Return an unscored component with ``note`` and any ``details``."""
+        return AutocorrelationSimilarity(score=EvaluationScore(notes=note), details=details or {})
 
     @staticmethod
     def _record_profile_result(

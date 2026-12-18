@@ -78,7 +78,7 @@ Each metric scores these columns. Every quality metric (the first six) scores on
 | Attribute Inference Protection | Every column, identifiers included | None |
 | PII Replay | Columns whose entity type is PII (names, contact details, IDs, and dates of birth), whether or not they were replaced, and columns PII detection found PII in, such as free text | All others |
 
-The report's Training Data table lists every column with its value type, entity type, whether it is categorical, the quality metrics that scored it, and the reason when none did. Training columns left out of the column table and the standard quality metrics, because the synthetic data lacks them or column sampling (`evaluation.sqs_report_columns`) didn't pick them, are named below the table.
+The report's Training Data table lists every column with its value type, entity type, whether it is categorical, the quality metrics that scored it, and the reason when none did. Training columns that column sampling (`evaluation.sqs_report_columns`) didn't pick are left out of the column table and the standard quality metrics, and named below the table. A training column the synthetic data lacks, which happens only when you pass DataFrames to evaluation directly, is scored as all blank, as in generated data whose records leave the column out.
 
 ### Column Correlation Stability
 

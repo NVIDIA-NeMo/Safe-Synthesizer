@@ -84,8 +84,8 @@
 </div>
 {% if ctx.left_out_columns %}
 <p class="left-out-columns">
-    Left out of the sampled column table and standard quality metrics:
-    {% for column in ctx.left_out_columns %}{{ column.name }} ({{ column.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.
+    Not picked when columns were sampled down to evaluation.sqs_report_columns, so left out of the column table
+    and standard quality metrics: {{ ctx.left_out_columns | join(", ") }}.
 </p>
 {% endif %}
 {% if ctx.column_distribution_stability.columns | length > 10 %}

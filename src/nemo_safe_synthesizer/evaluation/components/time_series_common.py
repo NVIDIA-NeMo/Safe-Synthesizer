@@ -97,13 +97,6 @@ class TimeSeriesComponent(Component, Generic[MetricT]):
         ]
 
 
-def excluded_columns_note(excluded: list[str]) -> str | None:
-    """Return a report note naming numeric training columns left out of evaluation."""
-    if not excluded:
-        return None
-    return f"Left out {len(excluded)} numeric training columns that synthetic data lacks: {', '.join(excluded)}."
-
-
 def resolve_group_column(
     datasets: EvaluationDatasets,
     config: SafeSynthesizerParameters | None,
@@ -116,20 +109,17 @@ def resolve_group_column(
 
     Returns:
         The group column, or ``None`` for one global sequence, and an error
-        note when a configured group column is missing from a dataset.
+        note when a configured group column is missing from the training data.
+        The synthetic data holds every training column.
     """
     group_column = config.data.group_training_examples_by if config is not None else None
-    if (
-        group_column == PSEUDO_GROUP_COLUMN
-        and group_column not in datasets.training
-        and group_column not in datasets.synthetic
-    ):
+    if group_column is None or group_column in datasets.training:
+        return group_column, None
+    if group_column == PSEUDO_GROUP_COLUMN:
         # Training injects this reserved column to reuse grouped sequence
         # infrastructure, but evaluation receives frames with it removed.
         return None, None
-    if group_column is not None and (group_column not in datasets.training or group_column not in datasets.synthetic):
-        return None, f"Configured group column {group_column!r} is missing from a dataset."
-    return group_column, None
+    return None, f"Configured group column {group_column!r} is missing from the training data."
 
 
 def select_value_columns(
@@ -140,7 +130,7 @@ def select_value_columns(
     label: str,
     *,
     include_categorical: bool = True,
-) -> tuple[list[str], str | None, list[str]]:
+) -> tuple[list[str], str | None]:
     """Select numeric value columns eligible for evaluation.
 
     Explicit ``value_columns`` retain their configured order. Automatic
@@ -163,17 +153,18 @@ def select_value_columns(
             flags and small codes.
 
     Returns:
-        Selected column names, an optional validation error, and the numeric
-        training columns left out because synthetic data lacks them.
+        Selected column names and an optional validation error. The synthetic
+        data holds every training column in its value type, so each selected
+        column is numeric in both.
     """
     if value_columns is not None:
         invalid = invalid_value_columns(datasets, value_columns, timestamp_column, group_column)
         if invalid:
-            return [], f"Invalid {label} value columns: " + "; ".join(invalid), []
-        return list(dict.fromkeys(value_columns)), None, []
+            return [], f"Invalid {label} value columns: " + "; ".join(invalid)
+        return list(dict.fromkeys(value_columns)), None
     reserved = {timestamp_column, group_column, PSEUDO_GROUP_COLUMN}
     # The profile has one column per training column, in training order.
-    candidates = sorted(
+    columns = sorted(
         (
             name
             for name, column in zip(datasets.training.columns, datasets.dataset_profile.columns, strict=True)
@@ -184,14 +175,7 @@ def select_value_columns(
         ),
         key=str,
     )
-    columns: list[str] = []
-    excluded: list[str] = []
-    for column in candidates:
-        if column in datasets.synthetic:
-            columns.append(column)
-        else:
-            excluded.append(column)
-    return columns, None, excluded
+    return columns, None
 
 
 def invalid_value_columns(
@@ -207,13 +191,9 @@ def invalid_value_columns(
         if column in reserved:
             invalid.append(f"{column!r} is used for timestamp or sequence grouping")
             continue
-        missing_from = [
-            name
-            for name, frame in (("training", datasets.training), ("synthetic", datasets.synthetic))
-            if column not in frame
-        ]
-        if missing_from:
-            invalid.append(f"{column!r} is missing from {' and '.join(missing_from)} data")
+        if column not in datasets.training:
+            # The synthetic data holds every training column.
+            invalid.append(f"{column!r} is missing from training data")
             continue
         # The dataset profile, not the stored dtype, says whether a column holds numbers; the synthetic copy holds
         # the same value type.
@@ -249,8 +229,6 @@ def shared_groups(
     """
     if group_column is None:
         return [None], [], [], 1
-    if group_column not in training or group_column not in synthetic:
-        return [], [], [], 0
     training_groups = set(training[group_column].dropna().unique())
     synthetic_groups = set(synthetic[group_column].dropna().unique())
     ordered_shared = sorted(training_groups & synthetic_groups, key=group_sort_key)
