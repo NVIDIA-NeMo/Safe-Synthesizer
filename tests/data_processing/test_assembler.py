@@ -349,6 +349,21 @@ def test_shuffled_passes_keep_source_columns_named_like_internal_fields(column: 
     assert grouped.assemble_training_examples(data_fraction=2.0).train.num_rows >= 1
 
 
+def test_shuffled_source_copies_keep_types_when_the_first_batch_is_all_null(fixture_assemblers: _Assemblers):
+    """The default map batch holds 1000 rows, so the first non-null value appears in the second batch."""
+    num_rows = 1200
+    rows = {
+        "x": [None] * 1000 + ["value"] * (num_rows - 1000),
+        "y": list(range(num_rows)),
+        "acct": [f"a{i // 10}" for i in range(num_rows)],
+    }
+    tabular = fixture_assemblers.tabular(Dataset.from_dict(rows))
+    grouped = fixture_assemblers.grouped(Dataset.from_dict(rows), "acct")
+
+    for assembler in (tabular, grouped):
+        assert assembler.assemble_training_examples(data_fraction=2.0).train.num_rows >= 1
+
+
 @pytest.mark.parametrize("case", ["keys", "flexible_marker", "pseudo_group"])
 def test_sequential_assembler_shuffles_only_the_value_columns(
     case: str, fixture_chickweight_dataset: Dataset, fixture_assemblers: _Assemblers
