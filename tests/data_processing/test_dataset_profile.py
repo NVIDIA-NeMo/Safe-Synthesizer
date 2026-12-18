@@ -450,7 +450,7 @@ class TestRoundTrips:
     def test_formatted_numbers_written_back(self, columns: dict[str, list[str]], locale: str | None) -> None:
         text = pd.DataFrame(columns)
         df, types = read_columns(text, from_text=True, locale=locale)
-        written = format_for_output(df, types, locale=locale).to_csv(index=False)
+        written = format_for_output(df, types).to_csv(index=False)
         assert written == text.to_csv(index=False)
 
     def test_generated_numbers_written_in_pattern(self) -> None:
@@ -462,7 +462,7 @@ class TestRoundTrips:
         df = pd.DataFrame({"price": ["1.234,50 €", "5,00 €"]})
         converted, types = read_columns(df, from_text=False, locale="de_DE")
         assert str(converted["price"].dtype) == "Float64"
-        restored = restore_input_dtypes(apply_value_types(converted, types), types, locale="de_DE")
+        restored = restore_input_dtypes(apply_value_types(converted, types), types)
         assert restored["price"].tolist() == ["1.234,50 €", "5,00 €"]
 
     def test_generated_records_get_input_dtypes(self) -> None:
@@ -486,9 +486,12 @@ class TestRoundTrips:
         pd.testing.assert_frame_equal(read_parquet(tmp_path / "split.parquet"), df)
 
     def test_profile_is_saved_with_the_training_split(self, tmp_path: Path) -> None:
-        df, types = read_columns(pd.DataFrame({"day": ["2024-01-15", ""], "n": ["N/A", "1"]}), from_text=True)
+        df, types = read_columns(
+            pd.DataFrame({"day": ["2024-01-15", ""], "n": ["N/A", "1"]}), from_text=True, locale="en_US"
+        )
         write_parquet(df, tmp_path / "training.parquet", metadata=types.stored_form())
         rebuilt = read_saved_profile(tmp_path / "training.parquet")
+        assert rebuilt is not None and rebuilt.locale == "en_US"
         assert rebuilt == types.model_copy(
             update={"columns": [column.model_copy(update={"stats": None}) for column in types.columns]}
         )
@@ -700,7 +703,7 @@ class TestReplacedColumns:
         df, profile = read_columns(pd.DataFrame({"price": ["1.234,50 €", "2,00 €"]}), from_text=True, locale="de_DE")
         replaced = df.assign(price=pd.Series([4321.5, 7.0], dtype="Float64"))
         converted = convert_replaced_columns(replaced, df, profile, {"price"})
-        output = format_for_output(converted, profile, locale="de_DE")
+        output = format_for_output(converted, profile)
         assert output["price"].tolist() == ["4.321,50 €", "7,00 €"]
 
 
@@ -816,9 +819,9 @@ class TestParquetObjectColumns:
         converted, profile = read_columns(df, from_text=False, locale="de_DE")
         assert (profile["amt"].value_type, profile["amt"].pattern) == (ValueType.DECIMAL, "0.000")
         assert converted["amt"].tolist()[:2] == [1.234, 5.678]
-        restored = restore_input_dtypes(apply_value_types(converted, profile), profile, locale="de_DE")
+        restored = restore_input_dtypes(apply_value_types(converted, profile), profile)
         assert restored["amt"].tolist()[:2] == [decimal.Decimal("1.234"), decimal.Decimal("5.678")]
-        written = format_for_output(apply_value_types(converted, profile), profile, locale="de_DE")
+        written = format_for_output(apply_value_types(converted, profile), profile)
         assert written["amt"].tolist()[:2] == ["1.234", "5.678"]
 
     def test_duplicate_column_names_raise_a_data_error(self) -> None:
