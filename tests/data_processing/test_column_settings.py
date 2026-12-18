@@ -23,7 +23,12 @@ from nemo_safe_synthesizer.data_processing.column_settings import (
     with_sampler_values,
 )
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_as_text, read_columns
+from nemo_safe_synthesizer.data_processing.dataset_profile import (
+    DatasetProfile,
+    finalize_profile,
+    read_as_text,
+    read_columns,
+)
 from nemo_safe_synthesizer.data_processing.record_utils import (
     DATETIME_BOUNDS_KEY,
     DATETIME_PATTERNS_KEY,
@@ -435,6 +440,13 @@ class TestAllowedValues:
         assert (filled.min_value, filled.max_value) == ("2024-01-01T10:00:00+05:00", "2024-01-20T10:00:00+05:00")
 
 
+def _schema(df: pd.DataFrame, settings: Mapping[str, ColumnSettings]) -> dict:
+    """Build the generation schema as a run does: with the allowed values left ``auto`` measured first."""
+    _, profile = read_columns(df, from_text=False)
+    profile = finalize_profile(profile, settings=settings)
+    return make_json_schema(df, profile, settings=fill_allowed_values(df, settings, profile))
+
+
 class TestGenerationReadsAllowedValues:
     def test_set_bounds_and_enums_replace_the_computed_ones(self):
         df = pd.DataFrame({"rating": [1, 2, 3] * 10, "age": list(range(30)), "code": [f"c{i}" for i in range(30)]})
@@ -445,7 +457,7 @@ class TestGenerationReadsAllowedValues:
                 "code": {"max_str_length": 50},
             }
         )
-        schema = make_json_schema(df, settings=settings)
+        schema = _schema(df, settings)
         assert schema["properties"]["rating"] == {"enum": [1, 2, 3, 4, 5]}
         assert schema["properties"]["age"]["maximum"] == 120
         assert "minimum" not in schema["properties"]["age"]
@@ -453,7 +465,7 @@ class TestGenerationReadsAllowedValues:
 
     def test_null_enum_values_on_a_categorical_column_allows_any_value(self):
         df = pd.DataFrame({"color": ["red", "green"] * 10})
-        schema = make_json_schema(df, settings=_settings({"color": {"enum_values": None}}))
+        schema = _schema(df, _settings({"color": {"enum_values": None}}))
         assert "enum" not in schema["properties"]["color"]
 
     @pytest.mark.parametrize(

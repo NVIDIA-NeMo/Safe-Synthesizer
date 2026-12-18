@@ -17,9 +17,9 @@ import pandas as pd
 
 from ..errors import DataError, ParameterError
 
-__all__ = ["TEXT_READ_EXCLUDED_LOAD_ARGS", "CsvSource"]
+__all__ = ["CsvSource"]
 
-TEXT_READ_EXCLUDED_LOAD_ARGS = frozenset({"keep_default_na", "na_filter", "na_values"})
+_TEXT_READ_EXCLUDED_LOAD_ARGS = frozenset({"keep_default_na", "na_filter", "na_values"})
 """The missing-value options of ``pd.read_csv``, dropped from the text read, which keeps every cell.
 
 The caller reads which cells count as missing from them; see ``dataset_profile.missing_text_values``.
@@ -119,20 +119,21 @@ class CsvSource:
     def read_text(self) -> pd.DataFrame:
         """Parse the file with every cell as the string written in it, including blanks and ``"N/A"``.
 
-        Options in ``TEXT_READ_EXCLUDED_LOAD_ARGS`` are dropped; separators,
-        encodings, and other parsing options still apply.
+        Options in ``_TEXT_READ_EXCLUDED_LOAD_ARGS`` are dropped; separators,
+        encodings, and other parsing options still apply. ``content`` is parsed, or pandas opens
+        ``location`` when no bytes were kept.
         """
-        args = {key: value for key, value in self.load_args.items() if key not in TEXT_READ_EXCLUDED_LOAD_ARGS}
-        return self._read_csv({**args, "dtype": str, "na_filter": False})
-
-    def _read_csv(self, load_args: Mapping[str, Any]) -> pd.DataFrame:
-        """Parse ``content``, or let pandas open ``location`` when no bytes were kept."""
+        args: dict[str, Any] = {
+            **{key: value for key, value in self.load_args.items() if key not in _TEXT_READ_EXCLUDED_LOAD_ARGS},
+            "dtype": str,
+            "na_filter": False,
+        }
         if self.content is None:
-            return pd.read_csv(self.location, **load_args)
-        args = {key: value for key, value in load_args.items() if key not in _LOCATION_ONLY_LOAD_ARGS}
-        compression = load_args.get("compression", "infer")
+            return pd.read_csv(self.location, **args)
+        compression = args.get("compression", "infer")
         if compression == "infer":
             compression = _infer_compression(self.location)
+        args = {key: value for key, value in args.items() if key not in _LOCATION_ONLY_LOAD_ARGS}
         return pd.read_csv(BytesIO(self.content), compression=compression, **args)
 
 
