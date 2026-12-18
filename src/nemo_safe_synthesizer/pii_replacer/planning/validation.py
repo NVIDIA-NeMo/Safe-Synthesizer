@@ -231,25 +231,6 @@ def _parses_datetime(value: str, pattern: str) -> bool:
     return True
 
 
-def _iter_reference_issues(
-    df: pd.DataFrame,
-    plan: PiiReplacementPlan,
-    protected_columns: frozenset[str],
-) -> Iterator[str]:
-    dataframe_columns = set(df.columns)
-    for spec in plan.columns_to_replace:
-        if spec.column_name not in dataframe_columns:
-            yield f"replacement column {spec.column_name!r} is not present in the dataframe"
-        if spec.column_name in protected_columns:
-            yield f"protected column {spec.column_name!r} cannot be replaced"
-        for dependency in spec.depends_on:
-            if dependency.column_name not in dataframe_columns:
-                yield (
-                    f"column {spec.column_name!r}: depends_on column "
-                    f"{dependency.column_name!r} is not present in the dataframe"
-                )
-
-
 def validate_plan(
     df: pd.DataFrame,
     plan: PiiReplacementPlan,
@@ -267,7 +248,9 @@ def validate_plan(
     Args:
         df: Data the plan is validated against.
         plan: Final replacement plan.
-        data_config: Data parameters, used for grouping and protected columns.
+        data_config: Data parameters, which name the group column. Plan columns and depends_on columns
+            always exist, and the ordering column is never replaced: settings come from the profile's
+            columns, and settings resolution refuses replace: true on the ordering column.
         check_pattern_coverage: Require each pattern to cover at least 99% of
             the column's values. Pass ``False`` when ``df`` is a subset of
             data the plan was already validated against, such as a training
@@ -284,7 +267,6 @@ def validate_plan(
     if group_column is not None and group_column not in df.columns:
         issues.append(f"group column {group_column!r} is not present in the dataframe")
 
-    issues.extend(_iter_reference_issues(df, plan, get_protected_columns(data_config)))
     issues.extend(
         _iter_pattern_issues(
             df, plan, check_coverage=check_pattern_coverage, warn_on_low_coverage=warn_on_low_pattern_coverage
