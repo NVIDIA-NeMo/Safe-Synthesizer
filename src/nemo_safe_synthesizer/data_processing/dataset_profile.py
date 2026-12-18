@@ -14,8 +14,8 @@ them by these names:
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
 
 Each step skips a field the user set in ``data.columns`` (see ``config.columns``), and
-``data_processing.column_settings`` combines the steps. The decisions are saved in ``data.columns``,
-from which ``read_saved_profile`` takes a saved run's entity types and flags.
+``data_processing.column_settings`` combines the steps. The decided profile is saved with the
+training split, from which ``read_saved_profile`` rebuilds it for a resumed run.
 
 This module holds value type detection (``read_columns``) and the column flags (``finalize_profile``).
 Rule-based classification is ``_rule_entity_type``, with one rule, for free text. Changes in #865.
@@ -225,7 +225,6 @@ class ColumnProfile(BaseModel):
     ``input_dtype``, ``from_text`` and ``holds_json``. Rule-based classification, LLM classification and column flags set
     ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``; until they run, those fields keep
     their defaults.
-    A profile rebuilt from a saved run (``read_saved_profile``) takes those from ``data.columns``.
     """
 
     name: str = Field(description="Column name.")
@@ -403,60 +402,38 @@ class DatasetProfile(BaseModel):
         }
 
     def stored_form(self) -> dict[bytes, bytes]:
-        """Return how the saved records are stored, as Parquet schema metadata for ``write_parquet``.
+        """Return the profile as Parquet schema metadata for ``write_parquet``, saved with the training split.
 
-        Saved with the training split: each column's value type, pattern, UTC offset,
-        input dtype and ``from_text``, and the missing texts. Entity types, flags and counts are
-        left out; see ``read_saved_profile``.
+        Every field is saved but each column's counts (``stats``) and ``holds_json``, which only
+        steps before the save read; see ``read_saved_profile``.
         """
-        stored = self.model_dump(
-            mode="json",
-            include={"columns": {"__all__": set(_STORED_COLUMN_FIELDS)}, "missing_text": True},
-        )
+        stored = self.model_dump(mode="json", exclude={"columns": {"__all__": {"stats", "holds_json"}}})
         return {PROFILE_METADATA_KEY: json.dumps(stored).encode()}
 
 
 PROFILE_METADATA_KEY = b"nemo_safe_synthesizer.dataset_profile"
 """Parquet schema metadata key under which ``DatasetProfile.stored_form`` is saved."""
 
-_STORED_COLUMN_FIELDS = ("name", "value_type", "pattern", "utc_offset", "input_dtype", "from_text")
-_FLAG_FIELDS = ("entity_type", "categorical", "replace", "evaluate_quality")
 
-
-def read_saved_profile(path: Path, settings: Mapping[str, ColumnSettings] | None = None) -> DatasetProfile | None:
+def read_saved_profile(path: Path) -> DatasetProfile | None:
     """Rebuild the dataset profile of a saved run from its training split.
 
-    The stored form saved in ``path``'s metadata gives how each column is stored. Entity types
-    and flags come from ``settings``, the run's resolved ``data.columns``; without it they keep
-    their defaults, for callers that read only how columns are stored. The profile has no counts,
-    which only classification reads, and that runs before a run is saved.
+    The profile is the one the run decided, entity types and flags included, as
+    ``DatasetProfile.stored_form`` saved it. It has no counts or ``holds_json``, which only
+    classification and the column flags read, and those run before a run is saved.
 
     Args:
         path: The run's ``training.parquet``.
-        settings: The run's resolved ``data.columns``, as its saved configuration holds them.
 
     Returns:
         The profile, or None when ``path`` is missing or holds no stored form.
-
-    Raises:
-        InternalError: If ``settings`` leaves a column's entity type or flag ``auto``, or lacks a column.
     """
     # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
     from .parquet_io import read_parquet_metadata
 
     if not path.exists() or (stored := read_parquet_metadata(path, PROFILE_METADATA_KEY)) is None:
         return None
-    profile = DatasetProfile.model_validate_json(stored)
-    if settings is None:
-        return profile
-    columns: list[ColumnProfile] = []
-    for column in profile.columns:
-        column_settings = settings.get(column.name)
-        flags = {name: getattr(column_settings, name, AUTO_STR) for name in _FLAG_FIELDS}
-        if unresolved := [name for name, value in flags.items() if value == AUTO_STR]:
-            raise InternalError(f"data.columns.{column.name} has no resolved {', '.join(unresolved)}")
-        columns.append(ColumnProfile.model_validate({**column.model_dump(), **flags}))
-    return profile.model_copy(update={"columns": columns})
+    return DatasetProfile.model_validate_json(stored)
 
 
 def missing_text_values(
