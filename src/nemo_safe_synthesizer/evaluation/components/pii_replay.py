@@ -90,8 +90,8 @@ class PIIReplay(Component):
         ``free_text`` column detection didn't scan is skipped: its whole values are notes, not PII.
 
         Args:
-            training: Every training row, of the columns ``synthetic`` also holds.
-            synthetic: Every synthetic row, of the same columns.
+            training: Every training row.
+            synthetic: Every synthetic row, holding every training column, as ``with_training_columns`` returns it.
             dataset_profile: The profile of every training column.
             column_statistics: PII detection's per-column results, or ``None`` when it didn't run.
             config: Pipeline configuration; ``data.locale`` decides how phone numbers without a

@@ -26,6 +26,7 @@ from nemo_safe_synthesizer.evaluation.components.component import Component
 from nemo_safe_synthesizer.evaluation.components.membership_inference_protection import MembershipInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import EvaluationScore
+from nemo_safe_synthesizer.evaluation.render import render_report
 from nemo_safe_synthesizer.evaluation.report_context import report_context
 from nemo_safe_synthesizer.evaluation.report_data import build_report_data, to_json_safe
 from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
@@ -181,13 +182,14 @@ def test_every_column_lists_its_profile_and_the_metrics_that_scored_it() -> None
     assert data.left_out_columns == []
 
 
-def test_columns_missing_from_the_synthetic_data_are_named_with_a_reason() -> None:
-    training = _frame(1).assign(notes="kept only in training")
+def test_columns_missing_from_the_synthetic_or_test_data_are_scored_as_all_blank() -> None:
+    notes = [f"note {i} about the order" for i in range(200)]
+    training = _frame(1).assign(notes=notes, flag="yes")
 
-    # PII Replay runs too, on the columns both copies hold.
-    report = MultimodalReport.from_dataframes(
+    # The synthetic data lacks flag, and the test data lacks both; PII Replay runs too.
+    report = profiled_report(
         training,
-        _frame(2),
+        _frame(2).assign(notes=notes),
         _frame(3, rows=50),
         config=SafeSynthesizerParameters(
             evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=True)
@@ -195,8 +197,27 @@ def test_columns_missing_from_the_synthetic_data_are_named_with_a_reason() -> No
     )
     data = build_report_data(report)
 
-    assert [(c.name, c.reason) for c in data.left_out_columns] == [("notes", "Not in the synthetic data")]
-    assert "notes" in report_context(data)["left_out_columns"][0].name
+    columns = {column.name: column for column in data.columns}
+    assert "Column Distribution Stability" in columns["flag"].scored_by
+    assert "Text Semantic Similarity" in columns["contact"].scored_by
+    assert data.left_out_columns == []
+
+
+def test_columns_left_out_by_column_sampling_are_named() -> None:
+    report = profiled_report(
+        _frame(1),
+        _frame(2),
+        config=SafeSynthesizerParameters(
+            evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, sqs_report_columns=2)
+        ),
+    )
+    data = build_report_data(report)
+
+    assert len(data.columns) == 2
+    assert sorted([*(column.name for column in data.columns), *data.left_out_columns]) == sorted(_frame(1).columns)
+    html = render_report(data)
+    assert html is not None
+    assert ", ".join(data.left_out_columns) in html
 
 
 def test_transform_columns_show_when_the_only_transformed_column_is_not_evaluated() -> None:

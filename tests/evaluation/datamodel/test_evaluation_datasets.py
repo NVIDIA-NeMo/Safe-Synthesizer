@@ -8,6 +8,7 @@ import pytest
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
+    with_training_columns,
 )
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_field import FieldType
 from nemo_safe_synthesizer.evaluation.statistics.stats import count_memorized_lines
@@ -93,13 +94,35 @@ def test_degenerate_input(fixture_synthetic_df_5k, fixture_test_df):
         )
 
 
-def test_column_intersection(fixture_training_df, fixture_synthetic_df, fixture_test_df):
+def test_a_training_column_the_synthetic_or_test_data_lacks_is_all_blank(
+    fixture_training_df, fixture_synthetic_df, fixture_test_df
+):
     fixture_training_df = fixture_training_df[["num", "num_cat"]]
     fixture_synthetic_df = fixture_synthetic_df[["num", "other"]]
     fixture_test_df = fixture_test_df[["num", "text"]]
     evaluation_datasets = profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df, fixture_test_df)
-    assert len(evaluation_datasets.evaluation_fields) == 1
-    assert evaluation_datasets.evaluation_fields[0].name == "num"
+
+    # As in generated data whose records leave a column out.
+    assert [f.name for f in evaluation_datasets.evaluation_fields] == ["num", "num_cat"]
+    assert evaluation_datasets.left_out_columns == []
+    assert list(evaluation_datasets.synthetic.columns) == ["num", "num_cat"]
+    assert evaluation_datasets.synthetic["num_cat"].isna().all()
+    assert evaluation_datasets.test is not None
+    assert list(evaluation_datasets.test.columns) == ["num", "num_cat"]
+    assert evaluation_datasets.test["num_cat"].isna().all()
+
+
+def test_with_training_columns_keeps_other_columns_after_the_training_ones():
+    # Such as a timestamp column time-series training added, which time-series metrics sort by.
+    training = pd.DataFrame({"value": [1.0, 2.0], "count": pd.array([1, 2], dtype="Int64")})
+    synthetic = pd.DataFrame({"elapsed_seconds": [0, 1], "value": [1.0, 2.0]})
+
+    synthetic = with_training_columns(synthetic, training)
+
+    assert list(synthetic.columns) == ["value", "count", "elapsed_seconds"]
+    # Blank in the training column's dtype, so a numeric column stays numeric.
+    assert synthetic["count"].dtype == "Int64"
+    assert synthetic["count"].isna().all()
 
 
 @pytest.mark.parametrize("target_column_count", [10, 3])
@@ -127,14 +150,6 @@ def test_empty_column_intersection(fixture_training_df, fixture_synthetic_df):
     fixture_synthetic_df = fixture_synthetic_df[["other", "text"]]
     with pytest.raises(ValueError):
         profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df)
-
-
-def test_empty_testdf_intersection(fixture_training_df, fixture_synthetic_df, fixture_test_df):
-    fixture_training_df = fixture_training_df[["num", "num_cat"]]
-    fixture_synthetic_df = fixture_synthetic_df[["num", "num_cat"]]
-    fixture_test_df = fixture_test_df[["other", "text"]]
-    with pytest.raises(ValueError):
-        profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df, fixture_test_df)
 
 
 def test_subsample_columns_keeps_holdout_in_sync_with_sampled_columns():

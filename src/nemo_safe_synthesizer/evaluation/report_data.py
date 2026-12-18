@@ -44,7 +44,6 @@ from ..config.evaluation_report_data import (
     EvaluationReportData,
     GroupSelection,
     GroupSimilarity,
-    LeftOutColumn,
     MembershipInferenceMetric,
     Metric,
     Metrics,
@@ -147,9 +146,7 @@ def build_report_data(report: MultimodalReport) -> EvaluationReportData:
         ),
         dataset=_maybe(_dataset_counts, _find(report, DatasetStatistics)),
         columns=_columns(distribution, datasets, _quality_components(report)) if distribution is not None else [],
-        left_out_columns=[
-            LeftOutColumn(name=name, reason=reason) for name, reason in datasets.left_out_columns.items()
-        ],
+        left_out_columns=datasets.left_out_columns,
         any_column_transformed=any(s.is_transformed for s in (datasets.column_statistics or {}).values()),
         differential_privacy=DifferentialPrivacySettings(
             enabled=dp_enabled,
@@ -460,7 +457,6 @@ def _autocorrelation_metric(component: AutocorrelationSimilarity) -> Autocorrela
                 AutocorrelationProfile.model_validate({"reason": None, **item}) for item in details.get("profiles", [])
             ],
             skipped=[SkippedComparison.model_validate(item) for item in details.get("skipped", [])[:SKIPPED_MAX_ROWS]],
-            excluded_columns=details.get("excluded_columns", []),
             groups_only_in_training_count=len(details.get("groups_only_in_training", [])),
             groups_only_in_synthetic_count=len(details.get("groups_only_in_synthetic", [])),
         ),
@@ -483,7 +479,6 @@ def window_membership_inference_metric(component: WindowGroupMIA) -> WindowMembe
         details=WindowMembershipInferenceDetails(
             evaluation_mode=details.get("evaluation_mode", WindowEvaluationMode.UNAVAILABLE),
             columns=details.get("columns", []),
-            excluded_columns=details.get("excluded_columns", []),
             window_size=details.get("window_size"),
             counts=WindowCounts.model_validate(counts) if counts is not None else None,
             exact_copy_rate=details.get("exact_copy_rate"),
