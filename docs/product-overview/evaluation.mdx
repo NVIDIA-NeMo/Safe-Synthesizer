@@ -54,7 +54,7 @@ The first three metrics apply to numeric and categorical columns; the last two a
 
 Each column gets one type. Generation and evaluation both use it, so a column's training and synthetic copies are always treated alike.
 
-- Categorical: the column has few distinct values for its size. With n non-blank values, it has at most √n distinct values. At most ∛n of them appear only once. A replaced column is never categorical. A column stored as pandas `category` in the input always is. Otherwise, unique identifiers, free text, and empty columns never are. Gender, ethnic background, state, and country columns always are. Generation uses only values seen in training. The metrics compare how often each value appears.
+- Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced or it's the time-series timestamp column. Otherwise, replaced columns, unique identifiers, free text, empty columns, and the time-series timestamp column never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - Numeric: other whole-number and decimal columns. The metrics compare histograms.
 - Free text: text columns whose entity type is `free_text`. The text metrics score them. *Changes in #867.*
 

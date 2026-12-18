@@ -587,6 +587,7 @@ def finalize_profile(
     profile: DatasetProfile,
     *,
     settings: Mapping[str, ColumnSettings] | None = None,
+    timestamp_column: str | None = None,
 ) -> DatasetProfile:
     """Decide each column's entity type and set its column flags: ``categorical`` and ``evaluate_quality``.
 
@@ -603,7 +604,10 @@ def finalize_profile(
     ``categorical`` is true when the input column was a pandas category, unless the column is
     replaced. Otherwise the first rule that matches wins, with ``n`` the number of non-blank values:
 
-    1. Replaced, ``unique_identifier``, ``free_text`` and EMPTY columns are never categorical.
+    1. Replaced, ``unique_identifier``, ``free_text`` and EMPTY columns, and the time-series
+       timestamp column, are never categorical. Timestamps repeat in every group of a time series,
+       and the timestamp column's ``min_value`` and ``max_value`` are where generation starts and
+       stops, which a categorical column can't have.
     2. ``gender``, ``ethnic_background``, ``state`` and ``country`` columns always are.
     3. A column with at most ``√n`` distinct values and at most ``∛n`` values that appear once is
        categorical. Blanks count neither as a value nor toward ``n``, so a mostly blank column of
@@ -622,6 +626,7 @@ def finalize_profile(
     Args:
         profile: The profile value type detection (``read_columns``) made of the data.
         settings: Column settings by column name; every field may be ``auto``.
+        timestamp_column: The time-series timestamp column (``DataParameters.timestamp_column``), if any.
 
     Returns:
         A copy of ``profile`` with the three fields decided for every column.
@@ -635,6 +640,8 @@ def finalize_profile(
         override = user.categorical if isinstance(user.categorical, bool) else None
         if override is None and isinstance(user.enum_values, list):
             override = True
+        if override is None and column.name == timestamp_column:
+            override = False
         is_categorical = _is_categorical(column, entity_type=entity_type, replace=replace, override=override)
         update: dict[str, object] = {"entity_type": entity_type, "categorical": is_categorical}
         if user.pattern != AUTO_STR:

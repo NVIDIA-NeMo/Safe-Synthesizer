@@ -420,14 +420,14 @@ column_classification:
 | `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime` or `empty`; a ZIP code with a leading zero stays `text` |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
 | `pattern` | Detected for dates and numbers; inferred for names and IDs | One field for every format: a strftime format for a `datetime` column (`"%m/%d/%Y"`), a Unicode (LDML) number pattern for an `integer` or `decimal` column (`"$#,##0.00"`), a name template (`"{Last}, {First}"`) or a character mask (`"PT-######"`); `null` for none |
-| `categorical` | From the entity type and the counts of distinct values | `true` makes generation keep to `enum_values` and evaluation compare each value's share |
+| `categorical` | From the entity type and the counts of distinct values; never for the time-series timestamp column | `true` makes generation keep to `enum_values` and evaluation compare each value's share; a categorical column takes no bounds |
 | `replace` | From the entity type: names and contact details are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` column that isn't categorical is an error, because no metric scores those yet |
 | `depends_on` | Chosen by LLM classification for a replaced column | Columns a replaced value must fit, listed on the replaced column |
 | `sampler_values` | Common spellings such as `F`/`M` are mapped, then the LLM maps the rest of a text column's values | On a column others depend on: the PII sampler's values each dataset value stands for |
 | `enum_values` | The training values of a categorical column | Every value generation may write; setting it makes the column categorical |
-| `min_value`, `max_value` | The training range | Bounds of an `integer`, `decimal` or `datetime` column; a date is written in the column's pattern or as ISO 8601, a column of times of day, such as `11:25:00`, takes times, and a two-digit year, as in `23.10.55`, reads 00 to 68 as 2000 to 2068, so a date bound on such a column must fall in 1969 to 2068 |
-| `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value | Length bounds of a `text` column |
+| `min_value`, `max_value` | The training range, or none for a categorical column | Bounds of an `integer`, `decimal` or `datetime` column that isn't categorical; a date is written in the column's pattern or as ISO 8601, a column of times of day, such as `11:25:00`, takes times, and a two-digit year, as in `23.10.55`, reads 00 to 68 as 2000 to 2068, so a date bound on such a column must fall in 1969 to 2068 |
+| `min_str_length`, `max_str_length` | 1.5 times shorter and longer than any training value, or none for a categorical column | Length bounds of a `text` column that isn't categorical |
 
 A column name the data lacks is an error. `null` on an allowed-value field
 removes that bound. LLM classification runs whether PII replacement is on or
@@ -452,6 +452,7 @@ type that doesn't fit the value type is handled as the table says.
 | `pattern` on a `text` column whose entity type takes none | Set an entity type that does, such as `unique_identifier` for an ID mask |
 | `depends_on` or `sampler_values` on an entity type that doesn't use them | Only names and emails depend on other columns; only gender, ethnicity, names and organizations condition them |
 | `min_value`/`max_value` on a `text` column, or string lengths on a non-`text` column | The bound doesn't apply to the value type |
+| `min_value`, `max_value` or string lengths on a categorical column, whether `categorical: true`, `enum_values` or inferred | A categorical column's values are its `enum_values`, so it takes no bounds; remove the bound, or set `categorical: false` |
 
 Each column with a PII entity type and `replace: false` gets a preflight
 warning, such as `doctor (full_name) is kept, not replaced`.
