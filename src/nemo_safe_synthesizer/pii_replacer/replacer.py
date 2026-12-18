@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING
 
+from ..config.columns import ValueType
 from ..config.data import DataParameters
 from ..config.inference_environment import InferenceEnvironment
 from ..config.replace_pii import (
@@ -18,6 +21,8 @@ from ..config.replace_pii import (
     ReplacePiiConfig,
 )
 from ..config.time_series import TimeSeriesParameters
+from ..data_processing.dataset_profile import write_numbers
+from ..data_processing.number_patterns import babel_locale
 from ..errors import InternalError
 from ..observability import get_logger
 from .planning import resolve_replacement_config
@@ -28,6 +33,8 @@ from .transform_result import DetectionResult, TransformResult
 
 if TYPE_CHECKING:
     import pandas as pd
+
+    from ..data_processing.dataset_profile import DatasetProfile
 
 __all__ = ["TabularPiiReplacer"]
 
@@ -64,11 +71,18 @@ class TabularPiiReplacer:
         data_config: DataParameters,
         time_series: TimeSeriesParameters | None = None,
         inference: InferenceEnvironment | None = None,
+        dataset_profile: DatasetProfile | None = None,
     ) -> None:
+        """Build a replacer.
+
+        ``dataset_profile`` gives the format of each formatted-number column, such as ``$#,##0.00``,
+        so find-and-replace also finds ``$1,234.50`` in free text where the column stores ``1234.5``.
+        """
         self._config = config
         self._data_config = data_config
         self._time_series = time_series
         self._inference = inference
+        self._dataset_profile = dataset_profile
 
     def replace(
         self,
@@ -171,7 +185,20 @@ class TabularPiiReplacer:
             capture_replacement_map=capture_replacement_map,
             find_and_replace=_find_and_replace_enabled(resolved_config, plan),
             locale=resolved_config.locale,
+            number_writers=self._number_writers(plan),
         )
+
+    def _number_writers(self, plan: PiiReplacementPlan) -> dict[str, Callable[[pd.Series], pd.Series]]:
+        """Return a writer for each planned column whose numbers have a pattern, such as ``$#,##0.00``."""
+        if self._dataset_profile is None:
+            return {}
+        writers: dict[str, Callable[[pd.Series], pd.Series]] = {}
+        locale = babel_locale(self._data_config.locale)
+        for spec in plan.columns_to_replace:
+            column = self._dataset_profile.get(spec.column_name)
+            if column is not None and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL) and column.pattern:
+                writers[spec.column_name] = partial(write_numbers, column=column, locale=locale)
+        return writers
 
     def _replacement_generator(self, sampler: PiiSamplerConfig, locale: str) -> ReplacementGenerator:
         # Imported here so loading the package does not load generator implementations.

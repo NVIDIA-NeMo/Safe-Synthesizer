@@ -611,6 +611,7 @@ class SafeSynthesizer(ConfigBuilder):
             resolved,
             data_config=config.data,
             time_series=config.time_series,
+            dataset_profile=self._dataset_profile,
         ).replace(dataframe)
         self._nss_config = config.model_copy(update={"replace_pii": result.resolved_config})
         self._replace_pii_config = result.resolved_config
@@ -622,11 +623,11 @@ class SafeSynthesizer(ConfigBuilder):
             # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
             output = self._input_frame.copy(deep=False)
             for name in _replaced_columns(result):
-                restored = restore_input_dtypes(typed[[name]], profile)[name]
+                restored = restore_input_dtypes(typed[[name]], profile, locale=self._data_locale())[name]
                 output[name] = restored.set_axis(output.index)
         else:
             # A CSV input: every column written with its saved format, as a CSV holds them.
-            output = format_for_output(typed, profile)
+            output = format_for_output(typed, profile, locale=self._data_locale())
 
         self._stage = RunStageEnum.SAVING
         if output_path is not None:
@@ -847,6 +848,7 @@ class SafeSynthesizer(ConfigBuilder):
                 self._nss_config.replace_pii,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
+                dataset_profile=self._dataset_profile,
             ).replace(original_training_df, check_pattern_coverage=False)
             self._training_df = self._typed_replacement(replacement_result, original_training_df)
             self._column_statistics = replacement_result.column_statistics
@@ -1126,8 +1128,14 @@ class SafeSynthesizer(ConfigBuilder):
         )
         if isinstance(self.results.synthetic_data, pd.DataFrame):
             # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
-            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._profile)
+            self.results.synthetic_data = restore_input_dtypes(
+                self.results.synthetic_data, self._profile, locale=self._data_locale()
+            )
         return self
+
+    def _data_locale(self) -> str | None:
+        """Return ``data.locale``, which picks the separators numbers are written with."""
+        return self._nss_config.data.locale if self._nss_config is not None else None
 
     def run(self, output_file: Path | str | None = None) -> None:
         """Run the full pipeline and save results.
@@ -1185,9 +1193,8 @@ class SafeSynthesizer(ConfigBuilder):
                 to ``workdir.output_file`` when ``None``.
         """
         self._stage = RunStageEnum.SAVING
-        if TYPE_CHECKING:
-            assert self.results is not None
-            assert isinstance(self.results.synthetic_data, pd.DataFrame)
+        if self.results is None:
+            raise InternalError("save_results needs evaluate() to have run first")
 
         workdir = self._workdir
         if workdir is None:
@@ -1201,9 +1208,12 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
-        # DATETIME columns with the input's date format.
-        format_for_output(self.results.synthetic_data, self._profile).to_csv(str(output_file), index=False)
+        # Written from the generated records in their value types, not results.synthetic_data, whose restored
+        # text such as "$1,234.50" can't be formatted again. DECIMAL columns are written with the input's
+        # decimal places, so 12.5 is written 12.50, and DATETIME columns with the input's date format.
+        format_for_output(self.generator.gen_results.df, self._profile, locale=self._data_locale()).to_csv(
+            str(output_file), index=False
+        )
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report
