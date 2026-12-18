@@ -857,11 +857,7 @@ def _column_statistics(
                 kept_name_part_count=detected.kept_name_part_count,
             )
             continue
-        non_missing = [
-            text
-            for value, text in zip(source.tolist(), format_datetimes(source, spec.pattern).astype(str), strict=True)
-            if not _has_nothing_to_replace(spec, value)
-        ]
+        non_missing = _original_texts(original, spec)
         changed = sum(
             not _equal_scalars(before, after)
             for before, after in zip(source.tolist(), transformed[spec.column_name].tolist())
