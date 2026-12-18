@@ -17,6 +17,7 @@ import pandas as pd
 
 from ..config.columns import ALLOWED_VALUE_FIELDS, ColumnSettings, ValueType
 from ..config.types import AUTO_STR
+from ..errors import InternalError
 from .dataset_profile import ColumnProfile, DatasetProfile, build_profile
 
 JSON_TYPES = {
@@ -82,9 +83,9 @@ def make_json_schema(
     The enum and bounds are the allowed values in ``settings`` (``data.columns``), where a run
     measured them on the training split (``column_settings.fill_allowed_values``): a list in
     ``enum_values`` is the enum, ``min_value`` and ``max_value`` bound a number column,
-    ``min_str_length`` and ``max_str_length`` a text column, and ``null`` drops the bound. Allowed
-    values left ``auto``, and columns ``settings`` lacks, such as time-series control columns, are
-    measured on ``df`` the same way (``computed_allowed_values``). A DATETIME column's bounds are
+    ``min_str_length`` and ``max_str_length`` a text column, and ``null`` drops the bound. Columns
+    ``settings`` lacks, such as time-series control columns, are measured on ``df`` the same way
+    (``computed_allowed_values``). A DATETIME column's bounds are
     dates, which generation checks against the column's pattern instead (see
     ``record_utils.DATETIME_BOUNDS_KEY``), so its text gets length bounds measured on ``df``.
 
@@ -93,7 +94,7 @@ def make_json_schema(
         profile: The job's dataset profile, which gives each column's value type and says which
             columns are categorical. Columns it lacks, or every column when it is None, are
             profiled from ``df``.
-        settings: The run's resolved ``data.columns``, by column name.
+        settings: The run's resolved ``data.columns``, by column name, with every allowed value filled in.
 
     Returns:
         A dictionary representing the JSON schema with ``type``, ``properties``,
@@ -105,7 +106,7 @@ def make_json_schema(
     settings = settings or {}
     for col, profiled in zip(df.columns, built.columns, strict=True):
         series = df[col]
-        allowed = _allowed_values(series, settings.get(str(col)), profiled)
+        allowed = _allowed_values(series, str(col), settings.get(str(col)), profiled)
         if isinstance(allowed["enum_values"], list):
             col_schema: dict = {"enum": list(allowed["enum_values"])}
         else:
@@ -118,21 +119,20 @@ def make_json_schema(
     return schema
 
 
-def _allowed_values(series: pd.Series, column: ColumnSettings | None, profiled: ColumnProfile) -> dict[str, object]:
-    """Return a column's allowed values: those ``column`` holds, measuring on ``series`` the ones left ``auto``."""
-    column = column or ColumnSettings()
-    held = {name: getattr(column, name) for name in ALLOWED_VALUE_FIELDS}
-    if all(value != AUTO_STR for value in held.values()):
-        return held
-    described = profiled.model_copy(
-        update={
-            name: getattr(column, name)
-            for name in ("value_type", "categorical", "pattern")
-            if getattr(column, name) != AUTO_STR
-        }
-    )
-    computed = computed_allowed_values(series, described)
-    return {name: computed[name] if value == AUTO_STR else value for name, value in held.items()}
+def _allowed_values(
+    series: pd.Series, name: str, column: ColumnSettings | None, profiled: ColumnProfile
+) -> dict[str, object]:
+    """Return a column's allowed values: those ``column`` holds, or, without settings, those measured on ``series``.
+
+    Raises:
+        InternalError: If ``column`` leaves an allowed value ``auto``, which ``fill_allowed_values`` measures first.
+    """
+    if column is None:
+        return computed_allowed_values(series, profiled)
+    held = {field: getattr(column, field) for field in ALLOWED_VALUE_FIELDS}
+    if unset := [field for field, value in held.items() if value == AUTO_STR]:
+        raise InternalError(f"data.columns.{name} leaves {', '.join(unset)} auto when the generation schema is built")
+    return held
 
 
 def _typed_schema(series: pd.Series, allowed: Mapping[str, object], value_type: ValueType) -> dict:
@@ -196,18 +196,7 @@ def computed_allowed_values(values: pd.Series, column: ColumnProfile) -> dict[st
 
 
 def _date_bounds(present: pd.Series, column: ColumnProfile) -> tuple[object, object]:
-    """Return a DATETIME column's earliest and latest values, written as ``_dates_as_text`` writes them.
-
-    Values held as text, as a column's values are once written for generation, are read with the pattern.
-    """
-    from .actions.dates import strptime_pattern
-
-    if pd.api.types.infer_dtype(present, skipna=True) == "string":
-        pattern = column.pattern
-        present = pd.to_datetime(present, format=strptime_pattern(pattern) if pattern else None, errors="coerce")
-        present = present.dropna()
-        if present.empty:
-            return None, None
+    """Return a DATETIME column's earliest and latest values, written as ``_dates_as_text`` writes them."""
     earliest, latest = _dates_as_text(pd.Series([present.min(), present.max()]), column)
     return earliest, latest
 

@@ -1081,8 +1081,14 @@ def _read_typed_column(
         text = column.format_datetimes(values) if column.value_type == ValueType.DATETIME else values
         # Through object first, since a nullable dtype such as Int64 would turn the strings back into numbers.
         text = text.astype(object).map(str, na_action="ignore").where(text.notna(), np.nan)
-        column = column.model_copy(update={"value_type": ValueType.TEXT, "pattern": None, "utc_offset": None})
-        return text, column.model_copy(update={"stats": _stats(text, ValueType.TEXT)})
+        return text, column.model_copy(
+            update={
+                "value_type": ValueType.TEXT,
+                "pattern": None,
+                "utc_offset": None,
+                "stats": _stats(text, ValueType.TEXT),
+            }
+        )
     raise ParameterError(
         f"data.columns.{name}.value_type is {wanted}, but the input stores the column as {series.dtype}, which "
         f"reads as {column.value_type}. Set value_type to {column.value_type} or text, or leave it auto"
@@ -1373,11 +1379,11 @@ def _classify_with_settings(
                 "column's pattern, such as '%d/%m/%Y'"
             )
         return ValueType.DATETIME, date_format, None
-    detected, detected_pattern = _classify_text(present, locale=locale)
+    detected, detected_pattern = _classify_text(distinct, locale=locale)
     numbers = None
     if detected == ValueType.TEXT:
         # The last rule before TEXT: formatted numbers such as $1,234.50 that one LDML pattern writes back.
-        numbers = detect_number_pattern(present.unique(), locale)
+        numbers = detect_number_pattern(distinct, locale)
         if numbers is not None:
             detected = ValueType.INTEGER if numbers.is_integer else ValueType.DECIMAL
             detected_pattern = numbers.pattern
@@ -1418,11 +1424,8 @@ def _check_number_pattern(pattern: str, *, where: str, locale: Locale | None) ->
         ) from exc
 
 
-def _classify_text(present: pd.Series, *, locale: Locale | None) -> tuple[ValueType, str | None]:
-    """Return the first value type whose rule every non-missing value meets, and the column's pattern."""
-    if present.empty:
-        return ValueType.EMPTY, None
-    distinct = pd.Series(present.unique(), dtype=object)
+def _classify_text(distinct: pd.Series, *, locale: Locale | None) -> tuple[ValueType, str | None]:
+    """Return the first value type whose rule every distinct non-missing value meets, and the column's pattern."""
     # A probe of the first distinct values rejects most non-number columns, such as names, without a full scan.
     probe = distinct.iloc[:RULE_PROBE_SIZE]
     if _is_integer_text(probe) and _is_integer_text(distinct):

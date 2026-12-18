@@ -71,9 +71,9 @@ class TabularPiiReplacer:
         ``dataset_profile`` gives the format of each formatted-number column, such as ``$#,##0.00``,
         so find-and-replace also finds ``$1,234.50`` in free text where the column stores ``1234.5``.
         """
-        if config.seed is None:
-            config = config.model_copy(update={"seed": secrets.randbits(63)})
-        self._config = config
+        self._seed = secrets.randbits(63) if config.seed is None else config.seed
+        # The result's resolved configuration holds the seed, so a drawn one reproduces the run.
+        self._config = config.model_copy(update={"seed": self._seed})
         self._plan = plan
         self._data_config = data_config
         self._dataset_profile = dataset_profile
@@ -125,8 +125,6 @@ class TabularPiiReplacer:
 
     def _executor(self, *, capture_replacement_map: bool = False) -> ReplacementExecutor:
         config, plan = self._config, self._plan
-        if config.seed is None:
-            raise InternalError("PII replacement configuration has no seed")
         locale = self._data_config.replacement_locale
         # Street-address columns also use the detector, to find the street inside a full address.
         free_text_detector = (
@@ -141,7 +139,7 @@ class TabularPiiReplacer:
             plan,
             self._replacement_generator(config.sampler, locale),
             group_column=self._data_config.group_training_examples_by,
-            base_seed=config.seed,
+            base_seed=self._seed,
             free_text_detector=free_text_detector,
             capture_replacement_map=capture_replacement_map,
             find_and_replace=_find_and_replace_enabled(config, plan, locale),

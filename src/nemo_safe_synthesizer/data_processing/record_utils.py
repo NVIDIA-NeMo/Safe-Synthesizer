@@ -52,8 +52,6 @@ def has_two_digit_year(pattern: str | None) -> bool:
     return pattern is not None and "%y" in pattern and "%Y" not in pattern
 
 
-"""The placeholder date ``strptime`` gives a value written with a time-only pattern."""
-
 DATETIME_BOUNDS_KEY = "x-nss-datetime-bounds"
 """Key of the validation schema that maps DATETIME columns to their earliest and latest allowed dates.
 

@@ -592,10 +592,14 @@ class SafeSynthesizer(ConfigBuilder):
         self.plan_columns(output_path=config_output_path)
         config = self._nss_config
         dataframe = self._data_source
-        if config is None or not isinstance(dataframe, pd.DataFrame) or self._replacement_plan is None:
-            raise InternalError("Column planning finished without a dataframe data source")
-        if config.replace_pii is None:
-            raise ParameterError("PII replacement is disabled; configure replace_pii before replacing")
+        if (
+            config is None
+            or config.replace_pii is None
+            or not isinstance(dataframe, pd.DataFrame)
+            or self._replacement_plan is None
+        ):
+            # replace_pii is resolved from the configuration checked above.
+            raise InternalError("Column planning finished without a dataframe data source or replace_pii")
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
