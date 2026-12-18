@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -22,7 +22,6 @@ from ...config.replace_pii import (
 )
 from ...data_processing.actions.dates import strftime_extra, strptime_extra
 from ...data_processing.character_masks import compile_character_mask, mask_capacity_shortfall
-from ...data_processing.dataset_profile import format_datetimes
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
 from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES
@@ -155,9 +154,8 @@ def _pattern_coverage(df: pd.DataFrame, spec: PiiColumnPlan) -> float | None:
     pattern = spec.pattern
     if pattern is None or spec.column_name not in df.columns:
         return None
-    # Blank strings are left unreplaced, so they do not count against the pattern. Datetimes are read as
-    # replacement reads them, written with the pattern.
-    values = [value for value in format_datetimes(df[spec.column_name].dropna(), pattern).astype(str) if value.strip()]
+    # Blank strings are left unreplaced, so they do not count against the pattern.
+    values = [value for value in df[spec.column_name].dropna().astype(str) if value.strip()]
     if not values:
         return None
     if ENTITY_BY_TYPE[spec.entity_type].pattern_syntax is PatternSyntax.STRFTIME:
@@ -198,21 +196,15 @@ def identifier_mask_capacity_issue(df: pd.DataFrame, spec: PiiColumnPlan) -> str
     )
 
 
-def _iter_pattern_issues(
-    df: pd.DataFrame, plan: PiiReplacementPlan, *, check_coverage: bool, warn_on_low_coverage: bool
-) -> Iterator[str]:
+def _iter_pattern_issues(df: pd.DataFrame, plan: PiiReplacementPlan, columns: Set[str]) -> Iterator[str]:
     for spec in plan.columns_to_replace:
+        if spec.column_name not in columns:
+            continue
         if (issue := column_pattern_syntax_issue(spec)) is not None:
             yield issue
             continue
-        coverage = _pattern_coverage(df, spec) if check_coverage else None
+        coverage = _pattern_coverage(df, spec)
         if coverage is None or coverage >= MIN_PATTERN_COVERAGE:
-            continue
-        if not warn_on_low_coverage:
-            yield (
-                f"column {spec.column_name!r}: pattern {spec.pattern!r} covers {coverage:.1%} of non-null values; "
-                f"at least {MIN_PATTERN_COVERAGE:.0%} is required"
-            )
             continue
         logger.user.warning(
             f"Column {spec.column_name!r}: pattern {spec.pattern!r} covers only {coverage:.1%} of non-null values. "
@@ -233,14 +225,16 @@ def validate_plan(
     plan: PiiReplacementPlan,
     *,
     data_config: DataParameters,
-    check_pattern_coverage: bool = True,
-    warn_on_low_pattern_coverage: bool = False,
+    check_patterns: Set[str],
 ) -> None:
-    """Validate the selected final plan against the dataframe and data configuration.
+    """Validate the final plan against the dataframe and data configuration.
 
-    This is the resolver's single dataframe-aware validation gate. Pydantic
-    model construction and LLM response parsing are separate, context-free
-    checks performed at their respective seams.
+    The pattern of each column in ``check_patterns`` must follow its entity's grammar; one that
+    covers fewer than ``MIN_PATTERN_COVERAGE`` of the column's non-blank values only logs a
+    warning, since values it doesn't fit still get replacements written in it. The resolver
+    passes the TEXT columns whose pattern the user set: every other pattern was checked where it
+    was made, a date or number pattern against every value at load, a character mask by
+    ``column_mask``, and an LLM proposal by the LLM's repair step.
 
     Args:
         df: Data the plan is validated against.
@@ -248,13 +242,7 @@ def validate_plan(
         data_config: Data parameters, which name the group column. Plan columns and depends_on columns
             always exist, and the ordering column is never replaced: settings come from the profile's
             columns, and settings resolution refuses replace: true on the ordering column.
-        check_pattern_coverage: Require each pattern to cover at least 99% of
-            the column's values. Pass ``False`` when ``df`` is a subset of
-            data the plan was already validated against, such as a training
-            split: a subset can fall just below the threshold although the
-            full input met it. Pattern syntax is checked either way.
-        warn_on_low_pattern_coverage: Log a warning instead of failing when a
-            pattern covers less than 99%, as for a plan the user supplied.
+        check_patterns: The plan columns whose pattern to check against ``df``.
     """
     issues: list[str] = []
     group_column = data_config.group_training_examples_by
@@ -264,11 +252,7 @@ def validate_plan(
     if group_column is not None and group_column not in df.columns:
         issues.append(f"group column {group_column!r} is not present in the dataframe")
 
-    issues.extend(
-        _iter_pattern_issues(
-            df, plan, check_coverage=check_pattern_coverage, warn_on_low_coverage=warn_on_low_pattern_coverage
-        )
-    )
+    issues.extend(_iter_pattern_issues(df, plan, check_patterns))
 
     if issues:
         details = "\n".join(f"  - {issue}" for issue in issues)

@@ -77,24 +77,22 @@ class PlanDiscoveryInput:
 
     ``profile`` describes every column: its value type, pattern and counts. LLM classification
     revises ``rule_classifications``, rule-based classification's answers, for the columns in
-    ``classify``, or every column when it is None; ``fixed_value_types`` names the columns whose
-    value type the user set. ``group_column`` is context for the whole table: a configured column
-    means replacements stay consistent within each group.
+    ``classify``; ``fixed_value_types`` names the columns whose value type the user set.
+    ``group_column`` is context for the whole table: a configured column means replacements stay
+    consistent within each group.
     """
 
     dataframe: pd.DataFrame
     profile: DatasetProfile
     group_column: str | None
     protected_columns: frozenset[str]
+    classify: frozenset[str]
     rule_classifications: Mapping[str, EntityType] = field(default_factory=dict)
-    classify: frozenset[str] | None = None
     fixed_value_types: frozenset[str] = frozenset()
 
     @property
     def columns_to_classify(self) -> tuple[ColumnProfile, ...]:
-        """The profiles of the columns LLM classification revises, every column when ``classify`` is None."""
-        if self.classify is None:
-            return tuple(self.profile.columns)
+        """The profiles of the columns LLM classification revises, in profile order."""
         return tuple(column for column in self.profile.columns if column.name in self.classify)
 
     def allowed_entity_types(self, column: ColumnProfile) -> frozenset[EntityType]:
@@ -117,10 +115,9 @@ class PlanCompletion:
 
     dataframe: pd.DataFrame
     plan: PiiReplacementPlan
-    entity_types: Mapping[str, EntityType]
-    """Every column's resolved entity type, which gives the dependency candidates."""
     profile: DatasetProfile
-    """The dataset profile, which describes the columns in ``propose_patterns``."""
+    """The profile with every column's resolved entity type, which gives the dependency sources, and the evidence
+    for the columns in ``propose_patterns``."""
     propose_patterns: frozenset[str] = frozenset()
     select_dependencies: frozenset[str] = frozenset()
 
@@ -182,7 +179,6 @@ def resolve_columns(
     enhancer: PlanEnhancer | None = None,
     mapping_discoverer: DependencyMappingDiscoverer | None = None,
     sampler_value_catalog: Mapping[EntityType, tuple[str, ...]] | None = None,
-    check_pattern_coverage: bool = True,
     inference: InferenceEnvironment | None = None,
 ) -> ResolvedColumns:
     """Resolve every column's settings from ``data.columns``, classification and the data.
@@ -212,8 +208,8 @@ def resolve_columns(
        replacement on, selects the dependencies of the replaced columns whose ``depends_on`` is
        ``auto``. The settings take the patterns and dependencies the plan ends with.
     4. With PII replacement on, an INTEGER gender or ethnic_background column must have the
-       ``sampler_values`` the user set, before any mapping is asked for. Then the plan is checked
-       against the data, the sampler is chosen
+       ``sampler_values`` the user set, before any mapping is asked for. Then each pattern the user
+       set on a TEXT column is checked against the data (``validate_plan``), the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` gets
        built-in entries for common spellings, keeping any entry the user set for the same value,
@@ -235,14 +231,13 @@ def resolve_columns(
         enhancer: LLM classification seam; defaults to the LLM ``column_classification`` configures.
         mapping_discoverer: Value-mapping seam; defaults to the same LLM.
         sampler_value_catalog: Sampler values per entity type; loaded from the sampler when omitted.
-        check_pattern_coverage: Require each pattern to cover at least 99% of ``df``'s values.
         inference: Inference settings passed in code, in place of the ``NSS_INFERENCE_*`` variables.
 
     Raises:
         ParameterError: If ``data.columns`` names a column the data lacks, settings break a banned
-            combination, the plan doesn't fit the data, an INTEGER gender or ethnic_background column
-            leaves ``sampler_values`` ``auto`` with PII replacement on, or a conditioning value has no
-            sampler match.
+            combination, a pattern the user set on a TEXT column breaks its grammar, an INTEGER
+            gender or ethnic_background column leaves ``sampler_values`` ``auto`` with PII
+            replacement on, or a conditioning value has no sampler match.
     """
     data_config = config.data
     user = data_config.columns
@@ -346,8 +341,11 @@ def resolve_columns(
             df,
             plan,
             data_config=data_config,
-            check_pattern_coverage=check_pattern_coverage,
-            warn_on_low_pattern_coverage=True,
+            check_patterns={
+                name
+                for name, column in user.items()
+                if column.pattern not in (AUTO_STR, None) and settings[name].value_type == ValueType.TEXT
+            },
         )
         locale = data_config.replacement_locale
         replace_pii, sampler_name = _with_available_sampler(replace_pii, locale, plan)
@@ -447,7 +445,6 @@ def _plan_completion(
     return PlanCompletion(
         dataframe=df,
         plan=plan,
-        entity_types={name: EntityType(cast(str, column.entity_type)) for name, column in settings.items()},
         profile=profile,
         propose_patterns=propose,
         select_dependencies=select,
