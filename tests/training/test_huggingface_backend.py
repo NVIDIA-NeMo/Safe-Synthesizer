@@ -863,7 +863,6 @@ def test_resolved_timestamps_are_saved_with_the_model(backend):
     )
 
     backend._process_timeseries(data)
-    backend._save_resolved_timeseries_settings()
 
     metadata = backend.model_metadata.timeseries_metadata
     assert metadata is not None

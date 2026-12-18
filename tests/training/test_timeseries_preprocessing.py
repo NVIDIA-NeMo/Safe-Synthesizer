@@ -22,16 +22,18 @@ def test_process_timeseries_data_adds_pseudo_group_and_elapsed_timestamp():
         rope_scaling_factor=1,
     )
 
-    df_result, result_config, _ = process_timeseries_data(df.copy(), config)
+    df_result, result_config, metadata = process_timeseries_data(df.copy(), config)
+
+    assert metadata is not None
 
     assert PSEUDO_GROUP_COLUMN in df_result.columns
     assert result_config.data.group_training_examples_by == PSEUDO_GROUP_COLUMN
     assert result_config.data.order_training_examples_by == "elapsed_seconds"
     assert result_config.data.timestamp_column == "elapsed_seconds"
-    assert result_config.data.timestamp_format == "elapsed_seconds"
+    assert metadata.timestamp_format == "elapsed_seconds"
     assert result_config.data.timestamp_interval_seconds == 60
-    assert result_config.data.start_timestamp == "0"
-    assert result_config.data.stop_timestamp == "120"
+    assert metadata.start_timestamp == "0"
+    assert metadata.stop_timestamp == "120"
     assert list(df_result["elapsed_seconds"]) == [0, 60, 120]
     assert df_result[PSEUDO_GROUP_COLUMN].nunique() == 1
     assert list(df_result.columns) == [PSEUDO_GROUP_COLUMN, "elapsed_seconds", "value"]
@@ -54,12 +56,13 @@ def test_process_timeseries_data_reads_the_timestamp_format_from_the_column_patt
         rope_scaling_factor=1,
     )
 
-    _, result_config, _ = process_timeseries_data(df.copy(), config)
+    _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-    time_series = result_config.data
-    assert time_series.timestamp_format == "%d/%m/%Y"
-    assert time_series.start_timestamp == "03/04/2024"
-    assert time_series.stop_timestamp == "04/04/2024"
+    assert metadata is not None
+
+    assert metadata.timestamp_format == "%d/%m/%Y"
+    assert metadata.start_timestamp == "03/04/2024"
+    assert metadata.stop_timestamp == "04/04/2024"
 
 
 def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
@@ -73,9 +76,11 @@ def test_process_timeseries_data_reads_and_writes_an_unpadded_pattern():
         rope_scaling_factor=1,
     )
 
-    result, result_config, _ = process_timeseries_data(df.copy(), config)
+    result, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-    assert result_config.data.timestamp_format == "%-m/%-d/%Y"
+    assert metadata is not None
+
+    assert metadata.timestamp_format == "%-m/%-d/%Y"
     assert result["ts"].tolist() == ["1/2/2024", "1/3/2024"]
 
 
@@ -90,10 +95,12 @@ def test_process_timeseries_data_takes_range_bounds_the_user_moved():
         rope_scaling_factor=1,
     )
 
-    _, result_config, _ = process_timeseries_data(df.copy(), config)
+    _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-    assert result_config.data.start_timestamp == "0"
-    assert result_config.data.stop_timestamp == "300"
+    assert metadata is not None
+
+    assert metadata.start_timestamp == "0"
+    assert metadata.stop_timestamp == "300"
 
 
 def test_process_timeseries_data_writes_a_moved_date_bound_in_the_pattern():
@@ -107,9 +114,11 @@ def test_process_timeseries_data_writes_a_moved_date_bound_in_the_pattern():
         rope_scaling_factor=1,
     )
 
-    _, result_config, _ = process_timeseries_data(df.copy(), config)
+    _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-    assert result_config.data.stop_timestamp == "30/04/2024"
+    assert metadata is not None
+
+    assert metadata.stop_timestamp == "30/04/2024"
 
 
 def test_process_timeseries_data_preserves_existing_group_column():
@@ -209,9 +218,11 @@ class TestProcessTimeseriesElapsedSecondsDetection:
             group_training_examples_by="group",
         )
 
-        result_df, result_config, _ = process_timeseries_data(df.copy(), config)
+        result_df, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-        assert result_config.data.timestamp_format == "elapsed_seconds"
+        assert metadata is not None
+
+        assert metadata.timestamp_format == "elapsed_seconds"
         assert list(result_df["ts"]) == expected_values
 
     @pytest.mark.parametrize(
@@ -263,22 +274,24 @@ class TestProcessTimeseriesElapsedSecondsDetection:
         """The timestamp column's value type and pattern in data.columns decide the format."""
         df = pd.DataFrame({"group": ["A", "A", "A"], "ts": ts_values, "value": [1, 2, 3]})
         config = self._make_config(order_training_examples_by="ts", columns=columns, group_training_examples_by="group")
-        assert config.data.timestamp_format is None
 
-        _, result_config, _ = process_timeseries_data(df.copy(), config)
+        _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-        is_elapsed = result_config.data.timestamp_format == "elapsed_seconds"
+        assert metadata is not None
+
+        is_elapsed = metadata.timestamp_format == "elapsed_seconds"
         assert is_elapsed is expected_format_is_elapsed
 
     def test_integer_timestamp_is_elapsed_without_group(self):
         """An integer timestamp column holds elapsed seconds when no group_by column is set (pseudo-group path)."""
         df = pd.DataFrame({"ts": [0, 10, 20], "value": [1, 2, 3]})
         config = self._make_config(order_training_examples_by="ts", columns={"ts": {"value_type": "integer"}})
-        assert config.data.timestamp_format is None
 
-        _, result_config, _ = process_timeseries_data(df.copy(), config)
+        _, result_config, metadata = process_timeseries_data(df.copy(), config)
 
-        assert result_config.data.timestamp_format == "elapsed_seconds"
+        assert metadata is not None
+
+        assert metadata.timestamp_format == "elapsed_seconds"
 
     def test_unresolved_timestamp_settings_are_an_internal_error(self):
         """Columns are resolved before time-series validation, so the format is never guessed."""

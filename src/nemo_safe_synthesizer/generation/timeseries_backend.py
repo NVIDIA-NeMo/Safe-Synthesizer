@@ -58,8 +58,9 @@ class _ResolvedTimeseriesSettings:
         data_config = config.data
         timestamp_column = data_config.timestamp_column
         group_column = config.data.group_training_examples_by
-        timestamp_format, start_timestamp, stop_timestamp = metadata.resolved_timestamps(config)
-        if timestamp_column is None or group_column is None or start_timestamp is None:
+        saved = metadata.timeseries_metadata
+        start_timestamp = saved.start_timestamp if saved is not None else None
+        if saved is None or timestamp_column is None or group_column is None or start_timestamp is None:
             missing = [
                 name
                 for name, value in (
@@ -77,10 +78,10 @@ class _ResolvedTimeseriesSettings:
             timestamp_column=timestamp_column,
             group_column=group_column,
             start_timestamp=start_timestamp,
-            stop_timestamp=stop_timestamp,
+            stop_timestamp=saved.stop_timestamp,
             timestamp_interval_seconds=data_config.timestamp_interval_seconds,
-            timestamp_format=timestamp_format or "",
-            timeseries_metadata=metadata.timeseries_metadata,
+            timestamp_format=saved.timestamp_format or "",
+            timeseries_metadata=saved,
         )
 
 

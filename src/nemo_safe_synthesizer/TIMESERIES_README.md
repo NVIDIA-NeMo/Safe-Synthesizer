@@ -65,9 +65,9 @@ time-series fields:
   measures them on the training split, which gives every group's common first and last timestamp;
   a user value that moves the range sets where generation starts or stops.
 
-Training preprocessing resolves these into `DataParameters.timestamp_format`,
-`start_timestamp` and `stop_timestamp`, runtime properties that are never configured or saved,
-and keeps them in the model's `TimeseriesMetadata`, which generation reads on resume.
+Training preprocessing resolves these into the model's `TimeseriesMetadata`
+(`timestamp_format`, `start_timestamp` and `stop_timestamp`), which generation reads; they
+are never configuration.
 
 Validation Rules:
 - When `is_timeseries=True`, at least one of `order_training_examples_by` or `timestamp_interval_seconds` must be provided.
@@ -108,7 +108,7 @@ preprocessing.
 The resolved representation is persisted as internal `TimeseriesMetadata`
 (defined in `llm/metadata.py`) on the trained model's
 `ModelMetadata.timeseries_metadata`. It always records the original source
-column order. For flexible routing, its nested `FlexibleTimeseriesMetadata`
+column order and the resolved timestamp format, start and stop. For flexible routing, its nested `FlexibleTimeseriesMetadata`
 holds the control-column names, record cap, and source timestamp column,
 format, and asserted interval; `use_flexible_timeseries` reports which route
 was selected. None of these are user-configurable time-series parameters.
