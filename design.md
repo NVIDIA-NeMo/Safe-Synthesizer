@@ -83,7 +83,6 @@ graph TB
     end
 
     subgraph "Supporting Modules"
-        Artifacts[Artifacts System<br/>Analyzers & Metadata]
         LLMUtils[LLM Utilities<br/>Model Management]
         Privacy[Privacy Module<br/>DP Transformers]
         Records[Records System<br/>JSON/Fragment]
@@ -141,7 +140,6 @@ graph TB
     TrainingBackend -.-> Privacy
     DataActions -.-> Records
     Evaluator -.-> Stats
-    DataActions -.-> Artifacts
     TrainingBackend -.-> Observability
     GenBackend -.-> Observability
     Evaluator -.-> Observability
@@ -307,12 +305,6 @@ Path: `src/nemo_safe_synthesizer/evaluation/`
 - `[Opacus](https://opacus.ai/)DPTrainer`: Integration with Opacus for DP-SGD
 - Privacy Arguments: DP hyperparameters
 - Custom Layers: DP-compatible layers
-
-#### Artifacts (`artifacts/`)
-
-- Analyzers: Data quality checks and field analysis
-- Metadata: Dataset metadata management
-- Manifest: Artifact tracking
 
 #### Records System (`data_processing/records/`)
 

@@ -13,6 +13,9 @@ them by these names:
 - LLM classification: sets ``entity_type`` with an LLM.
 - Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
 
+This module holds value type detection (``read_columns``) and the column flags (``finalize_profile``).
+Rule-based classification is ``_rule_entity_type``, with one rule, for free text. Changes in #865.
+
 Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
 (``CsvSource.read_text``), and each column is converted on its own. Spaces around a number or
 date are ignored. The first rule that matches wins:
@@ -78,6 +81,7 @@ import sys
 import warnings
 from collections.abc import Collection, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -89,7 +93,7 @@ from pydantic import BaseModel, Field
 
 from ..config.columns import ValueType
 from ..config.replace_pii import EntityType
-from ..errors import DataError, ParameterError
+from ..errors import DataError, InternalError, ParameterError
 from ..observability import get_logger
 from .actions.dates import (
     maybe_d_str_to_fmt_multiple,
@@ -100,6 +104,9 @@ from .actions.dates import (
 )
 from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, detect_number_pattern, format_numbers
 from .record_utils import DATETIME_MAX, DATETIME_MIN, INT64_MAX, INT64_MIN
+
+if TYPE_CHECKING:
+    from ..config.replace_pii import PiiReplacementPlan
 
 __all__ = [
     "DEFAULT_MISSING_TEXT",
@@ -113,10 +120,12 @@ __all__ = [
     "convert_replaced_columns",
     "converts_text",
     "datetimes_to_text",
+    "finalize_profile",
     "format_datetimes",
     "format_for_output",
     "is_month_first",
     "missing_text_values",
+    "quality_skip_reason",
     "read_columns",
     "read_saved_profile",
     "restore_input_dtypes",
@@ -138,6 +147,31 @@ DEFAULT_MISSING_TEXT = frozenset(
     }
 )  # fmt: skip
 """Cell texts ``pd.read_csv`` reads as missing by default, besides the empty cell."""
+
+FREE_TEXT_MIN_MEAN_SPACES = 2
+"""Rule-based classification: a TEXT column whose values average more spaces than this is free text."""
+
+ALWAYS_CATEGORICAL_ENTITY_TYPES = frozenset(
+    {EntityType.GENDER, EntityType.ETHNIC_BACKGROUND, EntityType.STATE, EntityType.COUNTRY}
+)
+"""Entity types that are categorical whatever their counts, unless the column is replaced."""
+
+NEVER_CATEGORICAL_ENTITY_TYPES = frozenset({EntityType.UNIQUE_IDENTIFIER, EntityType.FREE_TEXT})
+"""Entity types that are never categorical, whatever their counts."""
+
+IDENTIFIER_ENTITY_TYPES = frozenset(
+    {
+        EntityType.UNIQUE_IDENTIFIER,
+        EntityType.PHONE_NUMBER,
+        EntityType.NATIONAL_ID,
+        EntityType.CREDIT_DEBIT_CARD,
+        EntityType.API_KEY,
+        EntityType.IPV4,
+        EntityType.IPV6,
+        EntityType.DATE_OF_BIRTH,
+    }
+)
+"""Identifier-like entity types, which the quality metrics never score, whatever the value type."""
 
 _INTEGER_RE = r"-?(?:0|[1-9][0-9]*)"
 _DECIMAL_RE = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
@@ -507,13 +541,64 @@ def read_columns(
     return result, DatasetProfile(columns=types, missing_text=missing if from_text else MissingText())
 
 
+def finalize_profile(
+    profile: DatasetProfile,
+    *,
+    plan: PiiReplacementPlan | None = None,
+) -> DatasetProfile:
+    """Decide each column's entity type and set its column flags: ``categorical``, ``replace`` and ``evaluate_quality``.
+
+    Entity types come from the PII replacement plan: each column it replaces and each column those
+    depend on. Every other column, or every column when there is no plan, gets its entity type
+    from rule-based classification (``_rule_entity_type``): a TEXT column whose values average
+    more than 2 spaces is ``free_text``, and a column no rule matches is ``other``.
+
+    A column is replaced when the plan lists it in ``columns_to_replace``, free text included.
+
+    ``categorical`` is true when the input column was a pandas category, unless the column is
+    replaced. Otherwise the first rule that matches wins, with ``n`` the number of non-blank values:
+
+    1. Replaced, ``unique_identifier``, ``free_text`` and EMPTY columns are never categorical.
+    2. ``gender``, ``ethnic_background``, ``state`` and ``country`` columns always are.
+    3. A column with at most ``√n`` distinct values and at most ``∛n`` values that appear once is
+       categorical. Blanks count neither as a value nor toward ``n``, so a mostly blank column of
+       one-off amounts isn't categorical.
+
+    The decisions read only the profile, which holds no data values.
+
+    ``evaluate_quality`` is false for EMPTY columns, JSON columns (``holds_json``) that aren't
+    categorical, identifier-like columns (see ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are
+    neither categorical nor free text, and DATETIME columns that aren't categorical; true
+    otherwise. Replacement plays no part (see ``quality_skip_reason``).
+    The TEXT rule changes in #867.
+
+    Args:
+        profile: The profile value type detection (``read_columns``) made of the data.
+        plan: The resolved PII replacement plan, or None when PII replacement is off.
+
+    Returns:
+        A copy of ``profile`` with the four fields decided for every column.
+    """
+    planned_types, replaced = _plan_entity_types(plan)
+    columns = []
+    for column in profile.columns:
+        entity_type = planned_types.get(column.name) or _rule_entity_type(column)
+        replace = column.name in replaced
+        is_categorical = _is_categorical(column, entity_type=entity_type, replace=replace, override=None)
+        decided = column.model_copy(
+            update={"entity_type": entity_type, "replace": replace, "categorical": is_categorical}
+        )
+        columns.append(decided.model_copy(update={"evaluate_quality": quality_skip_reason(decided) is None}))
+    return profile.model_copy(update={"columns": columns})
+
+
 def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tuple[pd.DataFrame, DatasetProfile]:
     """Return ``df`` with the text columns ``profile`` lacks converted, and a profile of every column.
 
     Columns ``profile`` lacks, or every column when there is no profile, get value type detection
-    (``read_columns``). Text columns are read with the text rules, so a column of numbers
-    written as text is INTEGER or DECIMAL. Used when evaluation or training runs on DataFrames
-    outside a full job, or on columns added after load.
+    (``read_columns``) and column flags (``finalize_profile``). Text columns are read with the
+    text rules, so a column of numbers written as text is INTEGER or DECIMAL. Used when
+    evaluation or training runs on DataFrames outside a full job, or on columns added after load.
 
     Args:
         df: The data to profile.
@@ -529,7 +614,8 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
     built = DatasetProfile(columns=[])
     result = df
     if missing:
-        converted, built = read_columns(df[missing], from_text=False)
+        converted, read = read_columns(df[missing], from_text=False)
+        built = finalize_profile(read)
         result = df.copy(deep=False)
         for name in missing:
             if converts_text(built[str(name)]):
@@ -548,6 +634,76 @@ def converts_text(column: ColumnProfile) -> bool:
     values are compared as its type. Other columns' values already fit their type, or stay text.
     """
     return column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL, ValueType.DATETIME)
+
+
+def _plan_entity_types(plan: PiiReplacementPlan | None) -> tuple[dict[str, EntityType], set[str]]:
+    """Return the entity type the plan gives each column it names, and the columns it replaces."""
+    if plan is None:
+        return {}, set()
+    entity_types: dict[str, EntityType] = {}
+    for spec in plan.columns_to_replace:
+        entity_types[spec.column_name] = spec.entity_type
+    for spec in plan.columns_to_replace:
+        for dependency in spec.depends_on:
+            if dependency.entity_type is not None:
+                entity_types.setdefault(dependency.column_name, dependency.entity_type)
+    return entity_types, {spec.column_name for spec in plan.columns_to_replace}
+
+
+def _rule_entity_type(column: ColumnProfile) -> EntityType:
+    """Return a column's entity type from rule-based classification, or ``other`` when no rule matches.
+
+    Used for the columns the PII plan doesn't name: a TEXT column whose values average more than
+    2 spaces is free text, and any other column is ``other``. Changes in #865.
+    """
+    if column.stats is None:
+        raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
+    if column.value_type == ValueType.TEXT and column.stats.mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
+        return EntityType.FREE_TEXT
+    return EntityType.OTHER
+
+
+def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: bool, override: bool | None) -> bool:
+    """Return whether a column is categorical; see ``finalize_profile`` for the rules."""
+    if replace:
+        return False
+    if override is not None:
+        return override
+    if column.input_dtype == "category":
+        return True
+    if column.value_type == ValueType.EMPTY or entity_type in NEVER_CATEGORICAL_ENTITY_TYPES:
+        return False
+    if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
+        return True
+    stats = column.stats
+    if stats is None:
+        raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
+    filled = stats.non_null_count
+    # Whole-number powers, because float roots round down: 64 ** (1 / 3) is 3.9999999999999996.
+    return stats.unique_count**2 <= filled and stats.singleton_count**3 <= filled
+
+
+def quality_skip_reason(column: ColumnProfile) -> str | None:
+    """Return why the quality metrics don't score a column by default, or ``None`` when they do.
+
+    ``finalize_profile`` sets ``evaluate_quality`` to whether this returns ``None``. The first rule
+    that matches gives the reason: EMPTY columns, JSON columns (``holds_json``) that aren't
+    categorical, identifier-like columns (see ``IDENTIFIER_ENTITY_TYPES``), TEXT columns that are
+    neither categorical nor free text, and DATETIME columns that aren't categorical. Replacement
+    plays no part.
+    The TEXT rule changes in #867.
+    """
+    if column.value_type == ValueType.EMPTY:
+        return "Every value is missing"
+    if column.holds_json and not column.categorical:
+        return "Holds JSON"
+    if column.entity_type in IDENTIFIER_ENTITY_TYPES:
+        return f"Identifier-like entity type: {column.entity_type.value}"
+    if column.value_type == ValueType.TEXT and not (column.categorical or column.entity_type == EntityType.FREE_TEXT):
+        return "Text that is neither categorical nor free text"
+    if column.value_type == ValueType.DATETIME and not column.categorical:
+        return "Dates aren't scored unless the column is categorical"
+    return None
 
 
 def apply_value_types(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFrame:

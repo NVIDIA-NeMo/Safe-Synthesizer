@@ -456,8 +456,13 @@ def fixture_mock_processor_without_valid_records():
 
 @pytest.fixture
 def fixture_lmsys_chat_non_english_dataset(stub_datasets_dir) -> pd.DataFrame:
-    """LMSYS chat sample with non-English conversations."""
-    return load_test_dataframe("lmsys_chat_non_english_sample.jsonl", stub_datasets_dir)
+    """LMSYS chat sample with non-English conversations, with its lists and dicts as JSON text, as a job stores them."""
+    from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
+
+    stored, _ = read_columns(
+        load_test_dataframe("lmsys_chat_non_english_sample.jsonl", stub_datasets_dir), from_text=False
+    )
+    return stored
 
 
 @pytest.fixture

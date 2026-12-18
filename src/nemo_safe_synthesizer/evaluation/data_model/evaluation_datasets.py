@@ -9,10 +9,9 @@ from typing import Self
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ...artifacts.analyzers.field_features import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT, DEFAULT_SQS_REPORT_COLUMNS
 from ...data_processing.dataset_profile import DatasetProfile, apply_value_types, build_profile, format_datetimes
-from ...evaluation.data_model.evaluation_field import EvaluationField
+from ...evaluation.data_model.evaluation_field import EvaluationField, FieldType, field_type
 from ...evaluation.statistics import stats
 from ...observability import get_logger
 from ...pii_replacer.transform_result import ColumnStatistics
@@ -24,7 +23,9 @@ class EvaluationDatasets(BaseModel):
     """Training, synthetic, and optionally test dataframes prepared for evaluation.
 
     On construction the validator computes per-column ``EvaluationField``
-    instances, counts memorized lines, and records dataset dimensions.
+    instances, counts memorized lines, and records dataset dimensions. Each
+    column's type comes from ``dataset_profile``, never from its values, so
+    the training and synthetic copies of a column are always treated alike.
     Use ``from_dataframes`` to build an instance with optional column/row
     subsampling.
     """
@@ -67,41 +68,21 @@ class EvaluationDatasets(BaseModel):
         if df.empty:
             raise ValueError(f"{df_name} is empty!")
 
-    def get_columns_of_type(self, types: set[FieldType], based_on: str = "training") -> list[str]:
-        """Return column names whose ``FieldType`` is in ``types``.
+    def get_columns_of_type(self, types: set[FieldType]) -> list[str]:
+        """Return the names of columns whose ``FieldType`` is in ``types``, in training column order."""
+        return [f.name for f in self.evaluation_fields if f.training_field_features.type in types]
 
-        Args:
-            types: Set of ``FieldType`` values to match.
-            based_on: Which dataframe's field features to inspect --
-                ``"training"``, ``"synthetic"``, or ``"both"`` (intersection).
+    def get_tabular_columns(self) -> list[str]:
+        """Return columns that are categorical or numeric."""
+        return self.get_columns_of_type({FieldType.CATEGORICAL, FieldType.NUMERIC})
 
-        Returns:
-            List of matching column names.
-        """
-        if based_on == "training":
-            return [f.name for f in self.evaluation_fields if f.training_field_features.type in types]
-        elif based_on == "synthetic":
-            return [f.name for f in self.evaluation_fields if f.synthetic_field_features.type in types]
-        elif based_on == "both":
-            return [
-                f.name
-                for f in self.evaluation_fields
-                if f.training_field_features.type in types and f.synthetic_field_features.type in types
-            ]
-        else:
-            return []
+    def get_nominal_columns(self) -> list[str]:
+        """Return categorical columns."""
+        return self.get_columns_of_type({FieldType.CATEGORICAL})
 
-    def get_tabular_columns(self, based_on: str = "training") -> list[str]:
-        """Return columns classified as binary, categorical, or numeric."""
-        return self.get_columns_of_type({FieldType.BINARY, FieldType.CATEGORICAL, FieldType.NUMERIC}, based_on)
-
-    def get_nominal_columns(self, based_on: str = "training") -> list[str]:
-        """Return columns classified as binary or categorical."""
-        return self.get_columns_of_type({FieldType.BINARY, FieldType.CATEGORICAL}, based_on)
-
-    def get_text_columns(self, based_on: str = "training") -> list[str]:
-        """Return columns classified as free text."""
-        return self.get_columns_of_type({FieldType.TEXT}, based_on)
+    def get_text_columns(self) -> list[str]:
+        """Return the columns of field type ``TEXT``, which the text metrics score."""
+        return self.get_columns_of_type({FieldType.TEXT})
 
     @model_validator(mode="after")
     def validate(self) -> Self:
@@ -115,6 +96,8 @@ class EvaluationDatasets(BaseModel):
         EvaluationDatasets.check_dataframe(self.training, "Training")
         EvaluationDatasets.check_dataframe(self.synthetic, "Synthetic")
 
+        field_types = {column.name: field_type(column) for column in self.dataset_profile.columns}
+
         # Make all the evaluation fields.
         column_statistics: dict[str, ColumnStatistics] = self.column_statistics if self.column_statistics else dict()
         evaluation_fields: list[EvaluationField] = []
@@ -126,6 +109,7 @@ class EvaluationDatasets(BaseModel):
                     name=col,
                     training=format_datetimes(self.training[col], pattern),
                     synthetic=format_datetimes(self.synthetic[col], pattern),
+                    field_type=field_types[str(col)],
                     column_statistics=column_statistics.get(col),
                 )
             )
