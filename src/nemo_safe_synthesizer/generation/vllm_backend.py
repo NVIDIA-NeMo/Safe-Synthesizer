@@ -30,6 +30,7 @@ from ..config.generate import (
     structural_tag_backend_error_message,
 )
 from ..data_processing.dataset import relax_numeric_bounds
+from ..data_processing.dataset_profile import DatasetProfile
 from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
@@ -172,6 +173,8 @@ class VllmBackend(GeneratorBackend):
         model_metadata: Model metadata (prompt template, adapter path,
             sequence length, etc.).
         workdir: Working directory containing the adapter and schema.
+        dataset_profile: The job's dataset profile, which gives DATETIME columns the patterns
+            generated records are checked against.
         **kwargs: Additional options.  ``use_detailed_logs`` (bool)
             enables verbose error messages (disabled by default to
             avoid leaking sensitive data).
@@ -182,6 +185,7 @@ class VllmBackend(GeneratorBackend):
         config: SafeSynthesizerParameters,
         model_metadata: ModelMetadata,
         workdir: Workdir,
+        dataset_profile: DatasetProfile,
         **kwargs,
     ):
         self.model_metadata = model_metadata
@@ -215,7 +219,11 @@ class VllmBackend(GeneratorBackend):
         # tokenizer-aware processor once the vLLM engine (and its tokenizer) exists.
         # This lets callers introspect the processor type before ``initialize()``,
         # at the cost of token counts being zero until the tokenizer is attached.
-        self.processor: Processor = create_processor(self.schema, self.model_metadata, self.config)
+        self._dataset_profile = dataset_profile
+        self._datetime_patterns = dataset_profile.datetime_patterns()
+        self.processor: Processor = create_processor(
+            self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
+        )
         adapter_path = self.workdir.adapter_path if self.workdir.adapter_path else self.model_metadata.adapter_path
         self.lora_req = LoRARequest("lora", 1, str(adapter_path)) if adapter_path else None
         self._torn_down = False
@@ -307,6 +315,7 @@ class VllmBackend(GeneratorBackend):
             self.model_metadata,
             self.config,
             tokenizer=tokenizer,
+            datetime_patterns=self._datetime_patterns,
         )
 
     def _get_prompt_token_count(self) -> int:

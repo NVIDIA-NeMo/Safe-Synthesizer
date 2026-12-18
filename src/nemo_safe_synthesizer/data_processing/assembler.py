@@ -8,11 +8,10 @@ import os
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -23,10 +22,8 @@ from transformers import PreTrainedTokenizer
 
 from .. import utils
 from ..config.parameters import SafeSynthesizerParameters
-from ..data_processing.record_utils import (
-    extract_records_from_jsonl_string,
-    records_to_jsonl,
-)
+from ..data_processing.dataset_profile import format_datetimes
+from ..data_processing.record_utils import extract_records_from_jsonl_string, records_to_jsonl
 from ..data_processing.stats import (
     RunningStatistics,
     Statistics,
@@ -90,6 +87,17 @@ def _get_max_tokens_action(rope_scaling_factor: float | None) -> str:
             "group_training_examples_by parameter."
         )
         return max_tokens_action
+
+
+def _group_column(dataset: Dataset, group_by: str) -> pd.Series:
+    """Read only the group column of ``dataset`` into pandas, for a grouped split.
+
+    Raises:
+        ParameterError: If ``group_by`` is not a column of ``dataset``.
+    """
+    if group_by not in dataset.column_names:
+        raise ParameterError(f"Group by column '{group_by}' not found in input dataset columns.")
+    return dataset.select_columns([group_by]).with_format("pandas")[group_by]
 
 
 def _maybe_add_row_indices(dataset: Dataset | None, column: str) -> Dataset | None:
@@ -263,6 +271,9 @@ class TrainingExampleAssembler(ABC):
             or 0, there will be no test set and hence no evaluation during training.
         cache_file_path: Path to store the cached dataset for efficient data access.
         seed: Seed for the random number generator and train-test split.
+        datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile. The
+            dataset holds these columns as datetimes, so records sort by date; each JSON line
+            writes them as text with the pattern.
     """
 
     def __init__(
@@ -274,6 +285,7 @@ class TrainingExampleAssembler(ABC):
         test_size: int | None = None,
         cache_file_path: str | Path | None = None,
         seed: int | None = None,  # TODO: probably should include with metadata!
+        datetime_patterns: Mapping[str, str] | None = None,
         *args,
         **kwargs,
     ):
@@ -297,6 +309,9 @@ class TrainingExampleAssembler(ABC):
         self.test_size = test_size
         self.keep_columns = keep_columns or []
         self.seed = seed
+        # DATETIME columns hold datetimes, so records sort by date; each JSON line writes them with
+        # their column's pattern.
+        self.datetime_patterns = dict(datetime_patterns or {})
         self._window_rng = None
 
         self.schema_prompt = utils.create_schema_prompt(
@@ -435,6 +450,7 @@ class TrainingExampleAssembler(ABC):
     def _convert_records_to_jsonl(
         records: dict[str, list],
         exclude_columns: Sequence[str] | None = None,
+        datetime_patterns: Mapping[str, str] | None = None,
     ) -> dict[str, list[str]]:
         """Convert columnar records to JSONL and return newline-terminated strings.
 
@@ -442,6 +458,8 @@ class TrainingExampleAssembler(ABC):
             records: Dictionary of column names to list of values.
             exclude_columns: Column names to exclude from JSONL output (e.g.,
                 internal columns like the pseudo-group column).
+            datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile.
+                Its datetimes are written as text with the pattern, as the input wrote them.
 
         Returns:
             Dictionary with a single ``text`` key mapping to a list of
@@ -449,18 +467,19 @@ class TrainingExampleAssembler(ABC):
         """
         if exclude_columns:
             records = {k: v for k, v in records.items() if k not in exclude_columns}
+        for name, pattern in (datetime_patterns or {}).items():
+            if name in records:
+                records = {**records, name: format_datetimes(pd.Series(records[name]), pattern).tolist()}
         jsonl = records_to_jsonl(records)
         return {"text": [f"{r}\n" for r in extract_records_from_jsonl_string(jsonl)]}
 
     def _apply_train_test_split(self, dataset: Dataset) -> None:
         """Split the dataset into training and test sets."""
         if self.test_size is not None and self.test_size > 0:
-            training_df, test_df = naive_train_test_split(
-                cast(pd.DataFrame, dataset.to_pandas()), test_size=self.test_size, random_state=self.seed
-            )
-            self.training_dataset = Dataset.from_pandas(training_df)
-            assert test_df is not None
-            self.validation_dataset = Dataset.from_pandas(test_df)
+            training, test = naive_train_test_split(len(dataset), test_size=self.test_size, random_state=self.seed)
+            self.training_dataset = dataset.select(training)
+            assert test is not None
+            self.validation_dataset = dataset.select(test)
             self.validation_dataset.info.description += "is_val"
 
         else:
@@ -486,6 +505,7 @@ class TrainingExampleAssembler(ABC):
         record_jsonl = self._convert_records_to_jsonl(
             dict(records),
             exclude_columns=DEFAULT_EXCLUDE_COLUMNS,
+            datetime_patterns=self.datetime_patterns,
         )
         tokenized = self.tokenizer(record_jsonl["text"], add_special_tokens=False)
 
@@ -1004,28 +1024,20 @@ class SequentialExampleAssembler(TabularDataExampleAssembler):
             self.validation_dataset = None
             return
 
-        group_column = self.group_by_column
-        subset = dataset.select_columns([group_column]).to_pandas().copy()
-        subset["__record_idx__"] = range(len(subset))
-        training_df, test_df = grouped_train_test_split(
-            subset,
-            group_by=group_column,
-            test_size=self.test_size,
-            random_state=self.seed,
+        training, test = grouped_train_test_split(
+            _group_column(dataset, self.group_by_column), test_size=self.test_size, random_state=self.seed
         )
 
-        train_indices = training_df["__record_idx__"].tolist()
-        training_dataset = dataset.select(train_indices).flatten_indices()
+        training_dataset = dataset.select(training).flatten_indices()
         # Re-sort needed: GroupShuffleSplit shuffles indices, losing chronological order
         training_dataset = self._sort_dataset_by_group_and_order(training_dataset)
         self.training_dataset = _maybe_add_row_indices(training_dataset, self._ROW_INDEX_COLUMN)
 
-        if test_df is None or len(test_df) == 0:
+        if test is None:
             self.validation_dataset = None
             return
 
-        test_indices = test_df["__record_idx__"].tolist()
-        validation_dataset = dataset.select(test_indices).flatten_indices()
+        validation_dataset = dataset.select(test).flatten_indices()
         # Re-sort needed: GroupShuffleSplit shuffles indices, losing chronological order
         validation_dataset = self._sort_dataset_by_group_and_order(validation_dataset)
         validation_dataset.info.description += "is_val"
@@ -1296,25 +1308,19 @@ class GroupedDataExampleAssembler(TrainingExampleAssembler):
         if keep_columns:
             required_columns = list(set(required_columns + keep_columns))
 
-        # We need to split the dataset first so that the grouping column is still present when we invoke
-        # `utils.grouped_train_test_split`. After the split we tokenize and perform the (potentially expensive) grouping step independently for
-        # train and test.
+        # Split first, while the grouping column is still present. After the split we tokenize and perform
+        # the (potentially expensive) grouping step independently for train and test.
+        test_raw: Dataset | None = None
         if test_size is not None and test_size > 0:
-            df_dataset = dataset.to_pandas()
-            assert isinstance(df_dataset, pd.DataFrame)
-            train_raw, test_raw = grouped_train_test_split(
-                df_dataset,
-                group_by=self.group_by[0],
-                test_size=test_size,
-                random_state=seed,
+            training, test = grouped_train_test_split(
+                _group_column(dataset, self.group_by[0]), test_size=test_size, random_state=seed
             )
-            train_raw = Dataset.from_pandas(train_raw)
-            if isinstance(test_raw, pd.DataFrame):
-                test_raw = Dataset.from_pandas(test_raw)
+            train_raw = dataset.select(training)
+            if test is not None:
+                test_raw = dataset.select(test)
                 test_raw.info.description += "is_val"
         else:
             train_raw = dataset
-            test_raw = None
 
         super().__init__(
             dataset=train_raw,

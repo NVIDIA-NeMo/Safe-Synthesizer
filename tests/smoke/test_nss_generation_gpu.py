@@ -8,6 +8,7 @@ import sys
 import pytest
 import torch
 
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.errors import GenerationError
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
@@ -50,7 +51,9 @@ class TestNSSGenerationGPU:
         workdir = fixture_trained_nss._workdir
         config = fixture_trained_nss._nss_config
         metadata = ModelMetadata.from_metadata_json(workdir.metadata_file, workdir=workdir)
-        backend = VllmBackend(config=config, model_metadata=metadata, workdir=workdir)
+        backend = VllmBackend(
+            config=config, model_metadata=metadata, workdir=workdir, dataset_profile=DatasetProfile(columns=[])
+        )
         backend.initialize()
         backend.prepare_params(temperature=0.9, top_p=1.0, max_new_tokens=64)
         try:

@@ -22,6 +22,7 @@ from nemo_safe_synthesizer.config import (
 )
 from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
 from nemo_safe_synthesizer.data_processing.assembler import Example
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.data_processing.record_utils import ParsedRecord, ParsedResponse
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import GenerationError
@@ -196,7 +197,9 @@ def create_timeseries_backend(config: SafeSynthesizerParameters, model_metadata,
             return_value=processor,
         ),
     ):
-        return TimeseriesBackend(config=config, model_metadata=model_metadata, workdir=workdir)
+        return TimeseriesBackend(
+            config=config, model_metadata=model_metadata, workdir=workdir, dataset_profile=DatasetProfile(columns=[])
+        )
 
 
 class TestParseTimestampSeconds:

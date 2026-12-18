@@ -6,17 +6,21 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Any, Protocol
 
 from ..config import SafeSynthesizerParameters
 from ..config.generate import ValidationParameters
+from ..data_processing.actions.dates import strptime_pattern
 from ..data_processing.record_utils import (
+    DATETIME_PATTERNS_KEY,
     ParsedRecord,
     ParsedResponse,
     check_if_records_are_ordered,
     extract_and_validate_records,
     extract_and_validate_timeseries_records,
     extract_groups_from_jsonl_string,
+    record_order_key,
 )
 from ..llm.metadata import ModelMetadata
 from ..observability import get_logger
@@ -238,9 +242,14 @@ class GroupedDataProcessor(Processor):
         order_by: str | None = None,
         tokenizer: EncodeOnlyTokenizer | None = None,
     ):
+        if order_by is not None:
+            schema = _with_required_value(schema, order_by)
         super().__init__(schema=schema, config=config, tokenizer=tokenizer)
         self.group_by: list[str] = [group_by]
         self.order_by = order_by
+        # A DATETIME order column is compared as dates, parsed with its pattern, not as text.
+        patterns = schema.get(DATETIME_PATTERNS_KEY, {})
+        self._order_pattern: str | None = patterns.get(order_by) if order_by is not None else None
         self.bos_token = bos_token
         self.eos_token = eos_token
 
@@ -322,16 +331,17 @@ class GroupedDataProcessor(Processor):
             if (
                 valid_parsed
                 and self.order_by is not None
-                and not check_if_records_are_ordered(valid_parsed, self.order_by)
+                and not check_if_records_are_ordered(valid_parsed, self.order_by, self._order_pattern)
             ):
                 if self.config.group_by_fix_unordered_records:
                     # ``valid_parsed`` aliases the underlying ParsedRecord.parsed dicts,
                     # so sorting a fresh list doesn't reorder the ParsedRecord objects.
                     # Instead, sort the valid subset of group_records in-place by order_by.
                     valid_indices = [i for i, r in enumerate(group_records) if r.is_valid]
+                    order_key = record_order_key(self.order_by, self._order_pattern)
                     valid_sorted = sorted(
                         (group_records[i] for i in valid_indices),
-                        key=lambda r: r.parsed[self.order_by],
+                        key=lambda r: order_key(r.parsed),
                     )
                     for i, record in zip(valid_indices, valid_sorted, strict=True):
                         group_records[i] = record
@@ -376,11 +386,26 @@ def _reject_group_records(records: list[ParsedRecord], error: tuple[str, str]) -
         record.error = error
 
 
+def _with_required_value(schema: dict[str, Any], column: str) -> dict[str, Any]:
+    """Return a copy of ``schema`` in which ``column`` must be present and not null.
+
+    A group is checked and sorted by its order column, so a record with a blank order value is
+    rejected like any other invalid record. The copy is used only to validate generated records;
+    structured generation keeps its own schema.
+    """
+    properties = dict(schema.get("properties", {}))
+    if column in properties:
+        properties[column] = {"allOf": [properties[column], {"not": {"type": "null"}}]}
+    required = list(dict.fromkeys([*schema.get("required", []), column]))
+    return {**schema, "properties": properties, "required": required}
+
+
 def create_processor(
     schema: dict[str, Any],
     metadata: ModelMetadata,
     config: SafeSynthesizerParameters,
     tokenizer: EncodeOnlyTokenizer | None = None,
+    datetime_patterns: Mapping[str, str] | None = None,
 ) -> Processor:
     """Create the appropriate record processor for the current pipeline mode.
 
@@ -393,10 +418,18 @@ def create_processor(
         config: Pipeline configuration determining the generation mode.
         tokenizer: Optional tokenizer for exact token counting during
             record parsing.  When ``None``, token counts are not tracked.
+        datetime_patterns: Strftime pattern of each DATETIME column, from the dataset profile. A record
+            whose date doesn't parse with its column's pattern, such as February 30, is
+            rejected and generated again.
 
     Returns:
         Processor instance matching the configured generation mode.
     """
+    if datetime_patterns:
+        # A copy, so the schema sent to structured generation never sees the extra key. Each pattern is
+        # turned into the form strptime reads once here, not for every generated record.
+        parse_patterns = {name: strptime_pattern(pattern) for name, pattern in datetime_patterns.items()}
+        schema = {**schema, DATETIME_PATTERNS_KEY: parse_patterns}
     if config.time_series.is_timeseries:
         processor = TimeSeriesDataProcessor(
             schema,

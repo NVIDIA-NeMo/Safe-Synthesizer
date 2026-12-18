@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Self, TypeAlias, TypeVar
+from typing import Any, Self, TypeAlias, TypeVar
 
 import pandas as pd
 
@@ -29,6 +29,7 @@ from ..config.unknown_fields import (
 )
 from ..configurator.parameters import Parameters
 from ..data_processing.csv_source import CsvSource
+from ..data_processing.dataset_profile import DatasetProfile, MissingText, missing_text_values, read_columns
 from ..telemetry import _telemetry_enabled
 
 DataSource = pd.DataFrame | str | CsvSource
@@ -91,6 +92,10 @@ class ConfigBuilder:
 
         self._data_source: DataSource | None = None
         self._data_source_csv: CsvSource | None = None
+        self._dataset_profile: DatasetProfile | None = None
+        # A DataFrame or Parquet input as it was given, so standalone PII replacement returns its untouched
+        # columns unchanged; None for a CSV, whose cells are read as text.
+        self._input_frame: pd.DataFrame | None = None
         self._hf_token_secret: str | None = None
 
     @property
@@ -136,6 +141,8 @@ class ConfigBuilder:
         """
         self._data_source = df_source
         self._data_source_csv = None
+        self._dataset_profile = None
+        self._input_frame = None
         return self
 
     def with_data(self, config: DataParameters | RawConfig | None = None, **kwargs: object) -> Self:
@@ -297,15 +304,18 @@ class ConfigBuilder:
         self._nss_config = SafeSynthesizerParameters.model_validate(config_values)
 
     def _resolve_datasource(self, **kwargs) -> None:
-        """Convert the data source into a ``pandas.DataFrame``.
+        """Load the data source and give every column a value type (value type detection).
 
-        If ``_data_source`` is already a DataFrame it is kept, with non-string column names converted to
-        strings. A string
-        ending in ``.parquet``, ``.json``, or ``.jsonl`` is read with the
-        matching pandas reader, as the CLI does. Any other string is treated as
-        a CSV path or URL and read once into a ``CsvSource``, which is kept so
-        the standalone PII replacement output can write unchanged cells exactly
-        as they appear in the same bytes.
+        A CSV path, URL or ``CsvSource`` is read with every cell as text, and each column is
+        converted with the rules in ``data_processing.dataset_profile``, so values such as ZIP code
+        ``"02054"`` are kept as written. The ``CsvSource`` is kept so the standalone PII
+        replacement output can write unchanged cells exactly as they appear in the same bytes. A
+        string ending in ``.parquet``, ``.json``, or ``.jsonl`` is read with the matching pandas
+        reader, as the CLI does. A DataFrame, and a Parquet or JSON file, keeps its numeric
+        and datetime columns' own types, and its boolean columns become ``"True"`` and ``"False"``;
+        only its text columns are read with the rules, and ``category`` columns are converted to
+        their base type. Non-string column names
+        become strings. Runs once per data source; later calls return at once.
 
         Args:
             **kwargs: Forwarded to the pandas reader when loading from a path or URL.
@@ -313,19 +323,61 @@ class ConfigBuilder:
         Raises:
             ValueError: If ``_data_source`` is not a DataFrame, string, or ``CsvSource``.
         """
+        if self._dataset_profile is not None and isinstance(self._data_source, pd.DataFrame):
+            return
+        missing_values: MissingText | None = None
         match self._data_source:
-            case pd.DataFrame():
+            case pd.DataFrame() as frame:
                 pass
             case str(url) if file_extension(url) in _TYPED_FILE_EXTENSIONS:
-                self._data_source: pd.DataFrame = DatasetInfo(name=url, url=url, load_args=kwargs or None).fetch()
+                frame = DatasetInfo(name=url, url=url, load_args=kwargs or None).fetch()
             case str(url):
                 self._data_source_csv = CsvSource.load(url, kwargs)
-                self._data_source = self._data_source_csv.read()
+                frame, missing_values = _read_csv_text(self._data_source_csv)
             case CsvSource() as source:
                 self._data_source_csv = source
-                self._data_source = source.read()
+                frame, missing_values = _read_csv_text(source)
             case _:
                 raise ValueError("Data source must be a pandas DataFrame or a URL")
-        if not all(isinstance(column, str) for column in self._data_source.columns):
+        if not all(isinstance(column, str) for column in frame.columns):
             # Configurations and PII plans name columns as text, so a column named 0 would never match "0".
-            self._data_source = self._data_source.rename(columns=str)
+            frame = frame.rename(columns=str)
+        data_config = self._nss_config.data if self._nss_config is not None else self._data_config
+        from_text = missing_values is not None
+        self._input_frame = None if from_text else frame
+        self._data_source, self._dataset_profile = read_columns(
+            frame,
+            from_text=from_text,
+            locale=data_config.locale,
+            missing_values=missing_values,
+            # A CSV's text read has no other user, so each column's text is freed once it is converted.
+            consume=from_text,
+        )
+
+
+def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]:
+    """Read a CSV for value type detection: as text with the cells that count as missing, or typed if the user asked.
+
+    A load option that tells pandas how to type or read values, such as ``dtype``,
+    ``parse_dates`` or ``decimal=","``, makes pandas type the columns, so the file is then read
+    with it and the result treated like a DataFrame input, with ``None`` for the missing values.
+    A text read would ignore ``decimal`` and ``thousands``, reading ``1,5`` as text. ``na_values``
+    and ``keep_default_na`` set which cells count as missing, and ``na_filter=False`` counts none,
+    as in pandas.
+    """
+    if _asks_for_typed_read(source.load_args):
+        return source.read(), None
+    if source.load_args.get("na_filter", True) is False:
+        return source.read_text(), MissingText()
+    missing_values = missing_text_values(
+        source.load_args.get("na_values"),
+        keep_default_na=bool(source.load_args.get("keep_default_na", True)),
+    )
+    return source.read_text(), missing_values
+
+
+def _asks_for_typed_read(load_args: Mapping[str, Any]) -> bool:
+    """Return whether CSV load options set how pandas types or reads values, which a text read ignores."""
+    if any(option in load_args for option in ("dtype", "converters", "parse_dates", "true_values", "false_values")):
+        return True
+    return load_args.get("decimal", ".") != "." or load_args.get("thousands") is not None

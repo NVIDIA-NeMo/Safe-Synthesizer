@@ -287,7 +287,7 @@ class DataFrameCheck(PreflightCheck[DataFrameView]):
 
     @override
     def _narrow(self, ctx: PreflightContext) -> DataFrameView:
-        return DataFrameView(config=ctx.config, data=ctx.data)
+        return DataFrameView(config=ctx.config, data=ctx.data, dataset_profile=ctx.dataset_profile)
 
 
 class MetadataCheck(PreflightCheck[MetadataView]):
@@ -302,7 +302,9 @@ class MetadataCheck(PreflightCheck[MetadataView]):
 
     @override
     def _narrow(self, ctx: PreflightContext) -> MetadataView:
-        return MetadataView(config=ctx.config, data=ctx.data, metadata=ctx.metadata)
+        return MetadataView(
+            config=ctx.config, data=ctx.data, metadata=ctx.metadata, dataset_profile=ctx.dataset_profile
+        )
 
 
 class AdvisoryCheck(PreflightCheck[DataFrameView]):
@@ -321,4 +323,4 @@ class AdvisoryCheck(PreflightCheck[DataFrameView]):
 
     @override
     def _narrow(self, ctx: PreflightContext) -> DataFrameView:
-        return DataFrameView(config=ctx.config, data=ctx.data)
+        return DataFrameView(config=ctx.config, data=ctx.data, dataset_profile=ctx.dataset_profile)

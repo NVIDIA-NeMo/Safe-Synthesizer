@@ -15,21 +15,14 @@ import os
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
-from pandas import DataFrame
 from typing_extensions import TypeIs
 
 from .data_processing.stats import Statistics
 from .observability import get_logger
-
-if TYPE_CHECKING:
-    # Annotation-only. Imported here to keep the CLI import chain free of
-    # `datasets` (which pulls huggingface_hub, caching HF_HUB_OFFLINE at import
-    # time). See cli.utils._propagate_runtime_settings_to_env.
-    from datasets import Dataset
 
 logger = get_logger(__name__)
 
@@ -170,41 +163,6 @@ def round_number_if_float(number: int | float, precision: int = 3) -> int | floa
     return round(number, precision) if isinstance(number, float) else number
 
 
-def smart_read_table(df_or_path: str | Path | pd.DataFrame) -> pd.DataFrame:
-    """Load tabular data from a file path, or return an existing DataFrame.
-
-    Supported formats: CSV, JSON, JSONL, and Parquet.
-
-    Args:
-        df_or_path: A ``DataFrame`` (returned as-is), or a path to a
-            ``.csv``, ``.json``, ``.jsonl``, or ``.parquet`` file.
-
-    Returns:
-        The loaded (or passed-through) ``DataFrame``.
-
-    Raises:
-        ValueError: If the file extension is not supported.
-    """
-    if isinstance(df_or_path, pd.DataFrame):
-        return df_or_path
-
-    path = str(df_or_path)
-    if path.endswith(".csv"):
-        df = pd.read_csv(path)
-    elif path.endswith(".json"):
-        try:
-            df = pd.read_json(path)
-        except Exception:
-            df = pd.read_json(path, lines=True, orient="records")
-    elif path.endswith(".jsonl"):
-        df = pd.read_json(path, lines=True, orient="records")
-    elif path.endswith(".parquet"):
-        df = pd.read_parquet(path)
-    else:
-        raise ValueError(f"Unsupported file type: {path}")
-    return df
-
-
 def time_function(func: Callable[..., Any]) -> Callable[..., Any]:
     """Decorator to log the time taken by a function to execute."""
 
@@ -219,36 +177,6 @@ def time_function(func: Callable[..., Any]) -> Callable[..., Any]:
         return result
 
     return time_closure
-
-
-def grouped_train_test_split(
-    dataset: Dataset,
-    test_size: float,
-    group_by: str,
-    seed: int | None = None,
-) -> tuple[DataFrame, DataFrame | None]:
-    """Split a HuggingFace Dataset preserving group membership.
-
-    Currently unused. Converts the dataset to a pandas ``DataFrame`` and
-    delegates to ``holdout.grouped_train_test_split``.
-
-    Args:
-        dataset: The HuggingFace ``Dataset`` to split.
-        test_size: Fraction or absolute number of test rows.
-        group_by: Column name defining groups.
-        seed: Random state for reproducibility.
-
-    Returns:
-        Tuple of ``(training_df, test_df)``, or ``(training_df, None)`` on
-        failure.
-    """
-    # Convert to pandas for group operations
-    df = dataset.to_pandas()
-    assert isinstance(df, pd.DataFrame)
-    # importing like this to avoid a dep for testing on the sdk side
-    from .holdout import holdout as nss_holdout
-
-    return nss_holdout.grouped_train_test_split(input_df=df, test_size=test_size, group_by=group_by, random_state=seed)
 
 
 class DataActionsFn(Protocol):

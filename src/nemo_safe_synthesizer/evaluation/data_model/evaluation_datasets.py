@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...artifacts.analyzers.field_features import FieldType
 from ...config.evaluate import DEFAULT_RECORD_COUNT, DEFAULT_SQS_REPORT_COLUMNS
+from ...data_processing.dataset_profile import DatasetProfile, apply_value_types, build_profile, format_datetimes
 from ...evaluation.data_model.evaluation_field import EvaluationField
 from ...evaluation.statistics import stats
 from ...observability import get_logger
@@ -44,6 +45,12 @@ class EvaluationDatasets(BaseModel):
 
     column_statistics: dict[str, ColumnStatistics] | None = Field(
         default=None, description="Per-column PII entity counts and transform metadata."
+    )
+    dataset_profile: DatasetProfile = Field(
+        description=(
+            "A profile of every training column, which gives each column's type. The frames hold its value types; "
+            "``from_dataframes`` makes both."
+        ),
     )
     evaluation_fields: list[EvaluationField] = Field(
         default=list(), description="Per-column evaluation metadata and distribution scores."
@@ -112,11 +119,13 @@ class EvaluationDatasets(BaseModel):
         column_statistics: dict[str, ColumnStatistics] = self.column_statistics if self.column_statistics else dict()
         evaluation_fields: list[EvaluationField] = []
         for col in self.training.columns:
+            # Datetimes are written with the column's pattern, so the report shows values as the input wrote them.
+            pattern = self.dataset_profile[str(col)].pattern
             evaluation_fields.append(
                 EvaluationField.from_series(
                     name=col,
-                    training=self.training[col],
-                    synthetic=self.synthetic[col],
+                    training=format_datetimes(self.training[col], pattern),
+                    synthetic=format_datetimes(self.synthetic[col], pattern),
                     column_statistics=column_statistics.get(col),
                 )
             )
@@ -133,6 +142,28 @@ class EvaluationDatasets(BaseModel):
 
         self.evaluation_fields = evaluation_fields
         return self
+
+    @staticmethod
+    def profile_frames(
+        training: pd.DataFrame,
+        synthetic: pd.DataFrame,
+        test: pd.DataFrame | None,
+        dataset_profile: DatasetProfile | None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
+        """Profile the training columns ``dataset_profile`` lacks, and give every frame the profile's value types.
+
+        Types come from the training data, as a job's profile comes from its input. The synthetic
+        and test frames are converted with the whole profile, as a job converts generated records,
+        so all three hold the same value types. A value that doesn't convert, such as ``oops`` in a
+        DECIMAL column, becomes blank.
+
+        Returns:
+            The training, synthetic and test frames, and a profile of every training column.
+        """
+        training, profile = build_profile(training, dataset_profile)
+        synthetic = apply_value_types(synthetic, profile)
+        test = None if test is None else apply_value_types(test, profile)
+        return training, synthetic, test, profile
 
     @staticmethod
     def subsample_columns(
@@ -232,6 +263,7 @@ class EvaluationDatasets(BaseModel):
         cols: int = DEFAULT_SQS_REPORT_COLUMNS,
         mandatory_columns: list[str] | None = None,
         enable_sampling: bool = True,
+        dataset_profile: DatasetProfile | None = None,
     ) -> EvaluationDatasets:
         """Build an ``EvaluationDatasets`` with optional column/row subsampling.
 
@@ -248,6 +280,8 @@ class EvaluationDatasets(BaseModel):
             cols: Target column count for subsampling.
             mandatory_columns: Columns to always include in subsampling.
             enable_sampling: When ``False``, skip all subsampling.
+            dataset_profile: The job's dataset profile. Columns it lacks, or every column when it is
+                None, are profiled from ``training``.
 
         Returns:
             A fully initialized ``EvaluationDatasets``.
@@ -255,6 +289,10 @@ class EvaluationDatasets(BaseModel):
         # Spot check df's before doing anything.
         EvaluationDatasets.check_dataframe(training, "Training")
         EvaluationDatasets.check_dataframe(synthetic, "Synthetic")
+        # Every column's type comes from the profile; columns it lacks are profiled from the training data.
+        training, synthetic, test, dataset_profile = EvaluationDatasets.profile_frames(
+            training, synthetic, test, dataset_profile
+        )
 
         # Sample while we have config params in hand.
         if enable_sampling:
@@ -264,5 +302,9 @@ class EvaluationDatasets(BaseModel):
             training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic, rows)
 
         return EvaluationDatasets(
-            training=training, synthetic=synthetic, test=test, column_statistics=column_statistics
+            training=training,
+            synthetic=synthetic,
+            test=test,
+            column_statistics=column_statistics,
+            dataset_profile=dataset_profile,
         )

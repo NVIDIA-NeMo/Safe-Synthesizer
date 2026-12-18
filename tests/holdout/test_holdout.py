@@ -11,6 +11,7 @@ from nemo_safe_synthesizer.holdout.holdout import (
     HOLDOUT_TOO_SMALL_ERROR,
     INPUT_DATA_TOO_SMALL_ERROR,
     Holdout,
+    grouped_train_test_split,
     naive_train_test_split,
 )
 
@@ -90,10 +91,27 @@ def test_zero_max_holdout(df):
     assert test is None
 
 
-def test_naive_train_test_split_zero_int_test_size(df):
-    train, test = naive_train_test_split(input_df=df, test_size=0)
-    assert len(train) == 200
+def test_naive_train_test_split_zero_int_test_size():
+    train, test = naive_train_test_split(200, test_size=0)
+    assert train.tolist() == list(range(200))
     assert test is None
+
+
+def test_split_helpers_pick_the_same_rows_as_splitting_the_frame():
+    """Pin the rows and their order that splitting the whole frame picked, so seeded runs keep their split."""
+    groups = pd.Series([i // 2 for i in range(20)], name="g")
+
+    train, test = naive_train_test_split(20, test_size=5, random_state=7)
+    assert train.tolist() == [0, 18, 6, 13, 19, 10, 14, 8, 16, 9, 12, 7, 3, 4, 15]
+    assert test is not None and test.tolist() == [1, 17, 2, 5, 11]
+
+    train, test = grouped_train_test_split(groups, test_size=4, random_state=7)
+    assert train.tolist() == [2, 3, 6, 7, 8, 9, 12, 13, 14, 15, 18, 19]
+    assert test is not None and test.tolist() == [0, 1, 4, 5, 10, 11, 16, 17]
+
+    train, test = grouped_train_test_split(groups, test_size=0.3, random_state=3)
+    assert train.tolist() == [0, 1, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19]
+    assert test is not None and test.tolist() == [2, 3, 8, 9, 10, 11]
 
 
 def test_does_group_by_holdout(df):

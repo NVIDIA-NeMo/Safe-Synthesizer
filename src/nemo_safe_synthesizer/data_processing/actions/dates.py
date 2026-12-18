@@ -3,8 +3,8 @@
 
 """Date string parsing, formatting, and inference utilities.
 
-Supports ISO8601 timezone offsets (via ``strftime_extra`` / ``strptime_extra``),
-permutation-based format inference (``parse_date``, ``infer_from_series``),
+Supports ISO8601 timezone offsets and numbers without a leading zero (via ``strftime_extra`` /
+``strptime_extra``), permutation-based format inference (``parse_date``),
 and date randomization for PII replacement (``randomize``).
 """
 
@@ -12,14 +12,11 @@ from __future__ import annotations
 
 import itertools
 import re
-from collections import Counter
-from collections.abc import Hashable, Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from random import randint
 from typing import Optional
-
-import pandas as pd
 
 DAYS_TO_MS = 8.64e7
 MASK_CH = "#"
@@ -54,22 +51,78 @@ a string containing only date components that hopefully match from ``date_compon
 """
 
 
+_UNPADDED_RE = re.compile(r"%%|%-([mdHI])")
+
+
+def padded_format(fmt: str) -> str:
+    """Return ``fmt`` with each unpadded directive in its padded form, such as ``%-m`` as ``%m``.
+
+    ``strptime`` reads ``1`` and ``01`` alike with ``%m``, so the padded form reads both.
+    """
+    return _UNPADDED_RE.sub(lambda match: "%%" if match.group(1) is None else f"%{match.group(1)}", fmt)
+
+
+_DATE_DIRECTIVE_RE = re.compile(r"%%|%-?([aAbBcdDeFGhjmuUVwWxyY])")
+
+
+def pattern_has_date(fmt: str) -> bool:
+    """Return whether a strftime format writes any part of a date, such as ``%Y`` or ``%-d``.
+
+    A format with none, such as ``%H:%M:%S``, writes only a time of day. pandas and ``strptime`` read
+    such a value on 1900-01-01, a placeholder date that must never be shown.
+    """
+    return any(match.group(1) for match in _DATE_DIRECTIVE_RE.finditer(fmt))
+
+
+def strptime_pattern(fmt: str) -> str:
+    """Return a ``strftime_extra`` format that ``strptime`` and ``pd.to_datetime`` accept.
+
+    Unpadded directives such as ``%-m`` become ``%m``, and ``%!z`` (an ISO 8601 offset written
+    ``+05:00`` or ``Z``) becomes ``%z``, which reads both forms.
+    """
+    return padded_format(fmt).replace("%!z", "%z")
+
+
+def _write_unpadded(dt: datetime, fmt: str) -> str:
+    """Return ``fmt`` with each unpadded directive replaced by its number, such as ``%-m`` by ``1`` in January.
+
+    Platform ``strftime`` supports ``%-m`` only with glibc, so these are written here.
+    """
+
+    def number(match: re.Match[str]) -> str:
+        match match.group(1):
+            case "m":
+                return str(dt.month)
+            case "d":
+                return str(dt.day)
+            case "H":
+                return str(dt.hour)
+            case "I":
+                return str(dt.hour % 12 or 12)
+        return "%%"
+
+    return _UNPADDED_RE.sub(number, fmt)
+
+
 def strftime_extra(dt: datetime, fmt: str) -> str:
-    """Formats a datetime object, supporting ISO8601 timezone offsets.
+    """Formats a datetime object, supporting ISO8601 timezone offsets and unpadded numbers.
 
     strftime_extra(dt, fmt) behaves like dt.strftime(fmt), with the exception that it supports
-    the special %!z format directive. %!z is formatted as an ISO8601 UTC offset. For naive datetimes,
+    the special %!z format directive and the unpadded directives %-m, %-d, %-H and %-I, which write
+    the month, day or hour with no leading zero, such as ``1/2/1980`` for ``%-m/%-d/%Y``. %!z is
+    formatted as an ISO8601 UTC offset. For naive datetimes,
     it always expands to the empty string (same as %z); otherwise, it expands to a colon-separated
     ``[+-]hh:mm`` offset or ``Z`` for UTC. For the sake of an easier implementation, %!z is only allowed
     at the end of the format string.
 
     Args:
         dt: the datetime object to format.
-        fmt: the format string to use (which may include %!z).
+        fmt: the format string to use (which may include %!z and unpadded directives).
 
     Returns:
         the formatted datetime.
     """
+    fmt = _write_unpadded(dt, fmt)
     tz_extra_pos = fmt.find("%!z")
     if tz_extra_pos == -1:
         # When %!z isn't used, behave like strftime.
@@ -105,18 +158,19 @@ def _transform_tz_suffix(m):
 
 
 def strptime_extra(date_string: str, fmt: str) -> datetime:
-    """Parses a string as a datetime object, supporting ISO8601 timezone offsets.
+    """Parses a string as a datetime object, supporting ISO8601 timezone offsets and unpadded numbers.
 
     See the documentation on ``strftime_extra`` regarding the semantics of the new ``%!z`` format
-    specifier.
+    specifier. An unpadded directive such as ``%-m`` reads like ``%m``, with or without a leading zero.
 
     Args:
         date_string: the datetime in string format.
-        fmt: the format string to use for parsing (which may include %!z).
+        fmt: the format string to use for parsing (which may include %!z and unpadded directives).
 
     Returns:
         the parsed datetime.
     """
+    fmt = padded_format(fmt)
     tz_extra_pos = fmt.find("%!z")
     if tz_extra_pos == -1:
         # If %!z isn't used, behave like strptime.
@@ -376,80 +430,3 @@ def maybe_d_str_to_fmt_multiple(input_date: str) -> Iterator[str]:
 def d_str_to_fmt(input_date: str) -> Optional[str]:
     """Infer the most likely ``strftime`` format string for a date string, or None."""
     return next(d_str_to_fmt_multiple(input_date), None)
-
-
-def infer_from_series(date_series: Iterable[str]) -> Optional[str]:
-    """Infer the best ``strftime`` format for a series of date strings.
-
-    Evaluates each date against all known format permutations and returns
-    the most frequently matched format. This is more reliable than
-    single-string inference, which can confuse ambiguous components like
-    ``%m`` and ``%d``.
-    """
-    fmt_occurrences = Counter()
-    for date in date_series:
-        for fmt in maybe_d_str_to_fmt_multiple(date):
-            fmt_occurrences[fmt] += 1
-    highest_occurrence = fmt_occurrences.most_common(1)
-    if highest_occurrence:
-        return highest_occurrence[0][0]
-    return None
-
-
-def fit_and_transform_dates(
-    df: pd.DataFrame,
-    inplace: bool = False,
-) -> tuple[dict[Hashable, dict[str, str]], pd.DataFrame]:
-    """Detect date columns, convert them to elapsed seconds, and record the transformation.
-
-    For each object-typed column, samples values to infer a date format. If
-    successful, converts the column to seconds elapsed since the column minimum
-    and records the format and min date for later reversal.
-
-    Args:
-        df: Input DataFrame.
-        inplace: If True, mutate ``df`` directly instead of copying.
-
-    Returns:
-        A tuple of (date_min_dict, result_df). ``date_min_dict`` maps column
-        labels to ``{"format": ..., "min": ...}`` dicts needed by
-        ``transform_dates`` for reversal.
-    """
-    date_min_dict: dict[Hashable, dict[str, str]] = {}
-    object_cols = [col for col, col_type in df.dtypes.items() if col_type == "object"]
-    result_df = df.copy() if not inplace else df
-    for object_col in object_cols:
-        no_nans = result_df[object_col].dropna(axis=0).reset_index(drop=True)
-        if not no_nans.empty:
-            inferred_format = infer_from_series((no_nans.sample(100, replace=True)).astype(str))
-            if inferred_format:
-                try:
-                    inferred_format = inferred_format.replace("!", "")
-                    dates = pd.to_datetime(result_df[object_col], format=inferred_format)
-                    min_date = dates.min()
-                    result_df[object_col] = (dates - min_date).dt.total_seconds()
-                    date_min_dict[object_col] = {
-                        "format": inferred_format,
-                        "min": str(min_date),
-                    }
-                except (ValueError, TypeError):
-                    continue
-    return date_min_dict, result_df
-
-
-def transform_dates(dates: dict[Hashable, dict[str, str]], df: pd.DataFrame) -> pd.DataFrame:
-    """Apply a previously fitted date-to-seconds transformation to a DataFrame.
-
-    Args:
-        dates: Mapping from column labels to ``{"format": ..., "min": ...}``
-            dicts as returned by ``fit_and_transform_dates``.
-        df: DataFrame to transform.
-
-    Returns:
-        A copy of ``df`` with date columns converted to elapsed seconds.
-    """
-    result_df = df.copy()
-    for col, details in dates.items():
-        _dates = pd.to_datetime(result_df[col], format=details["format"], errors="coerce")
-        result_df[col] = (_dates - pd.Timestamp(details["min"])).dt.total_seconds()
-    return result_df
