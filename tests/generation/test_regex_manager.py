@@ -9,8 +9,6 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
-from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.generation.regex_manager import (
     build_json_based_regex,
     build_json_structural_tag,
@@ -374,7 +372,7 @@ def test_build_json_based_regex_enum_with_none(fixture_safe_synthesizer_config):
 # Purpose: Ensures optional properties and nullability are reflected when schema is inferred from data with missing values.
 # Data: DataFrame with name (always present), age (sometimes None), gender (sometimes None) → inferred optional fields.
 # Asserts: Exact regex equals legacy reference plus re.fullmatch behavior checks for accepted and rejected combinations.
-def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config):
+def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config, measured_schema):
     df = pd.DataFrame(
         {
             "name": ["John", "Mary", "Joseph"],
@@ -383,7 +381,7 @@ def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config):
         }
     )
 
-    schema = make_json_schema(*build_profile(df))
+    schema = measured_schema(df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -544,10 +542,10 @@ def test_build_json_structural_tag_groupby_default_max_records_per_group(fixture
 # Purpose: Validates integer range inference and sign handling across mixed and all-negative datasets.
 # Data: Case 1: numbers spanning -45..21; Case 2: all negative numbers -5..-34.
 # Asserts: Exact regex equality plus positive/negative matches around inferred boundaries.
-def test_build_json_regex_with_int(fixture_safe_synthesizer_config):
+def test_build_json_regex_with_int(fixture_safe_synthesizer_config, measured_schema):
     # x_min negative and x_max positive, with -x_min > x_max. Every value appears once, so not categorical.
     df = pd.DataFrame({"number": [-5, 12, 3, -45, 9, -4, 17, 21, -12, 0, 1]})
-    schema = make_json_schema(*build_profile(df))
+    schema = measured_schema(df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -561,7 +559,7 @@ def test_build_json_regex_with_int(fixture_safe_synthesizer_config):
 
     # All negative
     df = pd.DataFrame({"number": [-5, -7, -9, -21, -34, -17, -6, -8, -10, -11, -12]})
-    schema = make_json_schema(*build_profile(df))
+    schema = measured_schema(df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -774,6 +772,7 @@ def test_round_trip_dataframe_schema_regex_matches_iris(
     group_by,
     fixture_iris_dataset,
     fixture_safe_synthesizer_config,
+    measured_schema,
 ):
     if group_by:
         fixture_safe_synthesizer_config.data.group_training_examples_by = "id"
@@ -783,7 +782,7 @@ def test_round_trip_dataframe_schema_regex_matches_iris(
     sample_df.to_json(buf, orient="records", lines=True)
     jsonl_str = buf.getvalue()
 
-    schema = make_json_schema(*build_profile(sample_df))
+    schema = measured_schema(sample_df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -795,14 +794,16 @@ def test_round_trip_dataframe_schema_regex_matches_iris(
 # Purpose: Round-trip regression for doc summaries dataset (single text column): CSV -> DataFrame -> schema -> regex must match JSONL rows.
 # Data: stub_datasets/doc_summaries.csv; each CSV record is quoted text in a single column (long-form string).
 # Asserts: Non-grouped JSONL (one object per line) fully matches the produced regex.
-def test_round_trip_doc_summaries_schema_regex_matches(fixture_doc_summaries_dataset, fixture_safe_synthesizer_config):
+def test_round_trip_doc_summaries_schema_regex_matches(
+    fixture_doc_summaries_dataset, fixture_safe_synthesizer_config, measured_schema
+):
     sample_df = fixture_doc_summaries_dataset.copy()
 
     buf = StringIO()
     sample_df.to_json(buf, orient="records", lines=True)
     jsonl_str = buf.getvalue()
 
-    schema = make_json_schema(*build_profile(sample_df))
+    schema = measured_schema(sample_df)
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )

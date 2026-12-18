@@ -51,7 +51,7 @@ from ..defaults import (
     FIXED_RUNTIME_LORA_ARGS,
     PSEUDO_GROUP_COLUMN,
 )
-from ..errors import DataError, InternalError, ParameterError
+from ..errors import DataError, ParameterError
 from ..generation.processors import create_processor
 from ..llm.utils import (
     ModelRef,
@@ -76,7 +76,7 @@ from ..training.callbacks import (
     ProgressBarCallback,
     SafeSynthesizerWorkerCallback,
 )
-from ..training.timeseries_preprocessing import process_timeseries_data
+from ..training.timeseries_preprocessing import control_column_schemas, process_timeseries_data
 from ..utils import write_json
 
 logger = get_logger(__name__)
@@ -651,8 +651,6 @@ class HuggingFaceBackend(TrainingBackend):
             return df
 
         logger.info("Processing time series data")
-        if self.dataset_profile is None:
-            raise InternalError("time-series training reads the timestamp column's type from the dataset profile")
         df, self.params, timeseries_metadata = process_timeseries_data(df, self.params, self.dataset_profile)
         self.model_metadata.timeseries_metadata = timeseries_metadata
         return df
@@ -746,7 +744,12 @@ class HuggingFaceBackend(TrainingBackend):
         # The schema describes the records as the model reads them, with dates as text.
         schema_df = self._training_text(training_df).drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
         # The job's profile says which columns are categorical; the allowed values come from the training split.
-        self.dataset_schema = make_json_schema(schema_df, self.dataset_profile, settings=self.params.data.columns)
+        control_columns = control_column_schemas(
+            self.params, self.model_metadata.timeseries_metadata, self.dataset_profile
+        )
+        self.dataset_schema = make_json_schema(
+            schema_df, self.dataset_profile, self.params.data.columns, control_columns=control_columns
+        )
         self.training_df = training_df
         self.test_df = test_df
 

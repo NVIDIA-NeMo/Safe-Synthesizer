@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import copy
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock
@@ -14,8 +15,6 @@ from transformers import AutoTokenizer, PreTrainedTokenizer
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.generate import ValidationParameters
 from nemo_safe_synthesizer.data_processing.assembler import TrainingExampleAssembler
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
-from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.data_processing.record_utils import DATETIME_PATTERNS_KEY
 from nemo_safe_synthesizer.generation.processors import (
     GroupedDataProcessor,
@@ -174,10 +173,9 @@ def test_grouped_data_processor_out_of_order_records(
 # Purpose: A DATETIME order column is compared as dates parsed with its pattern, not as text.
 # Data: One group whose month-first dates are in date order but not in text order.
 # Asserts: All 3 records are valid, with no "Group not ordered" error.
-def test_grouped_data_processor_orders_dates_by_date(fixture_validation_config: ValidationParameters):
+def test_grouped_data_processor_orders_dates_by_date(fixture_validation_config: ValidationParameters, measured_schema):
     days = ["02/01/2019", "12/31/2019", "01/13/2020"]
-    df = pd.DataFrame({"user": ["a", "a", "b"], "day": days})
-    schema = make_json_schema(*build_profile(df))
+    schema = measured_schema(pd.DataFrame({"user": ["a", "a", "b"], "day": days}))
     group = BOS + "".join(f'{{"user":"a","day":"{day}"}}\n' for day in days) + EOS
     response = GroupedDataProcessor(
         schema={**schema, DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"}},
@@ -446,6 +444,7 @@ def _check_assembler_to_processor(
     df: pd.DataFrame,
     tokenizer: PreTrainedTokenizer,
     cache_file_path: str | Path | None,
+    measured_schema: Callable[[pd.DataFrame], dict],
 ) -> None:
     """Test helper to run assembler and processor.
 
@@ -457,7 +456,7 @@ def _check_assembler_to_processor(
         df: The dataframe to use for the test.
         tokenizer: The tokenizer to use for the test.
     """
-    schema = make_json_schema(*build_profile(df))
+    schema = measured_schema(df)
 
     hf_dataset = Dataset.from_pandas(df)
 
@@ -497,7 +496,7 @@ def _check_assembler_to_processor(
 # with no invalid records.
 @pytest.mark.parametrize("max_sequences_per_example", [1, 2])
 def test_assembler_to_processor_tabular(
-    fixture_over_tokenizers, fixture_session_cache_dir, max_sequences_per_example: int
+    fixture_over_tokenizers, fixture_session_cache_dir, max_sequences_per_example: int, measured_schema
 ):
     model_name, tokenizer = fixture_over_tokenizers
     config = SafeSynthesizerParameters.from_params(
@@ -514,13 +513,17 @@ def test_assembler_to_processor_tabular(
         }
     )
 
-    _check_assembler_to_processor(config, df, tokenizer, cache_file_path=fixture_session_cache_dir)
+    _check_assembler_to_processor(
+        config, df, tokenizer, cache_file_path=fixture_session_cache_dir, measured_schema=measured_schema
+    )
 
 
 # Purpose: Ensure that the grouped examples we assemble are parsable by the processor
 # with no invalid records.
 @pytest.mark.parametrize("max_sequences_per_example", [1, 2])
-def test_assembler_to_processor_grouped(fixture_over_tokenizers, fixture_session_cache_dir, max_sequences_per_example):
+def test_assembler_to_processor_grouped(
+    fixture_over_tokenizers, fixture_session_cache_dir, max_sequences_per_example, measured_schema
+):
     model_name, tokenizer = fixture_over_tokenizers
     config = SafeSynthesizerParameters.from_params(
         rope_scaling_factor=1,
@@ -538,11 +541,13 @@ def test_assembler_to_processor_grouped(fixture_over_tokenizers, fixture_session
         }
     )
 
-    _check_assembler_to_processor(config, df, tokenizer, cache_file_path=fixture_session_cache_dir)
+    _check_assembler_to_processor(
+        config, df, tokenizer, cache_file_path=fixture_session_cache_dir, measured_schema=measured_schema
+    )
 
 
 def test_assembler_to_processor_doc_summaries(
-    fixture_over_tokenizers, fixture_session_cache_dir, fixture_doc_summaries_dataset
+    fixture_over_tokenizers, fixture_session_cache_dir, fixture_doc_summaries_dataset, measured_schema
 ):
     model_name, tokenizer = fixture_over_tokenizers
     config = SafeSynthesizerParameters.from_params(
@@ -551,12 +556,16 @@ def test_assembler_to_processor_doc_summaries(
         pretrained_model=model_name,
     )
     _check_assembler_to_processor(
-        config=config, df=fixture_doc_summaries_dataset, tokenizer=tokenizer, cache_file_path=fixture_session_cache_dir
+        config=config,
+        df=fixture_doc_summaries_dataset,
+        tokenizer=tokenizer,
+        cache_file_path=fixture_session_cache_dir,
+        measured_schema=measured_schema,
     )
 
 
 def test_assembler_to_processor_non_english(
-    fixture_over_tokenizers, fixture_session_cache_dir, fixture_lmsys_chat_non_english_dataset
+    fixture_over_tokenizers, fixture_session_cache_dir, fixture_lmsys_chat_non_english_dataset, measured_schema
 ):
     model_name, tokenizer = fixture_over_tokenizers
     config = SafeSynthesizerParameters.from_params(
@@ -569,6 +578,7 @@ def test_assembler_to_processor_non_english(
         df=fixture_lmsys_chat_non_english_dataset,
         tokenizer=tokenizer,
         cache_file_path=fixture_session_cache_dir,
+        measured_schema=measured_schema,
     )
 
 

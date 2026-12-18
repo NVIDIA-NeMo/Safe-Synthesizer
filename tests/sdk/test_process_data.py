@@ -190,7 +190,6 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
             dataset_profile=dataset_profile,
             stages=frozenset({PreflightStage.DATAFRAME}),
             registry=timeseries_registry,
-            dataset_profile=dataset_profile,
         )
         preflight_issue_codes.append([issue.code for issue in report.issues])
         # Column resolution fills data.columns between the two passes; the time-series settings stay as configured.

@@ -17,12 +17,10 @@ from datasets import Dataset
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
     apply_value_types,
-    build_profile,
     convert_replaced_columns,
     datetimes_to_text,
     format_for_output,
@@ -582,9 +580,9 @@ class TestModelText:
     def test_records_to_jsonl_keeps_integers(self) -> None:
         assert records_to_jsonl({"id": [12345, None]}) == '{"id":12345}\n{"id":null}\n'
 
-    def test_schema_types_nullable_integers(self) -> None:
+    def test_schema_types_nullable_integers(self, measured_schema) -> None:
         df = pd.DataFrame({"id": pd.array(list(range(100)) + [None], dtype="Int64")})
-        assert make_json_schema(*build_profile(df))["properties"]["id"]["type"] == ["integer", "null"]
+        assert measured_schema(df)["properties"]["id"]["type"] == ["integer", "null"]
 
 
 @pytest.mark.unit
