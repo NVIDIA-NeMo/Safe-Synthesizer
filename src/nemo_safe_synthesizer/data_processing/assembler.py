@@ -105,6 +105,17 @@ def shuffled_records_jsonl(
     Flexible time-series training passes the end-of-sequence marker here, for
     example ``["_is_last_row"]``, because the model decides whether a sequence ends
     after it has written the rest of the row.
+
+    Args:
+        records: Columnar records, keyed by column name.
+        columns: Columns to serialize, in their base order before shuffling.
+        seed: Base seed for the column orders.
+        pass_index: Training pass, so each pass draws new orders.
+        fixed_leading: Columns that always come first, in this order.
+        fixed_trailing: Columns that always come last, in this order.
+
+    Returns:
+        One newline-terminated JSON string per record.
     """
     fragments = _record_fragments(records, columns)
     leading = [column for column in fixed_leading if column in fragments]
@@ -592,8 +603,6 @@ class TrainingExampleAssembler(ABC):
                 raise GenerationError(msg)
             if pass_index == 0:
                 self.stats["tokens_per_record"].update(len(ids))
-        if self.shuffle_column_order and pass_index == 0:
-            tokenized.update({copy: records[column] for column, copy in self._source_copies.items()})
         tokenized.update({"text": record_jsonl["text"]})
         return tokenized
 
@@ -601,7 +610,7 @@ class TrainingExampleAssembler(ABC):
         """Serialize a batch of columnar records to newline-terminated JSONL strings.
 
         With ``shuffle_column_order``, pass 0 reads the source columns and later
-        passes read the copies that pass 0 stored under reserved names.
+        passes read the copies kept under reserved names.
         """
         if self.shuffle_column_order:
             source = records if pass_index == 0 else {c: records[copy] for c, copy in self._source_copies.items()}
@@ -641,9 +650,6 @@ class TrainingExampleAssembler(ABC):
             The tokenized Dataset object.
         """
         keep_columns = keep_columns or []
-        if self.shuffle_column_order:
-            data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
-            self._source_copies = _source_copy_names(dataset.column_names, data_columns)
         logger.info("Tokenizing records")
 
         # Ensure the cache directory exists, which apparently is required
@@ -654,6 +660,15 @@ class TrainingExampleAssembler(ABC):
         else:
             cache_file = str(self.cache_file_path.with_suffix(".tokens.arrow"))
         os.makedirs(cache_dir, exist_ok=True)
+
+        if self.shuffle_column_order:
+            data_columns = [c for c in dataset.column_names if c not in DEFAULT_EXCLUDE_COLUMNS]
+            self._source_copies = _source_copy_names(dataset.column_names, data_columns)
+            # Copies made before the map keep the source features. Copies returned from the map would
+            # take their type from the first batch, which fails later if that batch is all null.
+            copies = dataset.select_columns(data_columns).rename_columns(self._source_copies)
+            dataset = concatenate_datasets([dataset, copies], axis=1)
+            keep_columns = [*keep_columns, *self._source_copies.values()]
 
         return dataset.map(
             self._tokenize_records,
