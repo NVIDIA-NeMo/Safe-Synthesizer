@@ -122,6 +122,7 @@ __all__ = [
     "read_columns",
     "read_saved_profile",
     "restore_input_dtypes",
+    "write_numbers",
 ]
 
 logger = get_logger(__name__)
@@ -280,10 +281,6 @@ class ColumnProfile(BaseModel):
         Its datetimes carry a placeholder date, 1900-01-01, which only the pattern says to leave out.
         """
         return self.value_type == ValueType.DATETIME and self.pattern is not None and not pattern_has_date(self.pattern)
-
-    def write_numbers(self, values: pd.Series, locale: str | None) -> pd.Series:
-        """Write an INTEGER or DECIMAL column's numbers as text, as ``format_for_output`` does with ``locale``."""
-        return _write_numbers(values, self, babel_locale(locale))
 
 
 def format_datetimes(values: pd.Series, pattern: str | None) -> pd.Series:
@@ -686,7 +683,7 @@ def format_for_output(df: pd.DataFrame, profile: DatasetProfile, locale: str | N
             and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL)
             and column.pattern is not None
         ):
-            result[name] = _write_numbers(df[name], column, parsed_locale)
+            result[name] = write_numbers(df[name], column, parsed_locale)
     return result
 
 
@@ -726,21 +723,20 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile, locale: str 
         if column is None:
             continue
         if column.input_dtype is not None:
-            result[name] = _restore_input_dtype(df[name], column, column.input_dtype, parsed_locale)
+            result[name] = _restore_input_dtype(df[name], column, parsed_locale)
         elif column.is_time_only() and pd.api.types.is_datetime64_any_dtype(df[name]):
             times = df[name].dt.time
             result[name] = times.where(df[name].notna(), None)
     return result
 
 
-def _restore_input_dtype(
-    series: pd.Series, column: ColumnProfile, input_dtype: str, locale: Locale | None
-) -> pd.Series:
+def _restore_input_dtype(series: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
+    input_dtype = column.input_dtype
     if input_dtype in _BOOL_DTYPES:
         return _to_input_booleans(series, input_dtype)
     if column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
-        series = _write_numbers(series, column, locale)
+        series = write_numbers(series, column, locale)
     elif column.from_text and column.value_type == ValueType.DATETIME:
         series = format_datetimes(series, column.pattern)
     if input_dtype == "category":
@@ -1453,7 +1449,7 @@ def _to_decimals(values: pd.Series) -> pd.Series:
     return pd.to_numeric(values, errors="coerce").astype("Float64")
 
 
-def _write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
+def write_numbers(values: pd.Series, column: ColumnProfile, locale: Locale | None) -> pd.Series:
     """Write an INTEGER or DECIMAL column as text with its pattern, as it was written in a text input.
 
     A pattern such as ``0.00`` or ``$#,##0.00`` is written by ``format_numbers`` with the locale's

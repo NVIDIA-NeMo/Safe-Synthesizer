@@ -326,9 +326,6 @@ class SafeSynthesizer(ConfigBuilder):
         # Why PII replay could not run, shown in the evaluation report; None when it ran or was turned off.
         self._pii_replay_skipped_reason: str | None = None
         self._pii_plan_source: str | None = None
-        # The generated records in their value types, before ``evaluate`` restores a DataFrame input's dtypes;
-        # ``save_results`` writes the CSV from these, since restored text such as "$1,234.50" can't be formatted again.
-        self._typed_synthetic_data: pd.DataFrame | None = None
         # The stage in progress, reported as failedStage when a run errors or is canceled.
         self._stage: RunStageEnum | None = None
         self._llm_metadata: ModelMetadata | None = None
@@ -1107,7 +1104,6 @@ class SafeSynthesizer(ConfigBuilder):
             generate_results=self.generator.gen_results,
         )
         if isinstance(self.results.synthetic_data, pd.DataFrame):
-            self._typed_synthetic_data = self.results.synthetic_data
             # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
             self.results.synthetic_data = restore_input_dtypes(
                 self.results.synthetic_data, self._profile, locale=self._data_locale()
@@ -1174,7 +1170,7 @@ class SafeSynthesizer(ConfigBuilder):
                 to ``workdir.output_file`` when ``None``.
         """
         self._stage = RunStageEnum.SAVING
-        if self.results is None or self._typed_synthetic_data is None:
+        if self.results is None:
             raise InternalError("save_results needs evaluate() to have run first")
 
         workdir = self._workdir
@@ -1189,9 +1185,10 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
-        # DATETIME columns with the input's date format.
-        format_for_output(self._typed_synthetic_data, self._profile, locale=self._data_locale()).to_csv(
+        # Written from the generated records in their value types, not results.synthetic_data, whose restored
+        # text such as "$1,234.50" can't be formatted again. DECIMAL columns are written with the input's
+        # decimal places, so 12.5 is written 12.50, and DATETIME columns with the input's date format.
+        format_for_output(self.generator.gen_results.df, self._profile, locale=self._data_locale()).to_csv(
             str(output_file), index=False
         )
         logger.info(f"Saved synthetic data to {output_file}")

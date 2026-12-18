@@ -20,7 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerBackend,
     PiiSamplerConfig,
 )
-from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns, write_numbers
 from nemo_safe_synthesizer.errors import DataError, GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.replacement.executor import (
     ReplacementExecutionResult,
@@ -1313,7 +1313,7 @@ class TestKnownValueMatching:
             base_seed=42,
             free_text_detector=_StaticDetector([]),
             find_and_replace=True,
-            number_writers={"account": partial(profile["account"].write_numbers, locale=None)},
+            number_writers={"account": partial(write_numbers, column=profile["account"], locale=None)},
         ).execute(dataframe)
 
         replacement = int(str(result.dataframe.at[0, "account"]))
@@ -1335,7 +1335,7 @@ class TestKnownValueMatching:
             base_seed=42,
             free_text_detector=_StaticDetector([]),
             find_and_replace=True,
-            number_writers={"account": partial(profile["account"].write_numbers, locale=None)},
+            number_writers={"account": partial(write_numbers, column=profile["account"], locale=None)},
         ).execute(dataframe)
 
         replacement = int(str(result.dataframe.at[0, "account"]))
