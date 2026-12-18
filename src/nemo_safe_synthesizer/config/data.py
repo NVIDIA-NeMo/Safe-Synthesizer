@@ -16,7 +16,6 @@ from typing import (
 
 from pydantic import (
     Field,
-    PrivateAttr,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -226,44 +225,10 @@ class DataParameters(Parameters):
             return normalize_column_settings(cast(Mapping[object, object], value))
         return value
 
-    # Resolved by time-series preprocessing during training, never configured or saved: the timestamp
-    # column's strftime format (or "elapsed_seconds" for numeric timestamps) and the range generation
-    # covers. Training saves them with the model's time-series metadata, which generation reads on resume.
-    _timestamp_format: str | None = PrivateAttr(default=None)
-    _start_timestamp: str | int | None = PrivateAttr(default=None)
-    _stop_timestamp: str | int | None = PrivateAttr(default=None)
-
     @property
     def timestamp_column(self) -> str | None:
         """The time-series timestamp column: ``order_training_examples_by`` in time-series mode, else None."""
         return self.order_training_examples_by if self.is_timeseries else None
-
-    @property
-    def timestamp_format(self) -> str | None:
-        """The timestamp column's resolved strftime format, ``"elapsed_seconds"``, or None before preprocessing."""
-        return self._timestamp_format
-
-    @timestamp_format.setter
-    def timestamp_format(self, value: str | None) -> None:
-        self._timestamp_format = value
-
-    @property
-    def start_timestamp(self) -> str | int | None:
-        """Where generation starts, resolved from the timestamp column's ``min_value``; None before preprocessing."""
-        return self._start_timestamp
-
-    @start_timestamp.setter
-    def start_timestamp(self, value: str | int | None) -> None:
-        self._start_timestamp = value
-
-    @property
-    def stop_timestamp(self) -> str | int | None:
-        """Where generation stops, resolved from the timestamp column's ``max_value``; None before preprocessing."""
-        return self._stop_timestamp
-
-    @stop_timestamp.setter
-    def stop_timestamp(self, value: str | int | None) -> None:
-        self._stop_timestamp = value
 
     @model_validator(mode="after")
     def _check_ordering_and_time_series(self) -> Self:

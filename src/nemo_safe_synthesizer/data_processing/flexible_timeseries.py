@@ -145,10 +145,7 @@ def prepare_flexible_timeseries_data(
     ordered_columns = [group_column, metadata.index_column, *payload_columns, metadata.marker_column]
     working = working.loc[:, ordered_columns]
 
-    data_config.timestamp_format = "elapsed_seconds"
     data_config.timestamp_interval_seconds = 1
-    data_config.start_timestamp = 0
-    data_config.stop_timestamp = metadata.max_records - 1
     config.data.group_training_examples_by = group_column
     config.data.order_training_examples_by = metadata.index_column
     return working, group_column
@@ -176,11 +173,12 @@ def finalize_flexible_timeseries_controls(
 
     Args:
         data: Preprocessed training data in the flexible representation.
-        config: Resolved parameters; the generation stop timestamp is updated.
+        config: Resolved parameters, which name the group column.
         metadata: Flexible metadata resolved before preprocessing.
 
     Returns:
-        The data with consistent control columns and the updated metadata.
+        The data with consistent control columns and the updated metadata. Generation stops at
+        ``max_records - 1``, which the caller saves as the time-series ``stop_timestamp``.
     """
     group_column = config.data.group_training_examples_by
     if data.empty or group_column is None:
@@ -188,5 +186,4 @@ def finalize_flexible_timeseries_controls(
     working = data.reset_index(drop=True)
     _assign_sequence_controls(working, group_column, metadata)
     max_records = int(working.groupby(group_column, sort=False).size().max())
-    config.data.stop_timestamp = max_records - 1
     return working, metadata.model_copy(update={"max_records": max_records})

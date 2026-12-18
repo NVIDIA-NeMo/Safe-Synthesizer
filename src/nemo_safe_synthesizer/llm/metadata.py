@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
-from typing import Any, ClassVar, Literal, NamedTuple, TypeAlias
+from typing import Any, ClassVar, Literal, TypeAlias
 
 from pydantic import (
     BaseModel,
@@ -75,14 +75,6 @@ class FlexibleTimeseriesMetadata(BaseModel):
         default=None,
         description="User-asserted spacing between consecutive source timestamps.",
     )
-
-
-class ResolvedTimestamps(NamedTuple):
-    """The timestamp column's format and the range generation covers, as time-series preprocessing resolved them."""
-
-    timestamp_format: str | None
-    start_timestamp: str | int | None
-    stop_timestamp: str | int | None
 
 
 class TimeseriesMetadata(BaseModel):
@@ -529,22 +521,6 @@ class ModelMetadata(BaseModel):
             Dict representation of the config.
         """
         return config.to_dict()
-
-    def resolved_timestamps(self, config: SafeSynthesizerParameters) -> ResolvedTimestamps:
-        """Return the timestamp format, start and stop generation uses.
-
-        Training resolves them into ``config.data``; a resumed run, whose saved configuration lacks
-        them, reads those saved with the model (``timeseries_metadata``).
-        """
-        data = config.data
-        saved = self.timeseries_metadata
-        if saved is None:
-            return ResolvedTimestamps(data.timestamp_format, data.start_timestamp, data.stop_timestamp)
-        return ResolvedTimestamps(
-            data.timestamp_format or saved.timestamp_format,
-            data.start_timestamp if data.start_timestamp is not None else saved.start_timestamp,
-            data.stop_timestamp if data.stop_timestamp is not None else saved.stop_timestamp,
-        )
 
     @property
     def adapter_path(self) -> Path:

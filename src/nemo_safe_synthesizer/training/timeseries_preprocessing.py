@@ -17,6 +17,7 @@ from ..data_processing.timeseries_validation import (
     resolve_timeseries_routing,
     validate_deterministic_inspection,
 )
+from ..errors import InternalError
 from ..llm.metadata import TimeseriesMetadata
 from ..observability import get_logger
 
@@ -61,7 +62,8 @@ def process_timeseries_data(
     Groups with different lengths, ranges, or unasserted intervals are
     automatically transformed to use a generated sequence index and final-row
     marker. The passed configuration is updated with the selected
-    representation and resolved timestamp metadata.
+    representation; the resolved timestamp format, start and stop go in the
+    returned metadata.
 
     Args:
         training_df: The training DataFrame.
@@ -84,7 +86,9 @@ def process_timeseries_data(
 
     data_config = config.data
     metadata = routing.timeseries_metadata
-    if metadata is not None and metadata.flexible is not None:
+    if metadata is None:
+        raise InternalError("time-series routing returned no metadata")
+    if metadata.flexible is not None:
         training_df, group_column = prepare_flexible_timeseries_data(
             training_df,
             config,
@@ -98,6 +102,14 @@ def process_timeseries_data(
                 "failed_constraints": list(routing.failed_constraints),
                 "sequence_max_records": metadata.flexible.max_records,
             },
+        )
+        # Flexible records are ordered by a sequence index, so the range is elapsed record numbers.
+        metadata = metadata.model_copy(
+            update={
+                "timestamp_format": "elapsed_seconds",
+                "start_timestamp": 0,
+                "stop_timestamp": metadata.flexible.max_records - 1,
+            }
         )
         return training_df, config, metadata
 
@@ -116,12 +128,14 @@ def process_timeseries_data(
         logger.info(f"Added timestamp column '{validation.timestamp_column}' with elapsed seconds")
     config.data.group_training_examples_by = validation.group_by_column
     config.data.order_training_examples_by = validation.timestamp_column
-    data_config.timestamp_format = validation.timestamp_format
     data_config.timestamp_interval_seconds = validation.timestamp_interval_seconds
-    data_config.start_timestamp = _bound_or(
-        config, "min_value", validation.start_timestamp, validation.timestamp_format
+    metadata = metadata.model_copy(
+        update={
+            "timestamp_format": validation.timestamp_format,
+            "start_timestamp": _bound_or(config, "min_value", validation.start_timestamp, validation.timestamp_format),
+            "stop_timestamp": _bound_or(config, "max_value", validation.stop_timestamp, validation.timestamp_format),
+        }
     )
-    data_config.stop_timestamp = _bound_or(config, "max_value", validation.stop_timestamp, validation.timestamp_format)
     is_elapsed_time = validation.is_elapsed_time
     logger.info(f"Resolved time-series timestamp format: {validation.timestamp_format}")
     if validation.timestamp_interval_seconds is not None:
@@ -133,13 +147,9 @@ def process_timeseries_data(
 
     # Step 7: Convert timestamp back to string format
     # Skip string conversion for elapsed_seconds format (values are already numeric)
-    if (
-        not is_elapsed_time
-        and data_config.timestamp_format is not None
-        and data_config.timestamp_format != "elapsed_seconds"
-    ):
-        training_df[data_config.timestamp_column] = format_datetimes(
-            training_df[data_config.timestamp_column], data_config.timestamp_format
+    if not is_elapsed_time and validation.timestamp_format != "elapsed_seconds":
+        training_df[validation.timestamp_column] = format_datetimes(
+            training_df[validation.timestamp_column], validation.timestamp_format
         )
 
     training_df = _reorder_timeseries_columns(

@@ -51,7 +51,6 @@ def test_flexible_timeseries_finalize_controls_after_rows_are_removed(
     assert group_a[metadata.index_column].tolist() == expected_a_indices
     assert group_a[metadata.marker_column].tolist() == expected_a_markers
     assert updated.max_records == 2
-    assert resolved.data.stop_timestamp == 1
 
 
 def test_flexible_timeseries_finalize_controls_keeps_unchanged_data():
