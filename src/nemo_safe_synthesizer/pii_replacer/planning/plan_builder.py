@@ -192,7 +192,10 @@ def apply_dependencies(
     *,
     classifications: Sequence[ColumnClassification],
 ) -> PiiReplacementPlan:
-    """Validate and apply selected dependency edges using classified entity types."""
+    """Validate and apply selected dependency edges using classified entity types.
+
+    A target without a selected edge keeps the dependencies ``plan`` gives it, such as those the user set.
+    """
     dependencies_by_target: dict[str, list[ConditioningColumn]] = {}
     classifications_by_column = _classifications_by_column(classifications)
     targets = _validate_plan_classifications(plan, classifications_by_column)
@@ -221,7 +224,7 @@ def apply_dependencies(
                 column_name=spec.column_name,
                 entity_type=spec.entity_type,
                 pattern=spec.pattern,
-                depends_on=dependencies_by_target.get(spec.column_name, []),
+                depends_on=dependencies_by_target.get(spec.column_name, spec.depends_on),
             )
             for spec in plan.columns_to_replace
         ],

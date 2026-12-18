@@ -24,8 +24,7 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings
 from nemo_safe_synthesizer.pii_replacer.planning import (
-    ClassifiedPlan,
-    ColumnClassification,
+    PlanCompletion,
     PlanDiscoveryInput,
     PlanEnhancer,
     resolve_columns,
@@ -39,7 +38,10 @@ _GENDER_CATALOG = {EntityType.GENDER: ("female", "male")}
 
 
 class ScriptedClassifier(PlanEnhancer):
-    """Stands in for LLM classification: records each input and answers with fixed entity types and a plan."""
+    """Stands in for the LLM: records each input, answers with fixed entity types, and completes plans from ``plan``.
+
+    ``plan`` gives the patterns and dependencies the LLM would add, for the columns each completion asks about.
+    """
 
     def __init__(
         self,
@@ -52,18 +54,29 @@ class ScriptedClassifier(PlanEnhancer):
         self.plan = plan or PiiReplacementPlan()
         self.servers = servers
         self.inputs: list[PlanDiscoveryInput] = []
+        self.completions: list[PlanCompletion] = []
         self.running_during: dict[str, bool] = {}
 
-    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
         self.inputs.append(discovery_input)
         if self.servers:
             self.running_during["classify"] = self.servers[-1].running
-        classifications = [
-            ColumnClassification(column_name=name, entity_type=entity_type)
-            for name, entity_type in self.entity_types.items()
-        ]
-        return ClassifiedPlan(
-            classifications=(*classifications, *discovery_input.fixed_classifications), plan=self.plan
+        return dict(self.entity_types)
+
+    def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+        self.completions.append(completion)
+        scripted = {spec.column_name: spec for spec in self.plan.columns_to_replace}
+        specs = []
+        for spec in completion.plan.columns_to_replace:
+            answer = scripted.get(spec.column_name)
+            update: dict[str, object] = {}
+            if answer is not None and spec.column_name in completion.propose_patterns:
+                update["pattern"] = answer.pattern
+            if answer is not None and spec.column_name in completion.select_dependencies:
+                update["depends_on"] = answer.depends_on
+            specs.append(spec.model_copy(update=update))
+        return PiiReplacementPlan(
+            columns_to_replace=specs, data_to_sampler_value_mapping=completion.plan.data_to_sampler_value_mapping
         )
 
     def discover_data_to_sampler_value_mapping(
@@ -89,8 +102,11 @@ class RecordingMapper:
 
 
 class FailingClassifier(PlanEnhancer):
-    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
         raise AssertionError("LLM classification must not run")
+
+    def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+        raise AssertionError("LLM plan completion must not run")
 
     def discover_data_to_sampler_value_mapping(
         self, dataframe: pd.DataFrame, plan: PiiReplacementPlan, catalog: object
@@ -166,10 +182,8 @@ class TestResolveColumns:
         discovery_input = classifier.inputs[0]
         assert discovery_input.classify is not None
         assert "name" not in discovery_input.classify
-        assert discovery_input.fixed_classifications == (
-            ColumnClassification(column_name="name", entity_type=EntityType.FULL_NAME, pattern="{First} {Last}"),
-        )
-        assert discovery_input.fixed_patterns == {"name"}
+        # A pattern the user set is never proposed again.
+        assert all("name" not in completion.propose_patterns for completion in classifier.completions)
         assert resolved.settings["name"].pattern == "{First} {Last}"
 
     def test_every_entity_type_set_starts_no_llm(
@@ -204,7 +218,6 @@ class TestResolveColumns:
 
         resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config, enhancer=classifier)
 
-        assert classifier.inputs[0].kept_columns == {"name"}
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is False
         assert _targets(resolved.plan) == ["email"]
@@ -218,7 +231,7 @@ class TestResolveColumns:
             dataframe, _profile(dataframe), config, enhancer=classifier, sampler_value_catalog=_GENDER_CATALOG
         )
 
-        assert classifier.inputs[0].fixed_dependencies == {"first_name": ("sex",)}
+        assert all("first_name" not in completion.select_dependencies for completion in classifier.completions)
         assert resolved.settings["first_name"].depends_on == ["sex"]
         assert [dependency.column_name for dependency in resolved.plan.columns_to_replace[0].depends_on] == ["sex"]
 
@@ -399,8 +412,11 @@ class TestResolveColumnsWithLocalServer:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         class BrokenClassifier(PlanEnhancer):
-            def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
                 raise RuntimeError("inference failed")
+
+            def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+                raise AssertionError("not reached")
 
         monkeypatch.setattr(_LLM_ENHANCER, lambda config, settings=None: BrokenClassifier())
 

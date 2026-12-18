@@ -56,6 +56,7 @@ def _resolve(
     timestamp: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, ColumnSettings], DatasetProfile]:
     """Read ``columns`` as ``_read`` does and resolve their settings, as ``resolve_columns`` does."""
+    classification = classification or Classification()
     df, profile = _read(columns, raw)
     df, profile = read_as_text(df, profile, columns_to_read_as_text(profile, _settings(raw), classification))
     settings, decided = resolve_column_settings(
@@ -294,15 +295,13 @@ class TestResolve:
             _resolve({"id": [f"A{i}" for i in range(20)]}, {"id": {"pattern": "A##"}})
 
     def test_replace_follows_the_entity_type(self):
-        classification = Classification(
-            entity_types={"name": EntityType.FULL_NAME, "sex": EntityType.GENDER},
-            depends_on={"name": ["sex"]},
-        )
+        classification = Classification(entity_types={"name": EntityType.FULL_NAME, "sex": EntityType.GENDER})
         _, settings, _ = _resolve(
             {"name": [f"Ann Lee {i}" for i in range(20)], "sex": ["F", "M"] * 10}, classification=classification
         )
         assert settings["name"].replace is True
-        assert settings["name"].depends_on == ["sex"]
+        # The LLM selects dependencies later, on the replacement plan.
+        assert settings["name"].depends_on == []
         assert settings["sex"].replace is False
         assert settings["sex"].categorical is True
 
@@ -335,17 +334,16 @@ class TestResolve:
                 protected=frozenset({"id"}),
             )
 
-    def test_text_patterns_come_from_classification_and_date_patterns_from_detection(self):
+    def test_text_patterns_are_left_to_the_plan_and_date_patterns_come_from_detection(self):
         classification = Classification(
-            entity_types={"id": EntityType.UNIQUE_IDENTIFIER, "dob": EntityType.DATE_OF_BIRTH},
-            patterns={"id": "A##", "dob": "%d.%m.%Y"},
+            entity_types={"id": EntityType.UNIQUE_IDENTIFIER, "dob": EntityType.DATE_OF_BIRTH}
         )
-        _, settings, profile = _resolve(
+        _, settings, _ = _resolve(
             {"id": [f"A{i:02d}" for i in range(20)], "dob": [f"2000-01-{i + 1:02d}" for i in range(20)]},
             classification=classification,
         )
-        assert settings["id"].pattern == "A##"
-        assert profile["id"].pattern == "A##"
+        # The LLM proposes a replaced text column's pattern later, on the replacement plan.
+        assert settings["id"].pattern is None
         assert settings["dob"].pattern == "%Y-%m-%d"
 
     def test_unknown_columns_are_reported_by_name(self):
@@ -363,8 +361,7 @@ class TestReplacementPlan:
                 "sex": EntityType.GENDER,
                 "doctor": EntityType.FULL_NAME,
                 "phone": EntityType.PHONE_NUMBER,
-            },
-            depends_on={"name": ["sex"]},
+            }
         )
         _, settings, _ = _resolve(
             {
@@ -373,7 +370,11 @@ class TestReplacementPlan:
                 "doctor": ["Dr. A", "Dr. B"] * 10,
                 "phone": [f"555-{i:04d}" for i in range(20)],
             },
-            {"doctor": {"replace": False}, "sex": {"sampler_values": {"F": ["female"], "M": ["male"]}}},
+            {
+                "name": {"depends_on": ["sex"]},
+                "doctor": {"replace": False},
+                "sex": {"sampler_values": {"F": ["female"], "M": ["male"]}},
+            },
             classification=classification,
         )
         return with_sampler_values(settings, {})

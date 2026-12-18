@@ -14,6 +14,8 @@ A run decides each column's settings once, before holdout, and every later step 
    the user set its ``value_type``.
 3. ``resolve_column_settings`` turns those into concrete settings: entity type, pattern,
    ``replace``, ``depends_on`` and the column flags. A field the user set is never changed.
+   The resolver then builds the replacement plan from them (``replacement_plan``), and the LLM
+   proposes patterns and selects dependencies on that plan.
 4. After holdout and PII replacement, ``fill_allowed_values`` measures the allowed values the
    user left ``auto`` on the training split.
 
@@ -75,15 +77,13 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Classification:
-    """What LLM classification decided for the columns it saw; empty when it didn't run.
+    """The entity types LLM classification decided for the columns it saw; empty when it didn't run.
 
     A column it called no known entity is absent from ``entity_types``, and rule-based
     classification decides it.
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
-    patterns: Mapping[str, str | None] = field(default_factory=dict)
-    depends_on: Mapping[str, list[str]] = field(default_factory=dict)
 
 
 def check_column_names(settings: Mapping[str, ColumnSettings], columns: Iterable[str]) -> None:
@@ -109,7 +109,7 @@ def check_column_names(settings: Mapping[str, ColumnSettings], columns: Iterable
 def columns_to_read_as_text(
     profile: DatasetProfile,
     user_settings: Mapping[str, ColumnSettings],
-    classification: Classification | None = None,
+    classification: Classification,
 ) -> list[str]:
     """Return the columns to read again as text: those whose entity type needs TEXT, but read as another type.
 
@@ -121,7 +121,6 @@ def columns_to_read_as_text(
 
     Pass the columns to ``dataset_profile.read_as_text`` before ``resolve_column_settings``.
     """
-    classification = classification or Classification()
     names = []
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
@@ -151,7 +150,7 @@ def resolve_column_settings(
     profile: DatasetProfile,
     user_settings: Mapping[str, ColumnSettings],
     *,
-    classification: Classification | None = None,
+    classification: Classification,
     protected_columns: Set[str] = frozenset(),
     timestamp_column: str | None = None,
     replacing: bool = True,
@@ -163,14 +162,15 @@ def resolve_column_settings(
     field the user left ``auto``:
 
     - ``entity_type``: LLM classification's answer, or else rule-based classification's.
-    - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column; for a TEXT column,
-      LLM classification's proposal when the entity type takes a pattern, or else none.
+    - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column; none for a TEXT
+      column, for which LLM classification later proposes one when the column is replaced and
+      its entity type takes a pattern (see ``pii_replacer.planning.resolver``).
     - ``replace``: whether PII replacement replaces the entity type by default; never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
       A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.
-    - ``depends_on``: LLM classification's choice for a replaced column, or else none. With
-      ``replacing`` false a replaced column's ``depends_on`` stays ``auto``: no run chose it, and a
-      later run that replaces does.
+    - ``depends_on``: none; LLM classification later selects a replaced column's dependencies
+      on the replacement plan. With ``replacing`` false a replaced column's ``depends_on`` stays
+      ``auto``: no run chose it, and a later run that replaces does.
     - ``categorical`` and ``evaluate_quality``: the column flag rules in
       ``dataset_profile.finalize_profile``; ``timestamp_column`` is never categorical.
 
@@ -180,7 +180,7 @@ def resolve_column_settings(
     Args:
         profile: The profile value type detection made of the full input.
         user_settings: ``data.columns``, by column name.
-        classification: LLM classification's results, if it ran.
+        classification: LLM classification's entity types; empty when it didn't run.
         protected_columns: Columns that are never replaced unless the user says so.
         timestamp_column: The time-series timestamp column, which is never inferred categorical.
         replacing: Whether this run replaces PII; false for ``replace_pii: null``.
@@ -195,7 +195,6 @@ def resolve_column_settings(
             inferred break a rule in ``BANNED_COMBINATIONS``, or the user set ``replace: true`` on a
             protected column.
     """
-    classification = classification or Classification()
     partial: dict[str, ColumnSettings] = {}
     for column in profile.columns:
         user = user_settings.get(column.name) or ColumnSettings()
@@ -233,13 +232,10 @@ def _decide_descriptive_fields(
     entity_type = _entity_type(column, user, classification)
     if not _fits(column, entity_type):
         _raise_entity_value_type(column, user, entity_type)
-    takes_pattern = ENTITY_BY_TYPE[entity_type].pattern_syntax is not None
     if user.pattern != AUTO_STR:
         pattern = user.pattern
     elif value_type in (ValueType.DATETIME, ValueType.INTEGER, ValueType.DECIMAL):
         pattern = column.pattern
-    elif value_type == ValueType.TEXT and takes_pattern:
-        pattern = classification.patterns.get(name)
     else:
         pattern = None
     if isinstance(user.replace, bool):
@@ -262,8 +258,6 @@ def _decide_descriptive_fields(
         depends_on = list(user.depends_on)
     elif replace and not replacing:
         depends_on = AUTO_STR
-    elif replace:
-        depends_on = list(classification.depends_on.get(name, []))
     else:
         depends_on = []
     return user.model_copy(

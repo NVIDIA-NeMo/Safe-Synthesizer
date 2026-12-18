@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import (
+    ENTITY_BY_TYPE,
     ConditioningColumn,
     EntityType,
     PiiColumnPlan,
@@ -28,11 +29,12 @@ from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
 from nemo_safe_synthesizer.pii_replacer.planning import (
-    ClassifiedPlan,
     ColumnClassification,
     LLMPlanEnhancer,
+    PlanCompletion,
     PlanDiscoveryInput,
     PlanEnhancer,
+    plan_from_classifications,
     resolve_columns,
 )
 from nemo_safe_synthesizer.pii_replacer.planning import llm as llm_module
@@ -111,24 +113,21 @@ class ScriptedTransport:
 
 
 class FixedEnhancer(PlanEnhancer):
-    """Return one plan, whatever the input, without an LLM; its targets and dependencies give the classifications."""
+    """Return one plan, whatever the input, without an LLM; its targets and dependencies give the entity types."""
 
     def __init__(self, plan: PiiReplacementPlan) -> None:
         self.plan = plan
 
-    def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
-        found = {item.column_name: item for item in discovery_input.fixed_classifications}
+    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+        found: dict[str, EntityType | None] = {}
         for spec in self.plan.columns_to_replace:
-            found.setdefault(
-                spec.column_name, ColumnClassification(column_name=spec.column_name, entity_type=spec.entity_type)
-            )
+            found.setdefault(spec.column_name, spec.entity_type)
             for dependency in spec.depends_on:
-                if dependency.entity_type is not None:
-                    found.setdefault(
-                        dependency.column_name,
-                        ColumnClassification(column_name=dependency.column_name, entity_type=dependency.entity_type),
-                    )
-        return ClassifiedPlan(classifications=tuple(found.values()), plan=self.plan)
+                found.setdefault(dependency.column_name, dependency.entity_type)
+        return found
+
+    def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+        return self.plan
 
 
 def resolve_plan(
@@ -136,15 +135,43 @@ def resolve_plan(
     data_config: DataParameters,
     *,
     enhancer: PlanEnhancer,
+    replacing: bool = True,
 ) -> PiiReplacementPlan:
-    """Run ``enhancer`` on every column of ``dataframe`` and check the plan against it, as column resolution does."""
-    discovery_input = PlanDiscoveryInput(
-        dataframe=dataframe,
-        group_column=data_config.group_training_examples_by,
-        protected_columns=get_protected_columns(data_config),
-        column_profiles=_profile_columns(dataframe),
+    """Classify every column with ``enhancer``, complete the plan built from the answers, and check it, as resolution does.
+
+    Every replaced column whose entity type takes a pattern gets one proposed, and, with ``replacing``,
+    every replaced column gets its dependencies selected.
+    """
+    protected = get_protected_columns(data_config)
+    answers = enhancer.classify(
+        PlanDiscoveryInput(
+            dataframe=dataframe,
+            group_column=data_config.group_training_examples_by,
+            protected_columns=protected,
+            column_profiles=_profile_columns(dataframe),
+        )
     )
-    plan = enhancer.classify_and_plan(discovery_input).plan
+    entity_types = {str(name): answers.get(str(name)) or EntityType.OTHER for name in dataframe.columns}
+    plan = plan_from_classifications(
+        [ColumnClassification(column_name=name, entity_type=entity_type) for name, entity_type in entity_types.items()],
+        expected_columns=set(entity_types),
+        protected_columns=protected,
+    )
+    targets = [spec.column_name for spec in plan.columns_to_replace]
+    propose = frozenset(name for name in targets if ENTITY_BY_TYPE[entity_types[name]].pattern_syntax is not None)
+    if targets:
+        plan = enhancer.complete_plan(
+            PlanCompletion(
+                dataframe=dataframe,
+                plan=plan,
+                entity_types=entity_types,
+                column_profiles=_profile_columns(
+                    dataframe.loc[:, [name for name in dataframe.columns if name in propose]]
+                ),
+                propose_patterns=propose,
+                select_dependencies=frozenset(targets) if replacing else frozenset(),
+            )
+        )
     validate_plan(dataframe, plan, data_config=data_config)
     return plan
 
@@ -220,9 +247,12 @@ class TestClassificationBatching:
         captured: list[PlanDiscoveryInput] = []
 
         class CapturingClassifier(PlanEnhancer):
-            def classify_and_plan(self, discovery_input: PlanDiscoveryInput) -> ClassifiedPlan:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
                 captured.append(discovery_input)
-                return ClassifiedPlan(classifications=(), plan=PiiReplacementPlan())
+                return {}
+
+            def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
+                return completion.plan
 
         resolve_plan(
             dataframe,
@@ -762,17 +792,9 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({"first_name": ["Ada"], "gender": ["F"]})
         enhancer, transport = _enhancer([_classifications({"first_name": "first_name", "gender": "gender"})])
 
-        classified = enhancer.classify_and_plan(
-            PlanDiscoveryInput(
-                dataframe=dataframe,
-                group_column=None,
-                protected_columns=frozenset(),
-                column_profiles=_profile_columns(dataframe),
-                select_dependencies=False,
-            )
-        )
+        plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer, replacing=False)
 
-        assert [spec.depends_on for spec in classified.plan.columns_to_replace] == [[]]
+        assert [spec.depends_on for spec in plan.columns_to_replace] == [[]]
         assert len(transport.calls) == 1
 
     def test_dependency_answer_cannot_choose_two_sources_of_one_entity_type(self) -> None:
