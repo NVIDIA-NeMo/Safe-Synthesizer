@@ -420,8 +420,7 @@ def create_processor(
         parse_patterns = {name: strptime_pattern(pattern) for name, pattern in datetime_patterns.items()}
         schema = {**schema, DATETIME_PATTERNS_KEY: parse_patterns}
         if datetime_bounds:
-            bounds = {column: list(pair) for column, pair in datetime_bounds.items() if column in datetime_patterns}
-            schema[DATETIME_BOUNDS_KEY] = bounds
+            schema[DATETIME_BOUNDS_KEY] = {column: list(pair) for column, pair in datetime_bounds.items()}
     if config.data.is_timeseries:
         processor = TimeSeriesDataProcessor(
             schema,
