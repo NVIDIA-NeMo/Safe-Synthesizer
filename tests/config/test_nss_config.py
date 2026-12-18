@@ -257,7 +257,7 @@ class TestSafeSynthesizerParameters:
 
     def test_timestamp_interval_must_be_positive(self):
         """Negative ``timestamp_interval_seconds`` is rejected at construction time."""
-        with pytest.raises(ValueError, match="positive"):
+        with pytest.raises(ValueError, match="greater than 0"):
             DataParameters(is_timeseries=True, timestamp_interval_seconds=-1)
 
     def test_timeseries_without_group_column_warns(self):

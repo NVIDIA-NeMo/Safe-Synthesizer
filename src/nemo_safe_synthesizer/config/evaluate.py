@@ -165,7 +165,7 @@ class EvaluationParameters(Parameters):
     machine learning performance assessments.
     """
 
-    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
             "mandatory_columns": (
                 "evaluation.mandatory_columns was removed; set evaluate_quality for a column in data.columns"

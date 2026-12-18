@@ -103,103 +103,12 @@ class TestPiiColumnPlan:
             PiiColumnPlan(
                 column_name="name",
                 entity_type=EntityType.FULL_NAME,
-                depends_on=[ConditioningColumn(column_name="name")],
+                depends_on=[ConditioningColumn(column_name="name", entity_type=EntityType.FULL_NAME)],
             )
 
 
 @pytest.mark.unit
 class TestPiiReplacementPlan:
-    def test_omitted_depends_on_entity_type_is_inferred(self) -> None:
-        plan = PiiReplacementPlan.model_validate(
-            {
-                "columns_to_replace": [
-                    {"column_name": "first_name", "entity_type": "first_name"},
-                    {
-                        "column_name": "email",
-                        "entity_type": "email",
-                        "depends_on": [{"column_name": "first_name"}],
-                    },
-                ]
-            }
-        )
-        dependency = plan.columns_to_replace[1].depends_on[0]
-        assert dependency.entity_type is EntityType.FIRST_NAME
-
-    def test_inference_does_not_mutate_a_column_plan_reused_across_plans(self) -> None:
-        email = PiiColumnPlan(
-            column_name="email",
-            entity_type=EntityType.EMAIL,
-            depends_on=[ConditioningColumn(column_name="person")],
-        )
-
-        first = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(column_name="person", entity_type=EntityType.FIRST_NAME),
-                email,
-            ]
-        )
-        assert first.columns_to_replace[1].depends_on[0].entity_type is EntityType.FIRST_NAME
-        assert email.depends_on[0].entity_type is None
-
-        second = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(column_name="person", entity_type=EntityType.LAST_NAME),
-                email,
-            ]
-        )
-        assert second.columns_to_replace[1].depends_on[0].entity_type is EntityType.LAST_NAME
-        assert email.depends_on[0].entity_type is None
-        assert first.columns_to_replace[1].depends_on[0].entity_type is EntityType.FIRST_NAME
-
-    def test_omitted_type_errors_when_column_is_not_a_replace_target(self) -> None:
-        with pytest.raises(ValidationError, match="'gender' is missing entity_type.*read-only conditioners"):
-            PiiReplacementPlan.model_validate(
-                {
-                    "columns_to_replace": [
-                        {
-                            "column_name": "first_name",
-                            "entity_type": "first_name",
-                            "depends_on": [{"column_name": "gender"}],
-                        }
-                    ]
-                }
-            )
-
-    @pytest.mark.parametrize("entity_type", ["first_name", None])
-    def test_replacement_conditioner_may_repeat_a_matching_type(self, entity_type: str | None) -> None:
-        plan = PiiReplacementPlan.model_validate(
-            {
-                "columns_to_replace": [
-                    {"column_name": "first_name", "entity_type": "first_name"},
-                    {
-                        "column_name": "email",
-                        "entity_type": "email",
-                        "depends_on": [{"column_name": "first_name", "entity_type": entity_type}],
-                    },
-                ]
-            }
-        )
-
-        assert plan.columns_to_replace[1].depends_on[0].entity_type is EntityType.FIRST_NAME
-
-    def test_replacement_conditioner_type_must_match_its_entry(self) -> None:
-        entity_type = "last_name"
-        with pytest.raises(ValidationError, match="but its columns_to_replace entry has 'first_name'"):
-            PiiReplacementPlan.model_validate(
-                {
-                    "columns_to_replace": [
-                        {"column_name": "first_name", "entity_type": "first_name"},
-                        {
-                            "column_name": "email",
-                            "entity_type": "email",
-                            "depends_on": [
-                                {"column_name": "first_name", "entity_type": entity_type},
-                            ],
-                        },
-                    ]
-                }
-            )
-
     def test_replaceable_conditioner_must_be_a_replace_target(self) -> None:
         with pytest.raises(ValidationError, match="set replace: true on that column in data.columns"):
             PiiReplacementPlan.model_validate(
@@ -243,8 +152,8 @@ class TestPiiReplacementPlan:
                         "column_name": "email",
                         "entity_type": "email",
                         "depends_on": [
-                            {"column_name": "first_name"},
-                            {"column_name": "last_name"},
+                            {"column_name": "first_name", "entity_type": "first_name"},
+                            {"column_name": "last_name", "entity_type": "last_name"},
                             {"column_name": "employer", "entity_type": "organization"},
                         ],
                     },
@@ -261,8 +170,8 @@ class TestPiiReplacementPlan:
                             "column_name": "email",
                             "entity_type": "email",
                             "depends_on": [
-                                {"column_name": "first_name"},
-                                {"column_name": "legal_name"},
+                                {"column_name": "first_name", "entity_type": "first_name"},
+                                {"column_name": "legal_name", "entity_type": "full_name"},
                             ],
                         },
                     ]
@@ -279,7 +188,7 @@ class TestPiiReplacementPlan:
                             "column_name": "first_name",
                             "entity_type": "first_name",
                             "depends_on": [
-                                {"column_name": "legal_name"},
+                                {"column_name": "legal_name", "entity_type": "full_name"},
                                 {"column_name": "gender", "entity_type": "gender"},
                             ],
                         },
@@ -303,7 +212,7 @@ class TestPiiReplacementPlan:
             }
         )
 
-    def test_inferred_depends_on_must_still_be_in_the_allowlist(self) -> None:
+    def test_a_replaced_conditioner_must_still_be_in_the_allowlist(self) -> None:
         with pytest.raises(ValidationError, match="is not allowed for entity_type 'last_name'"):
             PiiReplacementPlan.model_validate(
                 {
@@ -312,14 +221,14 @@ class TestPiiReplacementPlan:
                         {
                             "column_name": "last_name",
                             "entity_type": "last_name",
-                            "depends_on": [{"column_name": "first_name"}],
+                            "depends_on": [{"column_name": "first_name", "entity_type": "first_name"}],
                         },
                     ]
                 }
             )
 
-    def test_inferred_depends_on_must_be_conditionable(self) -> None:
-        with pytest.raises(ValidationError, match="cannot be used as a conditioner"):
+    def test_a_replaced_conditioner_must_be_conditionable(self) -> None:
+        with pytest.raises(ValidationError, match="cannot be used in depends_on"):
             PiiReplacementPlan.model_validate(
                 {
                     "columns_to_replace": [
@@ -327,7 +236,7 @@ class TestPiiReplacementPlan:
                         {
                             "column_name": "email",
                             "entity_type": "email",
-                            "depends_on": [{"column_name": "street"}],
+                            "depends_on": [{"column_name": "street", "entity_type": "street_address"}],
                         },
                     ]
                 }
@@ -356,12 +265,12 @@ class TestPiiReplacementPlan:
                         {
                             "column_name": "first_name",
                             "entity_type": "first_name",
-                            "depends_on": [{"column_name": "full_name"}],
+                            "depends_on": [{"column_name": "full_name", "entity_type": "full_name"}],
                         },
                         {
                             "column_name": "full_name",
                             "entity_type": "full_name",
-                            "depends_on": [{"column_name": "first_name"}],
+                            "depends_on": [{"column_name": "first_name", "entity_type": "first_name"}],
                         },
                     ]
                 }
@@ -444,28 +353,6 @@ class TestReplacePiiConfig:
         assert "depends_on" not in serialized_column
         assert "pattern" not in serialized_column
         assert serialized["data_to_sampler_value_mapping"] == {}
-
-    def test_plan_serialization_includes_inferred_dependency_type(self) -> None:
-        plan = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(column_name="first", entity_type=EntityType.FIRST_NAME),
-                PiiColumnPlan(
-                    column_name="email",
-                    entity_type=EntityType.EMAIL,
-                    depends_on=[
-                        ConditioningColumn(column_name="first"),
-                        ConditioningColumn(column_name="company", entity_type=EntityType.ORGANIZATION),
-                    ],
-                ),
-            ]
-        )
-
-        serialized = plan.model_dump(exclude_unset=False)
-
-        assert serialized["columns_to_replace"][1]["depends_on"] == [
-            {"column_name": "first", "entity_type": EntityType.FIRST_NAME},
-            {"column_name": "company", "entity_type": EntityType.ORGANIZATION},
-        ]
 
     def test_relative_personas_path_resolves_against_the_config_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -676,16 +563,10 @@ class TestReplacePiiConfig:
         [
             ({"": {"work": ["personal"]}}, "column names must be non-empty"),
             ({"sex": {"": ["female"]}}, "dataset values must be non-empty"),
-            ({"sex": {"Woman": []}}, "sampler value lists must be non-empty"),
-            ({"sex": {"Woman": [" "]}}, "sampler values must be non-empty"),
-            (
-                {"sex": {"Woman": ["female"], "woman": ["female"]}},
-                "duplicate dataset values after case-folding",
-            ),
-            (
-                {"sex": {"Woman": ["female", "FEMALE"]}},
-                "duplicate sampler values after case-folding",
-            ),
+            ({"sex": {"Woman": []}}, "must list non-empty sampler values"),
+            ({"sex": {"Woman": [" "]}}, "must list non-empty sampler values"),
+            ({"sex": {"Woman": ["female"], "woman": ["female"]}}, "dataset value 'woman' twice, ignoring case"),
+            ({"sex": {"Woman": ["female", "FEMALE"]}}, "lists a sampler value twice, ignoring case"),
         ],
     )
     def test_plan_rejects_invalid_data_to_sampler_value_mapping(

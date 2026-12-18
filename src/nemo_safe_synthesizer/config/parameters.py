@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import ClassVar, Literal, Self, TypeAlias, cast
 
-from pydantic import Field, SerializerFunctionWrapHandler, field_validator, model_serializer, model_validator
+from pydantic import Field, field_validator, model_validator
 from typing_extensions import override
 
 from ..configurator.parameter_paths import (
@@ -60,7 +60,7 @@ class SafeSynthesizerParameters(Parameters):
     or ``time_series``, are rejected with an error naming each setting's new place.
     """
 
-    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
             "time_series": (
                 "the top-level time_series section moved into data: set data.is_timeseries and "
@@ -179,18 +179,6 @@ class SafeSynthesizerParameters(Parameters):
                 "privacy.dp_enabled: false to turn differential privacy off."
             )
         return value
-
-    @model_serializer(mode="wrap")
-    def _serialize_schema_version(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
-        """Write ``schema_version`` first, so a saved configuration says its version at the top.
-
-        A full dump, as every saved configuration is, always holds it; a sparse dump of explicitly set
-        fields holds it only when it was set, so config patches and overrides stay sparse.
-        """
-        serialized = cast(dict[str, object], handler(self))
-        if "schema_version" not in serialized:
-            return serialized
-        return {"schema_version": serialized.pop("schema_version"), **serialized}
 
     @model_validator(mode="before")
     @classmethod

@@ -15,7 +15,7 @@ also a replace target inherits the entity from that target.
 from __future__ import annotations
 
 import heapq
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum, auto
 from pathlib import Path
@@ -57,6 +57,7 @@ __all__ = [
     "PiiSamplerConfig",
     "ReplacePiiConfig",
     "can_condition",
+    "check_sampler_values",
     "is_columns_to_replace_type",
     "validate_dependency_relationship",
     "validate_pattern_eligibility",
@@ -65,6 +66,28 @@ __all__ = [
 DEFAULT_GLINER2_MODEL_ID = "fastino/gliner2-privacy-filter-PII-multi"
 DEFAULT_GLINER2_MODEL_REVISION = "c153999da5f4c509df4322b0c6a1baf3d2c284d7"  # pragma: allowlist secret
 """Hugging Face commit of ``DEFAULT_GLINER2_MODEL_ID`` that the default thresholds were tuned on."""
+
+
+def check_sampler_values(mapping: Mapping[str, Sequence[str]], field: str) -> None:
+    """Reject a blank dataset value, two that differ only in case, or a sampler value list that is empty or repeats.
+
+    ``field`` names the mapping in the error, such as ``sampler_values``. Ignoring case would
+    otherwise merge the duplicates silently.
+
+    Raises:
+        ParameterError: If a value breaks one of those rules.
+    """
+    seen: set[str] = set()
+    for source, targets in mapping.items():
+        if not source.strip():
+            raise ParameterError(f"{field} dataset values must be non-empty")
+        if source.casefold() in seen:
+            raise ParameterError(f"{field} has dataset value {source!r} twice, ignoring case")
+        seen.add(source.casefold())
+        if not targets or any(not target.strip() for target in targets):
+            raise ParameterError(f"{field} for {source!r} must list non-empty sampler values")
+        if len({target.casefold() for target in targets}) != len(targets):
+            raise ParameterError(f"{field} for {source!r} lists a sampler value twice, ignoring case")
 
 
 class EntityType(StrEnum):
@@ -474,28 +497,17 @@ def validate_dependency_relationship(
 class ConditioningColumn(NSSBaseModel):
     """An existing column that conditions the replacement of another column.
 
-    ``entity_type`` is required for read-only conditioners (``gender``,
-    ``ethnic_background``, ``city``, …), which the plan doesn't replace.
-
-    When the conditioner is itself a replace target (e.g. email depends on
-    ``first_name``), ``entity_type`` may be omitted: the plan fills it in from that
-    column's entry, and an explicit value must match it. Downstream nodes see the
-    cell after upstream replacements.
+    The conditioner may be read-only (``gender``, ``ethnic_background``, …), which the plan
+    doesn't replace, or itself a replace target (e.g. email depends on ``first_name``), whose
+    replaced cell downstream nodes see.
     """
 
     column_name: str = Field(description="Existing dataframe column that supplies the conditioning value.")
-    entity_type: EntityType | None = Field(
-        default=None,
-        description=(
-            "Entity this conditioning column holds. Required for read-only "
-            "conditioners. Optional when the plan also replaces this column: it is filled in from that "
-            "entry's entity_type, and an explicit value must match it."
-        ),
-    )
+    entity_type: EntityType = Field(description="Entity this conditioning column holds.")
 
     @model_validator(mode="after")
-    def _require_can_condition_when_set(self) -> Self:
-        if self.entity_type is not None and not can_condition(self.entity_type):
+    def _require_can_condition(self) -> Self:
+        if not can_condition(self.entity_type):
             raise ParameterError(
                 f"entity_type {self.entity_type.value!r} cannot be used in depends_on "
                 f"(allowed: {sorted(e.entity_type.value for e in ENTITIES if e.can_condition)})"
@@ -627,32 +639,7 @@ class PiiReplacementPlan(Parameters):
         for column_name, mappings in self.data_to_sampler_value_mapping.items():
             if not column_name.strip():
                 raise ParameterError("data_to_sampler_value_mapping column names must be non-empty")
-            seen_sources: set[str] = set()
-            for source, targets in mappings.items():
-                source_key = source.casefold()
-                if not source.strip():
-                    raise ParameterError("data_to_sampler_value_mapping dataset values must be non-empty")
-                if source_key in seen_sources:
-                    raise ParameterError(
-                        f"data_to_sampler_value_mapping for column {column_name!r} contains duplicate "
-                        "dataset values after case-folding"
-                    )
-                seen_sources.add(source_key)
-
-                if not targets:
-                    raise ParameterError("data_to_sampler_value_mapping sampler value lists must be non-empty")
-
-                seen_targets: set[str] = set()
-                for target in targets:
-                    target_key = target.casefold()
-                    if not target.strip():
-                        raise ParameterError("data_to_sampler_value_mapping sampler values must be non-empty")
-                    if target_key in seen_targets:
-                        raise ParameterError(
-                            f"data_to_sampler_value_mapping for column {column_name!r} contains duplicate "
-                            "sampler values after case-folding"
-                        )
-                    seen_targets.add(target_key)
+            check_sampler_values(mappings, f"data_to_sampler_value_mapping for column {column_name!r}")
         return self
 
     @model_validator(mode="after")
@@ -670,68 +657,19 @@ class PiiReplacementPlan(Parameters):
         return self
 
     @model_validator(mode="after")
-    def _resolve_omitted_depends_on_types(self) -> Self:
-        """Fill in or check depends_on.entity_type for columns that are also replaced.
-
-        A dependency on a column in ``columns_to_replace`` may omit ``entity_type`` for convenience; it is filled in
-        from that column's entry and serialized like any other value. An explicit ``entity_type`` must match the entry.
-        Inference is written to copies: callers may reuse a ``PiiColumnPlan`` across plans, where the same instance
-        would otherwise carry one plan's inferred types into the next.
-        """
-        targets = {spec.column_name: spec for spec in self.columns_to_replace}
-        updated: list[PiiColumnPlan] = []
+    def _check_depends_on(self) -> Self:
+        """Reject a dependency the target's entity type can't have, or on a PII column the plan doesn't replace."""
+        targets = {spec.column_name for spec in self.columns_to_replace}
         for spec in self.columns_to_replace:
-            if not spec.depends_on:
-                updated.append(spec)
-                continue
-            resolved: list[ConditioningColumn] = []
-            inferred_any = False
             for dep in spec.depends_on:
-                source = targets.get(dep.column_name)
-                if source is not None:
-                    inferred = source.entity_type
-                    if dep.entity_type is not None and dep.entity_type is not inferred:
-                        raise ParameterError(
-                            f"column {spec.column_name!r}: depends_on column {dep.column_name!r} has entity_type "
-                            f"{dep.entity_type.value!r}, but its columns_to_replace entry has "
-                            f"{inferred.value!r}; omit entity_type or make them match"
-                        )
-                    if not can_condition(inferred):
-                        raise ParameterError(
-                            f"column {spec.column_name!r}: depends_on column "
-                            f"{dep.column_name!r} has entity_type {inferred.value!r}, which "
-                            "cannot be used as a conditioner"
-                        )
-                    validate_dependency_relationship(
-                        spec.entity_type,
-                        inferred,
-                        target_column=spec.column_name,
-                    )
-                    if dep.entity_type is None:
-                        dep = dep.model_copy(update={"entity_type": inferred})
-                        inferred_any = True
-                elif dep.entity_type is None:
-                    raise ParameterError(
-                        f"column {spec.column_name!r}: depends_on column "
-                        f"{dep.column_name!r} is missing entity_type; set entity_type "
-                        "for read-only conditioners (e.g. gender, ethnic_background)"
-                    )
-                elif is_columns_to_replace_type(dep.entity_type):
+                if dep.column_name not in targets and is_columns_to_replace_type(dep.entity_type):
                     raise ParameterError(
                         f"column {spec.column_name!r}: depends_on column "
                         f"{dep.column_name!r} has entity_type {dep.entity_type.value!r}, which is "
                         "one PII replacement replaces; set replace: true on that column in data.columns, "
                         "or leave it out of depends_on"
                     )
-                else:
-                    validate_dependency_relationship(
-                        spec.entity_type,
-                        dep.entity_type,
-                        target_column=spec.column_name,
-                    )
-                resolved.append(dep)
-            updated.append(spec.model_copy(update={"depends_on": resolved}) if inferred_any else spec)
-        self.columns_to_replace = updated
+                validate_dependency_relationship(spec.entity_type, dep.entity_type, target_column=spec.column_name)
         return self
 
     @model_validator(mode="after")
@@ -741,8 +679,6 @@ class PiiReplacementPlan(Parameters):
             seen: dict[EntityType, str] = {}
             for dep in spec.depends_on:
                 entity_type = dep.entity_type
-                if entity_type is None:
-                    continue
                 prior = seen.get(entity_type)
                 if prior is not None:
                     raise ParameterError(
@@ -996,15 +932,13 @@ class ReplacePiiConfig(Parameters):
     error naming each one's new place.
     """
 
-    removed_legacy_fields: ClassVar[frozenset[str]] = frozenset({"globals", "steps"})
-    removed_legacy_fields_message: ClassVar[str] = (
-        "This configuration uses the PII replacement v2 schema, which is not supported. "
-        "Set per-column settings in data.columns instead. "
-        "See docs/user-guide/configuration.md#replacing-pii "
-        "for the current configuration."
-    )
-    moved_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
+            **dict.fromkeys(
+                ("globals", "steps"),
+                "this configuration uses the PII replacement v2 schema, which is not supported. Set per-column "
+                "settings in data.columns instead; see docs/user-guide/configuration.md#replacing-pii",
+            ),
             "replacement_plan": (
                 "replace_pii.replacement_plan moved to data.columns: each columns_to_replace entry becomes a "
                 "data.columns entry with its entity_type, pattern, depends_on (a list of column names) and "
