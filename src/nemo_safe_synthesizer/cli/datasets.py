@@ -26,6 +26,10 @@ logger = get_logger(__name__)
 # Compression and archive suffixes pandas recognizes in a file name and undoes while reading.
 _ARCHIVE_EXTENSIONS = frozenset({"gz", "bz2", "xz", "zst", "zip", "tar"})
 
+# NumPy dtypes have no integer with blanks, so pandas reads a JSON integer column with a null as float64,
+# which the profile would make DECIMAL. Nullable dtypes keep it Int64, as the same column read from a CSV.
+_JSON_READ_ARGS: dict[str, Any] = {"dtype_backend": "numpy_nullable"}
+
 
 def file_extension(url: str) -> str:
     """Return the lowercase extension of a path or URL, without the dot, ignoring any query string.
@@ -117,47 +121,50 @@ class DatasetInfo(BaseModel):
 
         return self.url
 
-    def fetch(self) -> pd.DataFrame:
-        """Fetch the dataset and return a pandas DataFrame.
+    def fetch(self) -> pd.DataFrame | CsvSource:
+        """Fetch the dataset: a CSV or TXT file's bytes, or any other format as a pandas DataFrame.
 
         Infers the file format from the URL extension and merges any ``load_args`` on top of per-format defaults.
+        A CSV is kept as its bytes, read once, so the SDK reads every cell as the text written in the
+        file and decides each column's type, and output takes unchanged cells from that same read.
 
         Returns:
-            The dataset as a DataFrame.
+            A ``CsvSource`` for CSV and TXT files, or the dataset as a DataFrame.
 
         Raises:
             ValueError: If the file extension is not supported.
         """
         url = self.get_url()
-
-        logger.info(f"Reading dataset from {redact_url(url)}")
+        loggable_url = redact_url(url)
+        logger.info(f"Reading dataset from {loggable_url}")
 
         # Determine the file extension and appropriate reader
         reader: Any
         extension = file_extension(url)
         match extension:
             case "csv" | "txt":
-                reader = _dynamic_callable(pd.read_csv)
+                reader = None
                 default_load_args: dict[str, Any] = {}
             case "json":
                 reader = _dynamic_callable(pd.read_json)
-                default_load_args = {}
+                default_load_args = dict(_JSON_READ_ARGS)
             case "jsonl":
                 reader = _dynamic_callable(pd.read_json)
-                default_load_args = {"lines": True}
+                default_load_args = {**_JSON_READ_ARGS, "lines": True}
             case "parquet":
                 reader = _dynamic_callable(pd.read_parquet)
                 default_load_args = {}
             case _:
                 if not extension:
-                    extension = f"<no extension found on url '{redact_url(url)}'>"
+                    extension = f"<no extension found on url '{loggable_url}'>"
                 raise ValueError(f"Unsupported file extension: {extension}")
 
         # Merge load args: user-provided args override defaults
         final_load_args = {**default_load_args, **(self.load_args or {})}
 
-        loggable_url = redact_url(url)
         try:
+            if reader is None:
+                return CsvSource.load(url, final_load_args)
             return _require_dataframe(reader(url, **final_load_args), url=loggable_url)
         except Exception as e:
             # The error is raised again for the caller to report. The logged copy leaves out the traceback and
@@ -165,25 +172,6 @@ class DatasetInfo(BaseModel):
             message = str(e).replace(url, loggable_url)
             logger.error(f"Error reading dataset from {loggable_url}: {type(e).__name__}: {message}")
             raise
-
-    def fetch_csv_source(self) -> CsvSource | None:
-        """Read a CSV or TXT dataset's bytes once, so its typed and text forms parse the same content.
-
-        ``fetch`` infers column types, which changes how some cells are written back out:
-        ``"02054"`` becomes the integer ``2054``, an integer column with blanks becomes float so
-        ``"7"`` is written as ``"7.0"``, and ``"N/A"`` becomes an empty cell. Callers that write
-        unchanged cells back out use ``CsvSource.read_text`` to keep them exactly as they appeared,
-        parsed from the same bytes as ``CsvSource.read`` even if the file changes later.
-
-        Returns:
-            The file's bytes with this dataset's ``load_args``, or ``None`` for formats other
-            than CSV and TXT.
-        """
-        url = self.get_url()
-        if file_extension(url) not in {"csv", "txt"}:
-            return None
-        logger.info(f"Reading dataset from {redact_url(url)}")
-        return CsvSource.load(url, self.load_args)
 
 
 class DatasetRegistry(BaseModel):

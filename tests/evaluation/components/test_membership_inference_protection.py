@@ -19,6 +19,8 @@ from nemo_safe_synthesizer.evaluation.components.membership_inference_protection
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import EvaluationScore, PrivacyGrade
 
+from ..conftest import profiled_evaluation_datasets
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,7 +31,7 @@ def _grouped_datasets() -> EvaluationDatasets:
     test_df = pd.DataFrame(
         {"group_id": np.repeat(np.arange(100, 103), 4), "x": np.arange(12, dtype=float), "site": ["a"] * 12}
     )
-    return EvaluationDatasets.from_dataframes(training_df, synthetic_df, test_df, enable_sampling=False)
+    return profiled_evaluation_datasets(training_df, synthetic_df, test_df, enable_sampling=False)
 
 
 def test_mia_excluded_columns_are_dropped_before_attack(monkeypatch: pytest.MonkeyPatch):
@@ -87,9 +89,7 @@ def test_mia_tabular_unit_returns_threshold_counts():
 @pytest.mark.requires_gpu
 def test_membership_inference_protection(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df):
     """Test MIA with tabular-only data (sklearn NearestNeighbors path)."""
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
-        fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df
-    )
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df)
     membership_inference_protection = MembershipInferenceProtection.from_evaluation_datasets(evaluation_datasets)
 
     logger.info(membership_inference_protection.attack_sum_df)
@@ -118,7 +118,7 @@ def test_membership_inference_protection_mixed_text_tabular(
     - sklearn NearestNeighbors for tabular column similarity
     - weighted hybrid distance calculation
     """
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         fixture_training_df_mixed_5k, fixture_synthetic_df_mixed_5k, fixture_test_df_mixed
     )
     membership_inference_protection = MembershipInferenceProtection.from_evaluation_datasets(evaluation_datasets)
@@ -146,7 +146,7 @@ def test_membership_inference_protection_text_only(
     This test exercises the text-only nearest neighbor path that uses
     only sentence-transformers for semantic similarity search.
     """
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         fixture_training_df_text_only, fixture_synthetic_df_text_only, fixture_test_df_text_only
     )
     membership_inference_protection = MembershipInferenceProtection.from_evaluation_datasets(evaluation_datasets)

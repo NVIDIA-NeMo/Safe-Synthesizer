@@ -11,7 +11,7 @@ them by these names:
   format ``pattern`` and the counts in ``stats``.
 - Rule-based classification: sets ``entity_type`` from rules on the values and the column name.
 - LLM classification: sets ``entity_type`` with an LLM.
-- Column flags: sets ``categorical``, ``replace`` and ``evaluate_quality``.
+- Column flags: sets ``categorical`` and ``evaluate_quality``.
 
 Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
 (``CsvSource.read_text``), and each column is converted on its own. Spaces around a number or
@@ -48,7 +48,9 @@ the same missing value, ``<NA>``. An object column
 whose every value is a list or a dict, as in JSONL, is TEXT holding each value as compact JSON
 text, such as ``["a","b"]``, the same as a CSV column of JSON text. Training and the synthetic data
 see that text. ``ColumnProfile.holds_json`` marks a TEXT column whose every value is a JSON array
-or object, whichever way it came.
+or object, whichever way it came. Other columns, such as mixed values or timedeltas, are TEXT
+holding each value's ``str``, such as ``"1 days 02:00:00"``; ``restore_input_dtypes`` turns a
+timedelta column back into timedeltas.
 
 Input columns already stored as pandas ``category`` (Parquet files and SDK DataFrames) are
 converted to their base type at load, and ``restore_input_dtypes`` turns them back on output.
@@ -92,7 +94,7 @@ from .actions.dates import (
     strptime_pattern,
 )
 from .number_patterns import MAX_SIGNIFICANT_DIGITS, babel_locale, format_numbers
-from .record_utils import DATETIME_MAX, DATETIME_MIN, INT64_MAX, INT64_MIN
+from .record_utils import DATETIME_MAX, DATETIME_MIN, INT64_MAX, INT64_MIN, UINT64_MAX
 
 __all__ = [
     "DEFAULT_MISSING_TEXT",
@@ -172,7 +174,7 @@ class ColumnProfile(BaseModel):
 
     Value type detection (``read_columns``) fills in ``value_type``, ``pattern``, ``utc_offset``, ``stats``,
     ``input_dtype``, ``from_text`` and ``holds_json``. Rule-based classification, LLM classification and column flags set
-    ``entity_type``, ``categorical``, ``replace`` and ``evaluate_quality``; until they run, those fields keep
+    ``entity_type``, ``categorical`` and ``evaluate_quality``; until they run, those fields keep
     their defaults.
     """
 
@@ -195,10 +197,6 @@ class ColumnProfile(BaseModel):
             "Whether generation and evaluation treat the column's values as labels. Set by column flags; "
             "false until they run."
         ),
-    )
-    replace: bool = Field(
-        default=False,
-        description="Whether PII replacement replaces the column. Set by column flags; false until they run.",
     )
     evaluate_quality: bool = Field(
         default=True,
@@ -279,13 +277,10 @@ class ColumnProfile(BaseModel):
 def format_datetimes(values: pd.Series, pattern: str | None) -> pd.Series:
     """Write datetimes as text with ``pattern``, a DATETIME column's format; missing values stay missing.
 
-    Python ``time`` values, as ``restore_input_dtypes`` gives a time-only column, are written with
-    the pattern too. Text values, such as those of a column with no pattern, are returned as they are.
+    Text values, such as those of a column with no pattern, are returned as they are.
     """
     if pattern is None:
         return values
-    if _holds_times(values):
-        values = _times_to_datetimes(values)
     if not pd.api.types.is_datetime64_any_dtype(values):
         return values
     is_missing = values.isna()
@@ -717,30 +712,6 @@ def restore_input_dtypes(df: pd.DataFrame, profile: DatasetProfile) -> pd.DataFr
     return result
 
 
-# The date pandas and ``strptime`` give a time of day read without one.
-_PLACEHOLDER_DATE = datetime.date(1900, 1, 1)
-
-
-def _holds_times(values: pd.Series) -> bool:
-    """Return whether ``values`` is a column of Python ``time`` values, with missing values allowed."""
-    if values.dtype != object:
-        return False
-    present = values.dropna()
-    return not present.empty and all(isinstance(value, datetime.time) for value in present)
-
-
-def _times_to_datetimes(values: pd.Series) -> pd.Series:
-    """Return Python ``time`` values as datetimes on the placeholder date; missing values become ``NaT``."""
-    return pd.Series(
-        [
-            datetime.datetime.combine(_PLACEHOLDER_DATE, value) if isinstance(value, datetime.time) else pd.NaT
-            for value in values
-        ],
-        index=values.index,
-        dtype="datetime64[ns]",
-    )
-
-
 def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: str) -> pd.Series:
     """Return one column in its input dtype, or as it is when that dtype can't hold its values."""
     if input_dtype in _BOOL_DTYPES:
@@ -763,6 +734,12 @@ def _restore_input_dtype(series: pd.Series, column: ColumnProfile, input_dtype: 
         # astype can't move between time zones; the same moments are written in the input's zone.
         # Blanks are fine here: they stay NaT.
         return series.dt.tz_convert(target.tz)
+    if pd.api.types.is_timedelta64_dtype(target):
+        # A timedelta column is TEXT, such as "1 days 02:00:00"; text that isn't a timedelta keeps the column as text.
+        try:
+            return pd.to_timedelta(series).astype(target)
+        except (TypeError, ValueError):
+            return series
     if series.isna().any() and not pd.api.types.is_float_dtype(target):
         # Casting would turn blanks into False or fail, as for bool and int64 inputs.
         return series
@@ -846,10 +823,8 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         value_type, from_text = ValueType.EMPTY, False
     elif pd.api.types.is_bool_dtype(series) or pd.api.types.infer_dtype(series, skipna=True) == "boolean":
         # Booleans are two labels: TEXT holding "True" and "False". Output turns them back into booleans.
-        values = series.astype(object).map(str, na_action="ignore")
-        values = values.where(series.notna(), np.nan)
         kind = {"object": _BOOL_KIND, "category": _BOOL_CATEGORY}.get(input_dtype, input_dtype)
-        return _text_column(values, name=name, input_dtype=kind)
+        return _text_column(_as_strings(series), name=name, input_dtype=kind)
     elif pd.api.types.is_integer_dtype(series):
         value_type, from_text = ValueType.INTEGER, False
     elif pd.api.types.is_float_dtype(series):
@@ -875,8 +850,9 @@ def _read_typed_column(series: pd.Series, *, name: str, locale: Locale | None) -
         values, column = _read_text_column(text, name=name, missing=frozenset(), locale=None)
         return values, column.model_copy(update={"input_dtype": kind})
     else:
-        # Mixed values, such as numbers next to strings, are kept as text so every column has one type.
-        return _text_column(series.where(series.isna(), series.astype(str)), name=name, input_dtype=input_dtype)
+        # Mixed values, such as numbers next to strings, and other types, such as timedeltas, are kept
+        # as text so every column has one type.
+        return _text_column(_as_strings(series), name=name, input_dtype=input_dtype)
     column = ColumnProfile(
         name=name,
         value_type=value_type,
@@ -905,6 +881,11 @@ def _text_column(
         stats=_stats(values, ValueType.TEXT),
     )
     return values, column
+
+
+def _as_strings(series: pd.Series) -> pd.Series:
+    """Return each present value of ``series`` as its ``str`` text, and each missing one as ``NaN``."""
+    return series.astype(object).map(str, na_action="ignore").where(series.notna(), np.nan)
 
 
 def _within_nanosecond_range(series: pd.Series) -> bool:
@@ -1362,7 +1343,12 @@ def _to_datetimes(values: pd.Series, column: ColumnProfile) -> pd.Series:
 
 
 def _to_integers(values: pd.Series) -> pd.Series:
-    """Return ``values`` as ``Int64``, or ``UInt64`` for unsigned values beyond it, reading strings exactly."""
+    """Return ``values`` as ``Int64``, or ``UInt64`` for unsigned values beyond it, reading strings exactly.
+
+    A value that isn't a 64-bit whole number, such as text, becomes missing, as DECIMAL and DATETIME
+    columns blank values they can't read. Text inputs were checked at load, so such values come
+    from generated or replaced records.
+    """
     if pd.api.types.is_integer_dtype(values):
         if pd.api.types.is_unsigned_integer_dtype(values) and values.max() > INT64_MAX:
             # Such as uint64 hashes beyond the int64 range.
@@ -1389,13 +1375,33 @@ def _to_integers(values: pd.Series) -> pd.Series:
             return _to_decimals(values)
         data[~is_missing.to_numpy()] = whole.astype(np.int64).to_numpy()
     else:
-        try:
-            data[~is_missing.to_numpy()] = [int(value) for value in present]
-        except (ValueError, TypeError, OverflowError):
-            # Such as text, or numbers beyond 64 bits; keep them rather than fail.
-            logger.runtime.warning("Values in an INTEGER column aren't 64-bit whole numbers; keeping them as written")
-            return values
+        numbers = [_whole_number(value) for value in present]
+        read = [number for number in numbers if number is not None]
+        # Such as generated values of a uint64 input column, beyond the int64 range.
+        unsigned = bool(read) and min(read) >= 0 and max(read) > INT64_MAX
+        low, high = (0, UINT64_MAX) if unsigned else (INT64_MIN, INT64_MAX)
+        fits = np.array([number is not None and low <= number <= high for number in numbers], dtype=bool)
+        if not fits.all():
+            logger.runtime.warning(
+                f"{int((~fits).sum())} values in an INTEGER column aren't 64-bit whole numbers and are left blank"
+            )
+        positions = np.flatnonzero(~is_missing.to_numpy())
+        is_missing = is_missing.to_numpy().copy()
+        is_missing[positions[~fits]] = True
+        data = np.zeros(len(values), dtype=np.uint64 if unsigned else np.int64)
+        data[positions[fits]] = [number for number, fit in zip(numbers, fits, strict=True) if fit]
+        return pd.Series(pd.arrays.IntegerArray(data, is_missing), index=values.index)
     return pd.Series(pd.arrays.IntegerArray(data, is_missing.to_numpy()), index=values.index)
+
+
+def _whole_number(value: object) -> int | None:
+    """Return ``value`` as an ``int``, or ``None`` if it isn't a whole number, such as text or a boolean."""
+    if isinstance(value, bool | np.bool_):
+        return None
+    try:
+        return int(value)  # ty: ignore[invalid-argument-type] -- anything else raises, and is not a number
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def _to_decimals(values: pd.Series) -> pd.Series:

@@ -39,7 +39,6 @@ from transformers.utils.quantization_config import QuantizationConfigMixin
 
 from .. import utils
 from ..cli.artifact_structure import BoundDir
-from ..config.autoconfig import AutoConfigResolver
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
 from ..data_processing.dataset_profile import datetimes_to_text
@@ -121,7 +120,6 @@ class HuggingFaceBackend(TrainingBackend):
         self.trainer_type: type[Trainer] | partial[OpacusDPTrainer] = Trainer
         self.model_loader_type = AutoModelForCausalLM
         self.training_output_dir = Path(self.workdir.train.cache)
-        self._datetime_patterns: dict[str, str] = {}
         self.model_ref = ModelRef.parse(self.params.training.pretrained_model)
         self.autoconfig = AutoConfig.from_pretrained(
             self.model_ref.target(),
@@ -160,9 +158,6 @@ class HuggingFaceBackend(TrainingBackend):
             "generation_eval",
             "callbacks",
             "action_executor",
-            "verbose_logging",
-            "maybe_split_dataset",
-            "artifact_path",
             "rope_scaling_factor",
             "workdir",
         }
@@ -661,10 +656,10 @@ class HuggingFaceBackend(TrainingBackend):
         """Return ``df`` with its dates written as text, as the model trains on them.
 
         Every DATETIME column is written with its pattern, as the assembler writes each JSON line;
-        time-series processing has already written the timestamp column as text. Autoconfig's token
-        estimate and the schema read this text.
+        time-series processing has already written the timestamp column as text. The schema reads
+        this text.
         """
-        return df if self.dataset_profile is None else datetimes_to_text(df, self.dataset_profile)
+        return datetimes_to_text(df, self.dataset_profile)
 
     def _create_example_assembler(self, training_df: pd.DataFrame) -> TrainingExampleAssembler:
         """Create the example assembler for training.
@@ -683,7 +678,9 @@ class HuggingFaceBackend(TrainingBackend):
             cache_file_path=self.training_output_dir,
             is_timeseries=self.params.time_series.is_timeseries,
             timestamp_column=self.params.time_series.timestamp_column,
-            datetime_patterns=self._datetime_patterns,
+            # DATETIME columns stay datetimes, so grouped records sort by date; the assembler writes
+            # each date with its column's pattern as it builds the JSON lines.
+            datetime_patterns=self.dataset_profile.datetime_patterns(),
         )
 
     @traced_user("log_dataset_statistics")
@@ -710,25 +707,18 @@ class HuggingFaceBackend(TrainingBackend):
     def prepare_training_data(self) -> None:
         """Validate, preprocess, and tokenize the training dataset.
 
-        Validates groupby/orderby columns, resolves auto-config values,
-        runs time-series preprocessing, and assembles tokenized training examples.
+        Validates groupby/orderby columns, runs time-series preprocessing, and
+        assembles tokenized training examples. ``process_data`` has already
+        resolved the auto-config values on the same training split.
         Populates ``training_examples``, ``dataset_schema``,
         ``training_df``, and ``data_fraction``.
 
         Raises:
-            DataError: If the training dataset is missing or malformed.
+            DataError: If the training dataset is malformed.
         """
         logger.info("Preparing training data.")
 
-        if self.training_data is None:
-            raise DataError("training_data must be set before preparing training data")
-
         training_df = self.training_data
-        # DATETIME columns stay datetimes, so grouped records sort by date; the assembler writes
-        # each date with its column's pattern as it builds the JSON lines.
-        self._datetime_patterns = self.dataset_profile.datetime_patterns() if self.dataset_profile is not None else {}
-
-        self.params = AutoConfigResolver(self._training_text(training_df), self.params).resolve()
 
         # Process time series data (sort by timestamp, infer intervals, etc.)
         training_df = self._process_timeseries(training_df)
@@ -750,7 +740,7 @@ class HuggingFaceBackend(TrainingBackend):
         num_records_to_sample = self.params.training.num_input_records_to_sample
         if not isinstance(num_records_to_sample, int):
             raise DataError(
-                f"num_input_records_to_sample was not resolved to an int after AutoConfigResolver: {num_records_to_sample!r}"
+                f"num_input_records_to_sample was not resolved to an int before training: {num_records_to_sample!r}"
             )
         self.data_fraction = num_records_to_sample / assembler.num_records_train
 

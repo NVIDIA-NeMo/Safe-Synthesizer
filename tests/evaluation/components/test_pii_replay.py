@@ -14,8 +14,9 @@ from nemo_safe_synthesizer.evaluation.components.pii_replay import (
     _EmbeddedValueIndex,
     _synthetic_replay_counts,
 )
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
+
+from ..conftest import profiled_evaluation_datasets
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ logger = logging.getLogger(__name__)
 @pytest.mark.slow
 def test_pii_replay(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df, fixture_column_statistics):
     """PII analysis on 5k rows - computationally expensive."""
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df, fixture_column_statistics
     )
     pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
@@ -61,7 +62,7 @@ def test_pii_replay_column_name_with_apostrophe():
         )
     }
 
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training, synthetic, column_statistics=column_statistics, enable_sampling=False
     )
     pii_replay = PIIReplay.from_evaluation_datasets(evaluation_datasets)
@@ -92,7 +93,7 @@ def test_pii_replay_matches_a_phone_number_written_another_way():
             transform_functions={"faker"},
         )
     }
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training, synthetic, column_statistics=column_statistics, enable_sampling=False
     )
 
@@ -119,7 +120,7 @@ def test_pii_replay_percentage_rounds_up_to_one_decimal_place():
             transform_functions={"fake"},
         )
     }
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training, synthetic, column_statistics=column_statistics, enable_sampling=False
     )
 
@@ -142,7 +143,7 @@ def test_pii_replay_matches_numeric_columns_read_back_as_numbers():
             transform_functions=set(),
         )
     }
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training, synthetic, column_statistics=column_statistics, enable_sampling=False
     )
 
@@ -165,7 +166,7 @@ def test_pii_replay_ignores_letter_case_and_tolerates_columns_without_detected_p
             transform_functions=set(),
         )
     }
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training, synthetic, column_statistics=column_statistics, enable_sampling=False
     )
     config = SafeSynthesizerParameters.model_validate({"evaluation": {"pii_replay_columns": ["city"]}})
@@ -193,7 +194,7 @@ def test_pii_replay_finds_detected_values_embedded_in_free_text():
             transform_functions={"gliner"},
         )
     }
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training,
         synthetic,
         column_statistics=column_statistics,
@@ -220,7 +221,7 @@ def test_pii_replay_ignores_detected_values_inside_longer_words():
             transform_functions={"gliner"},
         )
     }
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         training,
         synthetic,
         column_statistics=column_statistics,

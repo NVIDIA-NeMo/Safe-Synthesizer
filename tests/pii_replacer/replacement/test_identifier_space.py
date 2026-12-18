@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.record_utils import INT64_MAX
 from nemo_safe_synthesizer.pii_replacer.replacement.identifier_space import (
     IdentifierAllocator,
     MaskSpace,
@@ -57,7 +58,14 @@ class TestIdentifierSpace:
         distinct: bool,
         digits: int,
     ) -> None:
-        assert number_space_for(originals, distinct=distinct) == NumberSpace(digits)
+        assert number_space_for(originals, distinct=distinct) == NumberSpace(digits, INT64_MAX)
+
+    def test_number_space_stays_within_int64_when_every_original_does(self) -> None:
+        # A 19-digit range would reach 10**19 - 1, which an INTEGER (Int64) column can't hold.
+        space = number_space_for(["1234567890123456789"], distinct=True)
+        assert space is not None and space.size == INT64_MAX + 1
+        # Originals beyond Int64 are text, so their range keeps every 20-digit value.
+        assert number_space_for(["12345678901234567890"], distinct=True) == NumberSpace(20)
 
     def test_number_space_rejects_columns_with_non_integer_values(self) -> None:
         assert number_space_for(["17", "A42"], distinct=True) is None

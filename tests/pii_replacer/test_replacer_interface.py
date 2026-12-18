@@ -20,6 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.errors import InternalError
 from nemo_safe_synthesizer.pii_replacer import (
     FreeTextReplacementRecord,
@@ -64,12 +65,17 @@ def _use_fake_gliner2(monkeypatch: pytest.MonkeyPatch, model: object) -> None:
     monkeypatch.setitem(sys.modules, "gliner2", SimpleNamespace(GLiNER2=FakeGliner2))
 
 
+def _profile(dataframe: pd.DataFrame) -> DatasetProfile:
+    return build_profile(dataframe)[1]
+
+
 @pytest.mark.unit
 class TestTabularPiiReplacerInterface:
     def test_constructor_has_only_the_public_configuration_inputs(self) -> None:
         signature = inspect.signature(TabularPiiReplacer)
 
-        assert list(signature.parameters) == ["config", "data_config", "time_series", "inference"]
+        assert list(signature.parameters) == ["config", "dataset_profile", "data_config", "time_series", "inference"]
+        assert signature.parameters["dataset_profile"].kind is inspect.Parameter.KEYWORD_ONLY
         assert signature.parameters["data_config"].kind is inspect.Parameter.KEYWORD_ONLY
         assert signature.parameters["time_series"].default is None
         assert signature.parameters["inference"].kind is inspect.Parameter.KEYWORD_ONLY
@@ -87,7 +93,7 @@ class TestTabularPiiReplacerInterface:
         config = ReplacePiiConfig(
             sampler=PiiSamplerConfig(backend=PiiSamplerBackend.FAKER), replacement_plan=PiiReplacementPlan()
         )
-        replacer = TabularPiiReplacer(config, data_config=DataParameters())
+        replacer = TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters())
 
         result = replacer.replace(dataframe)
 
@@ -107,7 +113,7 @@ class TestTabularPiiReplacerInterface:
                 {"sampler": {"backend": "faker"}, "replacement_plan": plan, **settings}
             )
             return (
-                TabularPiiReplacer(config, data_config=DataParameters())
+                TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters())
                 .replace(dataframe)
                 .transformed_df["name"]
                 .tolist()
@@ -130,11 +136,16 @@ class TestTabularPiiReplacerInterface:
             ),
         )
 
-        result = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+        result = TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters()).replace(
+            dataframe
+        )
 
-        assert result.transformed_df["dob"].str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
-        assert result.transformed_df["id"].tolist()[0].count(".") == 1
-        assert result.transformed_df["id"].str.fullmatch(r"\d\.\d|\d\.\d{2}").all()
+        # The text replacement wrote is read back in each column's value type.
+        dob = result.transformed_df["dob"]
+        assert pd.api.types.is_datetime64_any_dtype(dob) and dob.notna().all()
+        ids = result.transformed_df["id"]
+        assert str(ids.dtype) == "Float64"
+        assert all(0 <= value < 10 and round(value, 2) == value for value in ids)
 
     def test_supplied_plan_below_pattern_coverage_warns_and_replaces_every_value(
         self, caplog: pytest.LogCaptureFixture
@@ -150,7 +161,10 @@ class TestTabularPiiReplacerInterface:
         )
 
         with caplog.at_level(logging.WARNING):
-            result = TabularPiiReplacer(config, data_config=DataParameters()).replace(pd.DataFrame({"phone": phones}))
+            dataframe = pd.DataFrame({"phone": phones})
+            result = TabularPiiReplacer(
+                config, dataset_profile=_profile(dataframe), data_config=DataParameters()
+            ).replace(dataframe)
 
         assert "pattern '###-####' covers only 90.0% of non-null values" in caplog.text
         replaced = result.transformed_df["phone"].tolist()
@@ -172,10 +186,14 @@ class TestTabularPiiReplacerInterface:
             ),
         )
 
-        first = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+        first = TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters()).replace(
+            dataframe
+        )
         # The seed drawn for the first run is saved in its resolved configuration and reproduces it.
         assert first.resolved_config.seed is not None
-        second = TabularPiiReplacer(first.resolved_config, data_config=DataParameters()).replace(dataframe)
+        second = TabularPiiReplacer(
+            first.resolved_config, dataset_profile=_profile(dataframe), data_config=DataParameters()
+        ).replace(dataframe)
 
         assert first.transformed_df.equals(second.transformed_df)
         assert first.transformed_df.index.tolist() == [3, 3]
@@ -201,7 +219,7 @@ class TestTabularPiiReplacerInterface:
             ),
         )
 
-        result = TabularPiiReplacer(config, data_config=DataParameters()).replace(
+        result = TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters()).replace(
             dataframe,
             capture_replacement_map=True,
         )
@@ -222,7 +240,9 @@ class TestTabularPiiReplacerInterface:
 
         _use_fake_gliner2(monkeypatch, _FakeGlinerModel())
 
-        result = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+        result = TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters()).replace(
+            dataframe
+        )
 
         pd.testing.assert_frame_equal(dataframe, original)
         assert result.transformed_df["notes"].iloc[0] != "Ada called"
@@ -246,7 +266,9 @@ class TestTabularPiiReplacerInterface:
         _use_fake_gliner2(monkeypatch, _NoSpanGlinerModel())
 
         with caplog.at_level(logging.WARNING):
-            result = TabularPiiReplacer(config, data_config=DataParameters()).replace(dataframe)
+            result = TabularPiiReplacer(
+                config, dataset_profile=_profile(dataframe), data_config=DataParameters()
+            ).replace(dataframe)
 
         assert ("Adeline" not in result.transformed_df["notes"].iloc[0]) is searched
         assert ("Skipping free_text_detection.find_and_replace" in caplog.text) is not searched
@@ -265,7 +287,7 @@ class TestTabularPiiReplacerInterface:
             ),
         )
         _use_fake_gliner2(monkeypatch, _FakeGlinerModel())
-        replacer = TabularPiiReplacer(config, data_config=DataParameters())
+        replacer = TabularPiiReplacer(config, dataset_profile=_profile(dataframe), data_config=DataParameters())
 
         detected = replacer.detect(dataframe)
         replaced = replacer.replace(dataframe)

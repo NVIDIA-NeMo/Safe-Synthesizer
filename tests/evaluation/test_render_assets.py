@@ -17,9 +17,10 @@ from nemo_safe_synthesizer.config.evaluate import (
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.render import _get_template
 from nemo_safe_synthesizer.evaluation.report_data import window_membership_inference_metric
+
+from .conftest import profiled_evaluation_datasets
 
 
 def _render_template(name: str, **context: object) -> str:
@@ -170,6 +171,7 @@ def _autocorrelation_context(
     constant_synthetic_profile_count: int = 0,
     score_colored_traces: bool = True,
 ) -> dict[str, object]:
+
     columns = [f"column_{index}" for index in range(column_count)]
     return {
         "score": {"notes": None},
@@ -320,7 +322,7 @@ def _window_group_mia_card(*, with_holdout: bool, columns: int) -> tuple[WindowG
         return pd.concat(parts, ignore_index=True)
 
     training = frame("t", 10)
-    datasets = EvaluationDatasets.from_dataframes(
+    datasets = profiled_evaluation_datasets(
         training, training.copy(), test=frame("h", 3) if with_holdout else None, enable_sampling=False
     )
     config = SafeSynthesizerParameters(

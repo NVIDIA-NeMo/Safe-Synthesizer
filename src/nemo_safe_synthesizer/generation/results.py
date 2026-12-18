@@ -14,6 +14,7 @@ import pandas as pd
 from ..data_processing.actions.utils import (
     MetadataColumns,
 )
+from ..data_processing.dataset_profile import DatasetProfile, apply_value_types
 from ..data_processing.record_utils import ParsedRecord, normalize_record_keys
 from ..data_processing.stats import RunningStatistics
 from ..defaults import (
@@ -108,7 +109,12 @@ class GenerateJobResults:
 
     @classmethod
     def from_batches(
-        cls, batches: GenerationBatches, max_num_records: int | None, columns: list[str], elapsed_time: float
+        cls,
+        batches: GenerationBatches,
+        max_num_records: int | None,
+        columns: list[str],
+        elapsed_time: float,
+        dataset_profile: DatasetProfile,
     ) -> Self:
         """Build results from a completed :class:`GenerationBatches` accumulator.
 
@@ -118,11 +124,13 @@ class GenerateJobResults:
                 this many rows.
             columns: Column names to select from the generated records.
             elapsed_time: Wall-clock generation duration in seconds.
+            dataset_profile: The job's dataset profile. Generated records are read from JSON, so
+                each column gets the value type the profile gives the input.
 
         Returns:
             Populated results instance.
         """
-        df = batches.to_dataframe(columns, max_num_records)
+        df = apply_value_types(batches.to_dataframe(columns, max_num_records), dataset_profile)
         status = batches.status
         num_valid_records = batches.num_valid_records
         num_invalid_records = batches.num_invalid_records

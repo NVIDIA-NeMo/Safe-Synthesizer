@@ -163,7 +163,6 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         self,
         params: SafeSynthesizerParameters,
         model_metadata: ModelMetadata,
-        training_data: pd.DataFrame | None = None,
         data_fraction: float | None = None,
         true_dataset_size: int | None = None,
         eval_dataset: Dataset | None = None,
@@ -171,8 +170,9 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         callbacks: list[TrainerCallback] | None = None,
         action_executor: ActionExecutor | None = None,
         workdir: Workdir | None = None,
-        dataset_profile: DatasetProfile | None = None,
         *args,
+        training_data: pd.DataFrame,
+        dataset_profile: DatasetProfile,
         **kwargs,
     ):
         self.params = params

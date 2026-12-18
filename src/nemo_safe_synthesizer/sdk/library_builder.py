@@ -26,8 +26,6 @@ from ..configurator.parameters import Parameters
 from ..data_processing.actions.dates import strptime_pattern
 from ..data_processing.dataset_profile import (
     DatasetProfile,
-    apply_value_types,
-    convert_replaced_columns,
     datetimes_to_text,
     format_for_output,
     read_saved_profile,
@@ -609,6 +607,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._stage = RunStageEnum.PII_REPLACEMENT
         result = TabularPiiReplacer(
             resolved,
+            dataset_profile=self._profile,
             data_config=config.data,
             time_series=config.time_series,
         ).replace(dataframe)
@@ -616,7 +615,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
-        typed = self._typed_replacement(result, dataframe)
+        typed = result.transformed_df
         profile = self._profile
         if self._input_frame is not None:
             # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
@@ -671,21 +670,6 @@ class SafeSynthesizer(ConfigBuilder):
             raise InternalError("the dataset profile was used before the data was loaded")
         return self._dataset_profile
 
-    def _typed_replacement(self, result: TransformResult, original: pd.DataFrame) -> pd.DataFrame:
-        """Return PII-replaced records in their profile's value types; see ``convert_replaced_columns``.
-
-        Args:
-            result: The replacement's result.
-            original: The records that were replaced.
-        """
-        return convert_replaced_columns(
-            result.transformed_df,
-            original,
-            self._profile,
-            _replaced_columns(result),
-            plan_patterns=_plan_patterns(result),
-        )
-
     def _use_profile_timestamp_format(self) -> None:
         """Give time series the timestamp format found at load, unless the user set one.
 
@@ -725,6 +709,7 @@ class SafeSynthesizer(ConfigBuilder):
         try:
             result = TabularPiiReplacer(
                 ReplacePiiConfig(),
+                dataset_profile=self._profile,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
                 inference=self._inference,
@@ -845,10 +830,11 @@ class SafeSynthesizer(ConfigBuilder):
             # subset and can fall just below the 99% threshold.
             replacement_result = TabularPiiReplacer(
                 self._nss_config.replace_pii,
+                dataset_profile=self._profile,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
             ).replace(original_training_df, check_pattern_coverage=False)
-            self._training_df = self._typed_replacement(replacement_result, original_training_df)
+            self._training_df = replacement_result.transformed_df
             self._column_statistics = replacement_result.column_statistics
             self._pii_replacer_time = replacement_result.replacement_time_seconds
             self._nss_config = self._nss_config.model_copy(update={"replace_pii": replacement_result.resolved_config})
@@ -987,9 +973,6 @@ class SafeSynthesizer(ConfigBuilder):
             # in the input's own format as it builds the training text.
             training_data=self._training_df,
             action_executor=None,
-            verbose_logging=True,
-            maybe_split_dataset=True,
-            artifact_path=None,
             workdir=self._workdir,
             dataset_profile=self._profile,
         )
@@ -1048,10 +1031,6 @@ class SafeSynthesizer(ConfigBuilder):
             self.generator.generate()
         finally:
             self.generator.teardown()
-        gen_results = self.generator.gen_results
-        if gen_results is not None and isinstance(gen_results.df, pd.DataFrame):
-            # Generated records are read from JSON; give each column the value type the profile gives the input.
-            gen_results.df = apply_value_types(gen_results.df, self._profile)
         self._generated = True
         return self
 
@@ -1246,14 +1225,6 @@ class SafeSynthesizer(ConfigBuilder):
 def _replaced_columns(result: TransformResult) -> set[str]:
     """Return the names of the columns PII replacement changed."""
     return {name for name, stats in result.column_statistics.items() if stats.is_transformed}
-
-
-def _plan_patterns(result: TransformResult) -> dict[str, str]:
-    """Return the replacement plan's pattern, such as ``PT-######`` or ``%Y-%m-%d``, for each column that has one."""
-    plan = result.resolved_config.inline_plan
-    if plan is None:
-        return {}
-    return {column.column_name: column.pattern for column in plan.columns_to_replace if column.pattern is not None}
 
 
 def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile]:

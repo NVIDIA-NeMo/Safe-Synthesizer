@@ -806,6 +806,34 @@ def test_sequential_assembler_group_values(
     assert assembler._get_timeseries_group_values() == ["A", "B"]
 
 
+def test_sequential_assembler_writes_datetime_group_values_with_their_pattern(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_session_cache_dir: str,
+    fixture_sequential_metadata: ModelMetadata,
+):
+    """A DATETIME group column's values are registered as the text the training records write."""
+    df = pd.DataFrame(
+        {
+            "day": pd.to_datetime(["2024-01-15", "2024-01-15", "2024-02-01"]),
+            "time": [1, 2, 1],
+            "value": [10, 20, 30],
+        }
+    )
+
+    assembler = SequentialExampleAssembler(
+        dataset=Dataset.from_pandas(df, preserve_index=False),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_sequential_metadata,
+        group_training_examples_by="day",
+        order_training_examples_by="time",
+        cache_file_path=fixture_session_cache_dir,
+        seed=42,
+        datetime_patterns={"day": "%m/%d/%Y"},
+    )
+
+    assert assembler._get_timeseries_group_values() == ["01/15/2024", "02/01/2024"]
+
+
 def test_should_flush_example_boundary_conditions():
     """Test _should_flush_example returns correct values for boundary conditions.
 

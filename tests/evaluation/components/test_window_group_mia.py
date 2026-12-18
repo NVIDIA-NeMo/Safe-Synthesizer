@@ -20,6 +20,8 @@ from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowG
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.report_data import window_membership_inference_metric
 
+from ..conftest import profiled_evaluation_datasets
+
 GROUPS = 10
 
 
@@ -76,7 +78,7 @@ def _frame(groups: list[np.ndarray], prefix: str) -> pd.DataFrame:
 
 
 def _datasets(training: pd.DataFrame, synthetic: pd.DataFrame, test: pd.DataFrame | None) -> EvaluationDatasets:
-    return EvaluationDatasets.from_dataframes(training, synthetic, test=test, enable_sampling=False)
+    return profiled_evaluation_datasets(training, synthetic, test=test, enable_sampling=False)
 
 
 def _evaluate(

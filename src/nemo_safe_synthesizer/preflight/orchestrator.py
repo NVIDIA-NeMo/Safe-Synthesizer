@@ -166,10 +166,10 @@ def run_preflight(
     config: SafeSynthesizerParameters,
     metadata: ModelMetadata,
     *,
+    dataset_profile: DatasetProfile,
     registry: PreflightRegistry | None = None,
     stages: frozenset[PreflightStage] | None = None,
     inference: InferenceEnvironment | None = None,
-    dataset_profile: DatasetProfile | None = None,
 ) -> PreflightReport:
     """Execute all pre-flight checks against the training split.
 
@@ -181,13 +181,13 @@ def run_preflight(
             original input dataset.
         config: Resolved configuration (``AutoConfigResolver`` already ran).
         metadata: Model metadata (tokenizer and context length).
+        dataset_profile: The job's dataset profile, whose patterns the token budget check writes
+            dates with.
         stages: Optional subset of stages to execute. Used when callers
             need early DataFrame validation before later processing has
             produced the final training split.
         inference: PII planning inference settings passed in code, checked in
             place of the ``NSS_INFERENCE_*`` variables.
-        dataset_profile: The job's dataset profile, whose patterns the token budget check writes
-            dates with, or ``None`` to measure ``data`` as it is.
 
     Returns:
         A structured ``PreflightReport``.

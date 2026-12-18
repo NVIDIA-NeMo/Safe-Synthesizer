@@ -169,11 +169,12 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
         )
     )
 
-    def capture_preflight(data, current_config, _metadata, **_kwargs):
+    def capture_preflight(data, current_config, _metadata, *, dataset_profile, **_kwargs):
         report = run_actual_preflight(
             data,
             current_config,
             _metadata,
+            dataset_profile=dataset_profile,
             stages=frozenset({PreflightStage.DATAFRAME}),
             registry=timeseries_registry,
         )

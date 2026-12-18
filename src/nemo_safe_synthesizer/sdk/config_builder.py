@@ -326,15 +326,16 @@ class ConfigBuilder:
         if self._dataset_profile is not None and isinstance(self._data_source, pd.DataFrame):
             return
         missing_values: MissingText | None = None
-        match self._data_source:
+        source = self._data_source
+        if isinstance(source, str) and file_extension(source) in _TYPED_FILE_EXTENSIONS:
+            source = DatasetInfo(name=source, url=source, load_args=kwargs or None).fetch()
+        elif isinstance(source, str):
+            # A file of any other extension is read as CSV.
+            source = CsvSource.load(source, kwargs)
+        match source:
             case pd.DataFrame() as frame:
                 pass
-            case str(url) if file_extension(url) in _TYPED_FILE_EXTENSIONS:
-                frame = DatasetInfo(name=url, url=url, load_args=kwargs or None).fetch()
-            case str(url):
-                self._data_source_csv = CsvSource.load(url, kwargs)
-                frame, missing_values = _read_csv_text(self._data_source_csv)
-            case CsvSource() as source:
+            case CsvSource():
                 self._data_source_csv = source
                 frame, missing_values = _read_csv_text(source)
             case _:

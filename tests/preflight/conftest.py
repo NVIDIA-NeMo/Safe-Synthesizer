@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.preflight import PreflightContext
 
@@ -23,16 +23,17 @@ def make_ctx(
 ) -> PreflightContext:
     """Build a ``PreflightContext`` with sensible defaults for tests.
 
-    The default metadata mock is ``spec=ModelMetadata`` so that typoed
+    With no ``dataset_profile``, the profile is built from ``data``. The default metadata mock is ``spec=ModelMetadata`` so that typoed
     attribute access (e.g. ``ctx.metadata.autoconfigg``) raises
     ``AttributeError`` at test time rather than silently returning a
     fresh auto-mock and masking production bugs.
     """
+    data = pd.DataFrame() if data is None else data
     return PreflightContext(
-        data=pd.DataFrame() if data is None else data,
+        data=data,
         config=SafeSynthesizerParameters() if config is None else config,
         metadata=MagicMock(spec=ModelMetadata) if metadata is None else metadata,  # ty: ignore[invalid-argument-type] -- MagicMock stands in for ModelMetadata in tests
-        dataset_profile=dataset_profile,
+        dataset_profile=build_profile(data)[1] if dataset_profile is None else dataset_profile,
     )
 
 

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -19,11 +19,9 @@ class TestCanonicalizeScalar:
         ("python_value", "library_value"),
         [
             (1, np.int64(1)),
-            (True, np.bool_(True)),
             (1.5, np.float64(1.5)),
             (" Ada ", np.str_(" Ada ")),
-            (date(2020, 1, 2), pd.Timestamp("2020-01-02").date()),
-            (timedelta(days=2), np.timedelta64(2, "D")),
+            (datetime(2020, 1, 2), pd.Timestamp("2020-01-02")),
         ],
     )
     def test_equivalent_python_numpy_and_pandas_scalars_share_identity(
@@ -33,15 +31,19 @@ class TestCanonicalizeScalar:
     ) -> None:
         assert canonicalize_scalar(python_value) == canonicalize_scalar(library_value)
 
-    def test_type_tag_separates_boolean_integer_float_and_string(self) -> None:
+    def test_type_tag_separates_integer_float_and_string(self) -> None:
         identities = {
-            canonicalize_scalar(True),
             canonicalize_scalar(1),
             canonicalize_scalar(1.0),
             canonicalize_scalar("1"),
         }
 
-        assert len(identities) == 4
+        assert len(identities) == 3
+
+    def test_booleans_are_not_integers(self) -> None:
+        # The dataset profile stores booleans as "True" and "False" text, so a boolean here is unsupported.
+        with pytest.raises(ParameterError, match="unsupported structured scalar type"):
+            canonicalize_scalar(True)
 
     def test_string_content_is_not_cleaned(self) -> None:
         assert canonicalize_scalar(" Ada ").normalized_value == " Ada "

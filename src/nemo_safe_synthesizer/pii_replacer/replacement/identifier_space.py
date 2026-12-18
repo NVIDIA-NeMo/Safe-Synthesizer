@@ -21,6 +21,7 @@ from random import Random
 from typing import Literal
 
 from ...config.replace_pii import EntityType
+from ...data_processing.record_utils import INT64_MAX
 from ...errors import ParameterError
 from ..planning.patterns import parse_character_mask
 
@@ -148,7 +149,7 @@ class MaskSpace:
 
 @dataclass(frozen=True, slots=True)
 class NumberSpace:
-    """Non-negative integers below ``10**digits``, written without padding.
+    """Non-negative integers below ``10**digits``, and at most ``maximum``, written without padding.
 
     Example:
         ``NumberSpace(3)`` has the 1,000 values ``"0"`` through ``"999"``;
@@ -158,10 +159,13 @@ class NumberSpace:
     digits: int
     """Maximum number of digits in a value."""
 
+    maximum: int | None = None
+    """Largest value, if lower than the digits allow, such as ``2**63 - 1`` so values fit a 64-bit integer column."""
+
     @property
     def size(self) -> int:
         """Number of distinct values in the range."""
-        return 10**self.digits
+        return 10**self.digits if self.maximum is None else min(10**self.digits, self.maximum + 1)
 
     def value_at(self, index: int) -> str:
         """Return the value at ``index``, where ``0 <= index < size``."""
@@ -279,7 +283,8 @@ def number_space_for(originals: Sequence[str], *, distinct: bool) -> NumberSpace
     The range covers every integer up to the longest original's digit count. When the replacements must
     stay distinct, it gains one digit at a time until it holds at least twice as many values as there
     are distinct originals. Originals must be non-negative integers, written with digits only or with a
-    ``.0`` fraction.
+    ``.0`` fraction. When every original fits a 64-bit integer, so does every replacement: a 19-digit
+    range stops at ``2**63 - 1``, so an INTEGER column's replacements are read back as ``Int64``.
 
     Example:
         For a unique key ``"0"`` through ``"23485"``, the result is ``NumberSpace(5)``: 100,000 values
@@ -292,7 +297,7 @@ def number_space_for(originals: Sequence[str], *, distinct: bool) -> NumberSpace
     digits = len(str(max(integers)))
     while distinct and 10**digits < _MIN_FREE_RATIO * len(integers):
         digits += 1
-    return NumberSpace(digits)
+    return NumberSpace(digits, INT64_MAX if max(integers) <= INT64_MAX else None)
 
 
 def identifier_allocator(

@@ -29,6 +29,7 @@ from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import LLMConfig, PiiReplacementPlan
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.llm.utils import ModelRef
@@ -996,7 +997,13 @@ class TestTimeSeriesDataShapeCheck:
         df = pd.DataFrame({"grp": ["A", "A"], "value": [1, 2]})
         config = self._make_config()
 
-        report = run_preflight(df, config, MagicMock(spec=ModelMetadata), stages=frozenset({PreflightStage.DATAFRAME}))
+        report = run_preflight(
+            df,
+            config,
+            MagicMock(spec=ModelMetadata),
+            dataset_profile=build_profile(df)[1],
+            stages=frozenset({PreflightStage.DATAFRAME}),
+        )
         by_name = {c.name: c for c in report.checks}
 
         assert by_name["timeseries.timestamp"].status == "failed"
@@ -1059,7 +1066,6 @@ class TestTimeSeriesDataShapeCheck:
     @pytest.mark.parametrize(
         "values,expected_check,expected_code",
         [
-            pytest.param([True, False, True], "timeseries.shape", "timestamp_elapsed_invalid", id="boolean"),
             pytest.param([0.0, float("nan"), 60.0], "timeseries.timestamp", "timestamp_nulls", id="nan"),
             pytest.param([0.0, float("inf"), 60.0], "timeseries.shape", "timestamp_elapsed_invalid", id="pos_inf"),
             pytest.param([0.0, float("-inf"), 60.0], "timeseries.shape", "timestamp_elapsed_invalid", id="neg_inf"),
@@ -1069,7 +1075,13 @@ class TestTimeSeriesDataShapeCheck:
         df = pd.DataFrame({"grp": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
         config = self._make_config(timestamp_format="elapsed_seconds")
 
-        report = run_preflight(df, config, MagicMock(spec=ModelMetadata), stages=frozenset({PreflightStage.DATAFRAME}))
+        report = run_preflight(
+            df,
+            config,
+            MagicMock(spec=ModelMetadata),
+            dataset_profile=build_profile(df)[1],
+            stages=frozenset({PreflightStage.DATAFRAME}),
+        )
 
         assert any(
             issue.check == expected_check and issue.code == expected_code and issue.severity == "error"
@@ -1136,30 +1148,19 @@ class TestTimeSeriesDataShapeCheck:
             ),
         )
 
-        report = run_preflight(df, config, MagicMock(spec=ModelMetadata), stages=frozenset({PreflightStage.DATAFRAME}))
+        report = run_preflight(
+            df,
+            config,
+            MagicMock(spec=ModelMetadata),
+            dataset_profile=build_profile(df)[1],
+            stages=frozenset({PreflightStage.DATAFRAME}),
+        )
 
         assert any(
             issue.check == "columns.orderby" and issue.code == "column_nulls" and issue.severity == "error"
             for issue in report.issues
         )
         assert not any(issue.code == "preflight.check_crash" for issue in report.issues)
-
-    def test_flexible_duplicate_columns_report_actionable_data_error(self):
-        df = pd.DataFrame(
-            [
-                ["A", 0, 1, 2],
-                ["A", 1, 3, 4],
-                ["B", 0, 5, 6],
-            ],
-            columns=["grp", "ts", "value", "value"],
-        )
-        config = self._make_config(timestamp_format="elapsed_seconds")
-
-        issues = TimeSeriesDataShapeCheck().run(make_ctx(config=config, data=df))
-
-        error = next(issue for issue in issues if issue.code == "duplicate_columns")
-        assert error.severity == "error"
-        assert "Rename or remove duplicate columns" in error.message
 
 
 @pytest.mark.unit
@@ -1374,7 +1375,7 @@ class TestRunPreflight:
             patch("nemo_safe_synthesizer.preflight.checks.environment.local_runtime_problem", return_value=None),
             patch.dict("os.environ", {"NSS_INFERENCE_KEY": "test", "HF_TOKEN": "hf_xxx"}),
         ):
-            report = run_preflight(sample_df, resolved_config, metadata)
+            report = run_preflight(sample_df, resolved_config, metadata, dataset_profile=build_profile(sample_df)[1])
         assert len(report.errors) == 0
         by_name = {c.name: c for c in report.checks}
         assert "timeseries.timestamp" not in by_name
@@ -1389,7 +1390,7 @@ class TestRunPreflight:
         df = pd.DataFrame({"val": list(range(50))})
         metadata = MagicMock(spec=ModelMetadata)
         with patch("torch.cuda.is_available", return_value=True):
-            report = run_preflight(df, default_config, metadata)
+            report = run_preflight(df, default_config, metadata, dataset_profile=build_profile(df)[1])
         by_name = {c.name: c for c in report.checks}
         # Failed: dataset_too_small fires below the floor.
         assert by_name["dataset.size"].status == "failed"
@@ -1410,7 +1411,7 @@ class TestRunPreflight:
         metadata = MagicMock(spec=ModelMetadata)
         metadata.tokenizer = None  # forces the tokenizer_unavailable branch
         with patch("torch.cuda.is_available", return_value=True):
-            report = run_preflight(df, config, metadata)
+            report = run_preflight(df, config, metadata, dataset_profile=build_profile(df)[1])
         by_name = {c.name: c for c in report.checks}
         assert any(i.code == "column_not_found" for i in report.issues)
         assert by_name["columns.groupby"].status == "failed"
@@ -1430,7 +1431,7 @@ class TestRunPreflight:
         config = SafeSynthesizerParameters()
         metadata = MagicMock(spec=ModelMetadata)
         with patch("torch.cuda.is_available", return_value=True):
-            report = run_preflight(df, config, metadata)
+            report = run_preflight(df, config, metadata, dataset_profile=build_profile(df)[1])
         by_name = {c.name: c for c in report.checks}
         assert by_name["dataset.size"].status == "failed"
         assert any(i.code == "dataset_too_small" and i.check == "dataset.size" for i in by_name["dataset.size"].issues)
@@ -1662,7 +1663,9 @@ class TestDependencyGating:
         from nemo_safe_synthesizer.preflight import PreflightRegistry
         from nemo_safe_synthesizer.preflight.orchestrator import _run_registry
 
-        ctx = PreflightContext(data=pd.DataFrame(), config=MagicMock(), metadata=MagicMock())
+        ctx = PreflightContext(
+            data=pd.DataFrame(), config=MagicMock(), metadata=MagicMock(), dataset_profile=DatasetProfile(columns=[])
+        )
         preg = PreflightRegistry(checks=MappingProxyType({c.name: c for c in registry}))
         return _run_registry(ctx, preg)
 

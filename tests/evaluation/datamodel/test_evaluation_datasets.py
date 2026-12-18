@@ -8,13 +8,16 @@ import pytest
 from nemo_safe_synthesizer.artifacts.analyzers.field_features import (
     FieldType,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
     EvaluationDatasets,
 )
 
+from ..conftest import profiled_evaluation_datasets
+
 
 def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, fixture_test_df):
-    evaluation_datasets = EvaluationDatasets.from_dataframes(fixture_training_df, fixture_synthetic_df, fixture_test_df)
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df, fixture_test_df)
 
     assert evaluation_datasets is not None
     assert len(evaluation_datasets.training) == 100
@@ -62,7 +65,7 @@ def test_from_dataframes_happy_path(fixture_training_df, fixture_synthetic_df, f
 
 
 def test_from_dataframes_with_sampling(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df):
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df, rows=1000
     )
 
@@ -77,16 +80,23 @@ def test_from_dataframes_with_sampling(fixture_training_df_5k, fixture_synthetic
 
 def test_degenerate_input(fixture_synthetic_df_5k, fixture_test_df):
     with pytest.raises(ValueError):
-        EvaluationDatasets.from_dataframes(None, fixture_synthetic_df_5k, fixture_test_df)  # ty: ignore[invalid-argument-type]
+        EvaluationDatasets.from_dataframes(
+            None,  # ty: ignore[invalid-argument-type]
+            fixture_synthetic_df_5k,
+            fixture_test_df,
+            dataset_profile=DatasetProfile(columns=[]),
+        )
     with pytest.raises(ValueError):
-        EvaluationDatasets.from_dataframes(pd.DataFrame(), fixture_synthetic_df_5k, fixture_test_df)
+        EvaluationDatasets.from_dataframes(
+            pd.DataFrame(), fixture_synthetic_df_5k, fixture_test_df, dataset_profile=DatasetProfile(columns=[])
+        )
 
 
 def test_column_intersection(fixture_training_df, fixture_synthetic_df, fixture_test_df):
     fixture_training_df = fixture_training_df[["num", "num_cat"]]
     fixture_synthetic_df = fixture_synthetic_df[["num", "other"]]
     fixture_test_df = fixture_test_df[["num", "text"]]
-    evaluation_datasets = EvaluationDatasets.from_dataframes(fixture_training_df, fixture_synthetic_df, fixture_test_df)
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df, fixture_test_df)
     assert len(evaluation_datasets.evaluation_fields) == 1
     assert evaluation_datasets.evaluation_fields[0].name == "num"
 
@@ -116,7 +126,7 @@ def test_empty_column_intersection(fixture_training_df, fixture_synthetic_df):
     fixture_training_df = fixture_training_df[["num", "num_cat"]]
     fixture_synthetic_df = fixture_synthetic_df[["other", "text"]]
     with pytest.raises(ValueError):
-        EvaluationDatasets.from_dataframes(fixture_training_df, fixture_synthetic_df)
+        profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df)
 
 
 def test_empty_testdf_intersection(fixture_training_df, fixture_synthetic_df, fixture_test_df):
@@ -124,7 +134,7 @@ def test_empty_testdf_intersection(fixture_training_df, fixture_synthetic_df, fi
     fixture_synthetic_df = fixture_synthetic_df[["num", "num_cat"]]
     fixture_test_df = fixture_test_df[["other", "text"]]
     with pytest.raises(ValueError):
-        EvaluationDatasets.from_dataframes(fixture_training_df, fixture_synthetic_df, fixture_test_df)
+        profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df, fixture_test_df)
 
 
 def test_subsample_columns_keeps_holdout_in_sync_with_sampled_columns():
@@ -146,7 +156,7 @@ def test_subsample_columns_keeps_holdout_in_sync_with_sampled_columns():
 
 
 def test_get_columns_of_type(fixture_training_df):
-    dataset = EvaluationDatasets.from_dataframes(fixture_training_df, fixture_training_df, fixture_training_df)
+    dataset = profiled_evaluation_datasets(fixture_training_df, fixture_training_df, fixture_training_df)
     assert set(dataset.get_tabular_columns()) == set(
         ["num", "num_Int64", "num_cat", "num_cat_Int64", "small_cat", "boolean"]
     )

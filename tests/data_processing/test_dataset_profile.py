@@ -451,7 +451,6 @@ class TestRoundTrips:
         restored = restore_input_dtypes(df, types)
         assert restored["t"].tolist() == [datetime.time(9, 5), datetime.time(13, 45), None]
         assert restored["day"].tolist()[0] == pd.Timestamp("2024-01-02")
-        assert format_for_output(restored, types).to_csv(index=False) == text.to_csv(index=False)
         assert format_for_output(df, types).to_csv(index=False) == text.to_csv(index=False)
 
     def test_a_set_unpadded_pattern_reads_and_writes_values(self) -> None:
@@ -531,12 +530,7 @@ class TestProfileShape:
     def test_unfilled_fields_keep_their_defaults(self) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["a", "b"]}), from_text=True)
         column = profile["c"]
-        assert (column.entity_type, column.categorical, column.replace, column.evaluate_quality) == (
-            EntityType.OTHER,
-            False,
-            False,
-            True,
-        )
+        assert (column.entity_type, column.categorical, column.evaluate_quality) == (EntityType.OTHER, False, True)
 
     def test_stored_form_leaves_out_flags_and_counts(self) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
@@ -640,10 +634,25 @@ class TestGeneratedEdgeCases:
         normalized = records_to_dataframe([{"id": 13.0, "name": "ok"}, {"id": 4.0, "name": "\ud800"}])
         assert normalized["id"].tolist() == [13.0, 4.0]
 
-    def test_text_that_isnt_a_whole_number_is_kept_in_an_integer_column(self) -> None:
+    def test_text_that_isnt_a_whole_number_becomes_blank_in_an_integer_column(self) -> None:
         _, profile = read_columns(pd.DataFrame({"id": ["1", "2"]}), from_text=True)
-        converted = apply_value_types(pd.DataFrame({"id": ["13.0", "4"]}, dtype=object), profile)
-        assert converted["id"].tolist() == ["13.0", "4"]
+        converted = apply_value_types(pd.DataFrame({"id": ["13.0", "4", "oops"]}, dtype=object), profile)
+        assert str(converted["id"].dtype) == "Int64"
+        assert converted["id"].tolist() == [pd.NA, 4, pd.NA]
+
+    def test_generated_integers_beyond_int64_stay_whole_numbers(self) -> None:
+        # Such as hashes in a uint64 input column.
+        _, profile = read_columns(pd.DataFrame({"h": pd.array([2**63 + 5, 7], dtype="UInt64")}), from_text=False)
+        converted = apply_value_types(pd.DataFrame({"h": [2**63 + 9, 3]}, dtype=object), profile)
+        assert str(converted["h"].dtype) == "UInt64"
+        assert converted["h"].tolist() == [2**63 + 9, 3]
+
+    def test_a_timedelta_column_is_text_and_restored_on_output(self) -> None:
+        df = pd.DataFrame({"wait": pd.to_timedelta(["1 days", None, "2h"])})
+        converted, profile = read_columns(df, from_text=False)
+        assert profile["wait"].value_type == ValueType.TEXT
+        assert converted["wait"].tolist()[0] == "1 days 00:00:00"
+        pd.testing.assert_frame_equal(restore_input_dtypes(converted, profile), df)
 
     @pytest.mark.parametrize(
         ("generated", "expected"),

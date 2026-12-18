@@ -4,8 +4,9 @@
 import pytest
 
 from nemo_safe_synthesizer.evaluation.components.deep_structure import DeepStructure
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import Grade
+
+from ..conftest import profiled_evaluation_datasets
 
 
 @pytest.mark.slow
@@ -25,7 +26,7 @@ def test_too_few_cols(fixture_training_df, fixture_synthetic_df, fixture_test_df
     fixture_training_df = fixture_training_df[["num"]]
     fixture_synthetic_df = fixture_synthetic_df[["num"]]
     fixture_test_df = fixture_test_df[["num"]]
-    evaluation_datasets = EvaluationDatasets.from_dataframes(fixture_training_df, fixture_synthetic_df, fixture_test_df)
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df, fixture_synthetic_df, fixture_test_df)
     deep_structure = DeepStructure.from_evaluation_datasets(evaluation_datasets)
     assert deep_structure.name == "Deep Structure Stability"
     assert deep_structure.training_pca is None
