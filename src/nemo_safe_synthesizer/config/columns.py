@@ -401,6 +401,14 @@ BANNED_COMBINATIONS: tuple[BannedCombination, ...] = (
         ),
     ),
     BannedCombination(
+        fields=("pattern", "value_type"),
+        applies=lambda s: s.value_type == ValueType.DATETIME and s.pattern is None,
+        explain=lambda s: (
+            "pattern: null on a datetime column; training writes each date with the column's pattern. "
+            "Set the pattern, such as '%Y-%m-%d', or leave it auto"
+        ),
+    ),
+    BannedCombination(
         fields=("depends_on", "entity_type"),
         applies=lambda s: bool(s.depends_on) and not ALLOWED_DEPENDS_ON.get(cast(EntityType, s.entity_type)),
         explain=lambda s: (

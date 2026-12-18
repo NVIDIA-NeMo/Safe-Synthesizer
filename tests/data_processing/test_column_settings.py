@@ -224,6 +224,14 @@ class TestResolve:
         with pytest.raises(ParameterError, match=r"evaluate_quality: true on a datetime column .*inferred as datetime"):
             _resolve({"visit": dates}, {"visit": {"evaluate_quality": True}})
 
+    def test_a_null_pattern_on_an_inferred_date_column_is_an_error(self):
+        """Training writes dates with the column's pattern, so a date column can't drop it."""
+        dates = [f"2024-01-{day:02d}" for day in range(1, 29)]
+        with pytest.raises(
+            ParameterError, match=r"pattern: null on a datetime column;.*value_type was inferred as datetime"
+        ):
+            _resolve({"visit": dates}, {"visit": {"pattern": None}})
+
     def test_a_percent_pattern_is_a_number_pattern_not_a_date(self):
         percents = [f"{i}%" for i in range(1, 21)] + ["100%"]
         _, settings, _ = _resolve({"rate": percents}, {"rate": {"pattern": "0%"}})

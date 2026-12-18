@@ -384,7 +384,7 @@ def _check_datetime_bounds(column: object, parsed: datetime, pattern: str, bound
     return None
 
 
-def parse_date_bound(text: str, pattern: str | None, *, keep_offset: bool = False) -> datetime | None:
+def parse_date_bound(text: str, pattern: str, *, keep_offset: bool = False) -> datetime | None:
     """Parse a ``min_value`` or ``max_value`` written in the column's pattern, or as ISO 8601; None if neither reads it.
 
     A pattern with no date, such as ``%H:%M:%S``, makes the bound a time of day: its ISO 8601 form
@@ -392,19 +392,18 @@ def parse_date_bound(text: str, pattern: str | None, *, keep_offset: bool = Fals
     such values, so it compares with them. The UTC offset is dropped, so bounds compare with naive
     values, unless ``keep_offset`` is true.
     """
-    if pattern is not None and not pattern_has_date(pattern):
-        parsers = [lambda: datetime.combine(PLACEHOLDER_DATE, time_of_day.fromisoformat(text))]
-    else:
-        parsers = [lambda: datetime.fromisoformat(text)]
-    if pattern is not None:
-        parsers.insert(0, lambda: datetime.strptime(text, strptime_pattern(pattern)))
-    for parse in parsers:
+    try:
+        parsed = datetime.strptime(text, strptime_pattern(pattern))
+    except ValueError:
         try:
-            parsed = parse()
-            return parsed if keep_offset else parsed.replace(tzinfo=None)
+            parsed = (
+                datetime.fromisoformat(text)
+                if pattern_has_date(pattern)
+                else datetime.combine(PLACEHOLDER_DATE, time_of_day.fromisoformat(text))
+            )
         except ValueError:
-            continue
-    return None
+            return None
+    return parsed if keep_offset else parsed.replace(tzinfo=None)
 
 
 def _parse_and_validate_json(matched_json: str, schema: JsonSchema) -> tuple[RecordDict | None, tuple[str, str] | None]:

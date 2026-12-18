@@ -53,6 +53,7 @@ def test_a_yaml_date_bound_is_kept_as_iso_text():
         ({"entity_type": "first_name", "value_type": "integer"}, "first_name allows value types empty, text"),
         ({"entity_type": "gender", "replace": True}, "replace: true on a column with entity_type 'gender'"),
         ({"entity_type": "other", "value_type": "text", "pattern": "PT-###"}, "which takes no pattern"),
+        ({"value_type": "datetime", "pattern": None}, "pattern: null on a datetime column"),
         ({"entity_type": "phone_number", "depends_on": ["sex"]}, "can't depend on other columns"),
         ({"entity_type": "email", "sampler_values": {"F": ["female"]}}, "which no column can depend on"),
         ({"value_type": "text", "max_value": 120}, "they bound integer, decimal and datetime columns"),
