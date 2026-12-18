@@ -120,16 +120,12 @@ def _enum_regex(instance: dict[str, Any], **kwargs) -> str:
 
 def _string_type_regex(instance: dict[str, Any], **kwargs) -> str:
     if "maxLength" in instance or "minLength" in instance:
-        max_items = instance.get("maxLength", "")
-        min_items = instance.get("minLength", "")
-        # note that the original code before the change to using outlines-core
-        # had a peculiar try-catch in it.
-        # https://github.com/dottxt-ai/outlines/commit/1b7ec18a91b6d39e0279dd91cfe9bab415dc80c4#diff-90728716bf5e6de30e84bb0588f3aac4a78a3ec0773564726f7ff65e1017b647
-        # the try catch was always eating the ValueError and returning  a regex, as the except was always catching it.
-
-        if int(max_items) < int(min_items):
+        # Either bound may be missing, as for a column whose max_str_length is null.
+        min_length = int(instance.get("minLength", 0))
+        max_length = int(instance["maxLength"]) if "maxLength" in instance else None
+        if max_length is not None and max_length < min_length:
             raise ValueError("maxLength must be greater than or equal to minLength")
-        return f'"{JSON_STRING_INNER}{{{min_items},{max_items}}}"'
+        return f'"{JSON_STRING_INNER}{{{min_length},{"" if max_length is None else max_length}}}"'
     return JSON_STRING
 
 
@@ -147,9 +143,9 @@ def _type_int_regex(instance: dict[str, Any], **kwargs) -> str:
         else:  # x_min negative and x_max positive
             # do |x| < max(x_max, -x_min)
             regex = "(-)?" + bounded_regex_for_range(0, max(max_int, -min_int)).replace("\\b", "")
-    elif "minimum" in instance or "maximum" in instance:
-        raise ValueError("both minimum and maximum need to be specified in schema")
     else:
+        # No bound, or one, as for a column whose max_value is null: a regex can't bound an open
+        # range, so it allows any number, and record validation checks the bound against the schema.
         regex = NUMBER
 
     return regex

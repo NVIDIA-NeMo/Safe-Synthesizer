@@ -626,6 +626,27 @@ def test_enum_regex(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex, "{}\n") is None
 
 
+# Purpose: A column whose max_value or max_str_length is null gets a schema with one bound.
+# Asserts: The regex builds; a string keeps its one length bound, and record validation checks the number's.
+def test_one_sided_bounds_build_a_regex(fixture_safe_synthesizer_config):
+    schema = {
+        "type": "object",
+        "properties": {
+            "n": {"type": "integer", "minimum": 5},
+            "s": {"type": "string", "minLength": 2},
+            "t": {"type": "string", "maxLength": 3},
+        },
+        "required": ["n", "s", "t"],
+    }
+    regex = build_json_based_regex(
+        schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
+    )
+
+    assert re.fullmatch(regex, '{"n":7,"s":"abcdef","t":""}\n') is not None
+    assert re.fullmatch(regex, '{"n":7,"s":"a","t":""}\n') is None
+    assert re.fullmatch(regex, '{"n":7,"s":"ab","t":"abcd"}\n') is None
+
+
 # Purpose: Validates string length bounds.
 # Data: minLength=2, maxLength=3.
 # Asserts: Accepts only allowed lengths; rejects others.
