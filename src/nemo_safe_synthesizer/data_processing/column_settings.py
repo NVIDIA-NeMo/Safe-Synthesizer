@@ -32,7 +32,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import NoReturn, Self, cast
+from typing import NoReturn, cast
 
 import pandas as pd
 from pydantic import ValidationError
@@ -56,7 +56,7 @@ from ..config.types import AUTO_STR
 from ..config.validation import format_pydantic_validation_error
 from ..errors import InternalError, ParameterError
 from .actions.dates import pattern_has_date
-from .column_classification import MASK_ENTITY_TYPES, RuleClassification, column_mask
+from .column_classification import MASK_ENTITY_TYPES, column_mask
 from .dataset import computed_allowed_values
 from .dataset_profile import (
     ColumnProfile,
@@ -85,11 +85,6 @@ class Classification:
     """
 
     entity_types: Mapping[str, EntityType] = field(default_factory=dict)
-
-    @classmethod
-    def from_rules(cls, rules: Mapping[str, RuleClassification]) -> Self:
-        """Return the classification rule-based classification (``classify_columns``) made, before any LLM."""
-        return cls(entity_types={name: item.entity_type for name, item in rules.items()})
 
 
 def check_column_names(settings: Mapping[str, ColumnSettings], columns: Iterable[str]) -> None:
