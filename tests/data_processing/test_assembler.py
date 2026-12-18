@@ -474,7 +474,7 @@ def test_from_data_passes_the_shuffle_option(
     if grouped:
         params |= {"group_training_examples_by": "Chick", "order_training_examples_by": "Time"}
     config = SafeSynthesizerParameters.from_params(**params)
-    config.data.random_state = 13
+    config.training.seed = 13
     assembler = TrainingExampleAssembler.from_data(
         dataset=fixture_chickweight_dataset if grouped else fixture_iris_dataset,
         tokenizer=fixture_assemblers.tokenizer,
