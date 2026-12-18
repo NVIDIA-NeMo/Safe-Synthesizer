@@ -255,13 +255,13 @@ def _add_elapsed_time_column(
     return data.loc[:, cols], timestamp_col
 
 
-def _detect_elapsed_seconds_format(data: pd.DataFrame, data_config: DataParameters, timestamp_col: str) -> bool:
+def _detect_elapsed_seconds_format(data: pd.DataFrame, timestamp_format: str | None, timestamp_col: str) -> bool:
     """Return whether the timestamp column holds elapsed seconds, checking its values when it does.
 
-    The format comes from the column's settings in ``data.columns`` (see ``_column_timestamp_format``):
-    an INTEGER or DECIMAL timestamp column holds elapsed seconds.
+    ``timestamp_format`` comes from the column's settings in ``data.columns`` (see
+    ``_column_timestamp_format``): an INTEGER or DECIMAL timestamp column holds elapsed seconds.
     """
-    if data_config.timestamp_format != "elapsed_seconds":
+    if timestamp_format != "elapsed_seconds":
         return False
     column = data[timestamp_col]
     _validate_elapsed_seconds_column(column, timestamp_col)
@@ -530,8 +530,14 @@ def _inspect_time_series_data(
         Normalized data and the group statistics used by later decisions.
     """
     working_df, group_by_col = _resolve_group_column(data, config)
-    data_config = _with_column_timestamp_format(config, working_df.columns)
+    data_config = config.data
     timestamp_col = data_config.timestamp_column
+    # A missing timestamp column is reported with the other column checks.
+    column_format = (
+        _column_timestamp_format(config, timestamp_col)
+        if timestamp_col is not None and timestamp_col in working_df.columns
+        else None
+    )
     if timestamp_col is None:
         working_df, timestamp_col = _add_elapsed_time_column(
             working_df,
@@ -547,7 +553,7 @@ def _inspect_time_series_data(
             raise TimeSeriesParameterValidationError(TimeSeriesValidationReason.TIMESTAMP_NOT_FOUND, str(exc)) from exc
         except DataError as exc:
             raise TimeSeriesDataValidationError(TimeSeriesValidationReason.TIMESTAMP_NULLS, str(exc)) from exc
-        is_elapsed_time = _detect_elapsed_seconds_format(working_df, data_config, timestamp_col)
+        is_elapsed_time = _detect_elapsed_seconds_format(working_df, column_format, timestamp_col)
         timestamp_format = "elapsed_seconds" if is_elapsed_time else ""
 
     if group_by_col == timestamp_col:
@@ -564,7 +570,7 @@ def _inspect_time_series_data(
         )
 
     if not is_elapsed_time:
-        working_df, timestamp_format = _convert_timestamps(working_df, timestamp_col, data_config.timestamp_format)
+        working_df, timestamp_format = _convert_timestamps(working_df, timestamp_col, column_format)
 
     working_df = _sort_by_group_and_timestamp(working_df, group_by_col, timestamp_col)
     if tolerate_interval_mismatch:
@@ -630,24 +636,6 @@ def _column_timestamp_format(config: SafeSynthesizerParameters, column: str) -> 
         f"The timestamp column '{column}' is read as {settings.value_type}; a timestamp column must be dates, "
         "with a pattern, or numbers of elapsed seconds. Set its value_type and pattern in data.columns.",
     )
-
-
-def _with_column_timestamp_format(config: SafeSynthesizerParameters, data_columns: Iterable[object]) -> DataParameters:
-    """Return ``config.data``, or a copy whose format comes from the timestamp column's settings.
-
-    A format already resolved on the time-series settings wins; the caller's settings are never changed.
-    """
-    data_config = config.data
-    if (
-        data_config.timestamp_format is not None
-        or data_config.timestamp_column is None
-        or data_config.timestamp_column not in set(data_columns)
-    ):
-        return data_config  # a missing timestamp column is reported with the other column checks
-    column_format = _column_timestamp_format(config, data_config.timestamp_column)
-    resolved = data_config.model_copy()
-    resolved.timestamp_format = column_format
-    return resolved
 
 
 def _validate_asserted_interval(inspection: TimeSeriesInspection, expected_interval_seconds: int) -> None:
@@ -749,24 +737,21 @@ def resolve_timeseries_routing(
 ) -> TimeSeriesRoutingDecision | None:
     """Select the deterministic or flexible time-series representation.
 
-    Resolves the effective timestamp and order columns and persists an inferred
-    timestamp format on ``config``. The decision carries the time-series
-    metadata for either route; its flexible controls are set only when
-    deterministic shape constraints are not satisfied.
+    Resolves the effective timestamp and order columns. The decision carries the
+    time-series metadata for either route, with the source timestamp format; its
+    flexible controls are set only when deterministic shape constraints are not
+    satisfied.
 
     Args:
         data: Source data to inspect.
-        config: Parameters updated with the resolved timestamp columns and format.
+        config: Parameters that define grouping and the timestamp column. Not mutated.
 
     Returns:
         The routing decision, or ``None`` when time-series mode is disabled.
     """
     if not config.data.is_timeseries:
         return None
-    data_config = config.data
     decision = _inspect_timeseries_constraints(data, config)
-    if data_config.timestamp_format is None:
-        data_config.timestamp_format = decision.timestamp_format
     flexible = None
     if decision.use_flexible_timeseries:
         flexible = resolve_flexible_timeseries_metadata(
@@ -775,7 +760,9 @@ def resolve_timeseries_routing(
             decision.sequence_max_records,
             decision.timestamp_format,
         )
-    metadata = TimeseriesMetadata(source_columns=tuple(data.columns), flexible=flexible)
+    metadata = TimeseriesMetadata(
+        source_columns=tuple(data.columns), flexible=flexible, timestamp_format=decision.timestamp_format
+    )
     return replace(decision, timeseries_metadata=metadata)
 
 

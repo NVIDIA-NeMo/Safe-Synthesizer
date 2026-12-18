@@ -336,7 +336,6 @@ def test_validate_timeseries_data_reads_timestamps_with_the_column_pattern():
     assert result.timestamp_format == "%d/%m/%Y"
     assert result.start_timestamp == "03/04/2024"
     assert result.timestamp_interval_seconds == 86400
-    assert config.data.timestamp_format is None
 
 
 def test_validate_timeseries_data_rejects_empty_generated_timestamps():

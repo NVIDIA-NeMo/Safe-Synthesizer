@@ -194,7 +194,6 @@ def test_process_data_preflight_does_not_route_or_mutate_timeseries_config(fixtu
         preflight_issue_codes.append([issue.code for issue in report.issues])
         # Column resolution fills data.columns between the two passes; the time-series settings stay as configured.
         assert (current_config.data.is_timeseries, current_config.data.timestamp_interval_seconds) == time_series_before
-        assert current_config.data.timestamp_format is None
         assert (current_config.data.group_training_examples_by, current_config.data.order_training_examples_by) == (
             order_before
         )

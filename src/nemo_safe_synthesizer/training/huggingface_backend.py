@@ -661,34 +661,18 @@ class HuggingFaceBackend(TrainingBackend):
         if metadata is None or metadata.flexible is None:
             return df
         df, flexible = finalize_flexible_timeseries_controls(df, self.params, metadata.flexible)
-        self.model_metadata.timeseries_metadata = metadata.model_copy(update={"flexible": flexible})
+        self.model_metadata.timeseries_metadata = metadata.model_copy(
+            update={"flexible": flexible, "stop_timestamp": flexible.max_records - 1}
+        )
         return df
 
     def _training_text(self, df: pd.DataFrame) -> pd.DataFrame:
         """Return ``df`` with its dates written as text, as the model trains on them.
 
-        Every DATETIME column is written with its pattern, as the assembler writes each JSON line;
-        time-series processing has already written the timestamp column as text. The schema reads
-        this text.
+        Every DATETIME column, the time-series timestamp column included, is written with its
+        pattern, as the assembler writes each JSON line. The schema reads this text.
         """
         return datetimes_to_text(df, self.dataset_profile)
-
-    def _save_resolved_timeseries_settings(self) -> None:
-        """Keep the resolved timestamp format and range with the model, which generation reads on resume.
-
-        They are resolved during preprocessing and aren't configuration, so the saved configuration lacks them.
-        """
-        metadata = self.model_metadata.timeseries_metadata
-        if metadata is None:
-            return
-        data_config = self.params.data
-        self.model_metadata.timeseries_metadata = metadata.model_copy(
-            update={
-                "timestamp_format": data_config.timestamp_format,
-                "start_timestamp": data_config.start_timestamp,
-                "stop_timestamp": data_config.stop_timestamp,
-            }
-        )
 
     def _create_example_assembler(self, training_df: pd.DataFrame) -> TrainingExampleAssembler:
         """Create the example assembler for training.
@@ -754,7 +738,6 @@ class HuggingFaceBackend(TrainingBackend):
 
         training_df = self._apply_preprocessing(training_df)
         training_df = self._finalize_flexible_timeseries(training_df)
-        self._save_resolved_timeseries_settings()
         test_df = None
 
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
