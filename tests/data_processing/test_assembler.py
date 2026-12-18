@@ -253,9 +253,11 @@ def fixture_assemblers(
 
 def _decoded_records(tokenizer: PreTrainedTokenizer, token_ids: list[list[int]]) -> list[dict]:
     """Parse every JSON record in the decoded token sequences."""
-    return [
-        json.loads(line) for ids in token_ids for line in cast(str, tokenizer.decode(ids)).splitlines() if line.strip()
-    ]
+    records = []
+    for ids in token_ids:
+        lines = cast(str, tokenizer.decode(ids)).splitlines()
+        records.extend(json.loads(line) for line in lines if line.strip())
+    return records
 
 
 def test_record_fragments_rebuild_the_default_serialization():
