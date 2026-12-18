@@ -1085,8 +1085,9 @@ class TimeseriesBackend(VllmBackend):
     def _sort_internal_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
         """Sort accepted rows by group, then by time, while preserving flexible time-series control columns.
 
-        Timestamps sort by the moment they name, read with the timestamp format, not by their text:
-        with ``%d/%m/%Y``, 03/04/2024 comes before 02/05/2024. A timestamp that doesn't parse sorts last.
+        The rows hold the profile's value types (``apply_value_types``), so timestamps sort by the
+        moment they name, not by their text: with ``%d/%m/%Y``, 03/04/2024 comes before 02/05/2024.
+        A timestamp that didn't parse is ``NaT`` and sorts last.
         """
         if df.empty:
             return df
@@ -1095,13 +1096,7 @@ class TimeseriesBackend(VllmBackend):
         ]
         if not sort_columns:
             return df
-        return df.sort_values(by=sort_columns, key=self._sort_key, kind="stable").reset_index(drop=True)
-
-    def _sort_key(self, values: pd.Series) -> pd.Series:
-        """Return the values ``_sort_internal_dataframe`` sorts a column by: seconds for the timestamp column."""
-        if values.name != self._time_column or self._time_format is None:
-            return values
-        return pd.to_numeric(values.map(self._parse_timestamp_seconds), errors="coerce")
+        return df.sort_values(by=sort_columns, kind="stable").reset_index(drop=True)
 
     def _write_internal_output(self, df: pd.DataFrame) -> pd.DataFrame:
         """Persist accepted flexible time-series rows before internal-column cleanup."""

@@ -118,6 +118,9 @@ class GenerateJobResults:
     ) -> Self:
         """Build results from a completed :class:`GenerationBatches` accumulator.
 
+        The records are read from JSON, so each column gets the value type the profile gives the
+        input (``apply_value_types``): dates become datetimes, so time series sort by date.
+
         Args:
             batches: Accumulated generation batches.
             max_num_records: If set, truncate the output DataFrame to

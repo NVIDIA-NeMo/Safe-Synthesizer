@@ -392,11 +392,13 @@ class TestSortDataframe:
             timeseries_model_metadata, timestamp_format="%d/%m/%Y", start="01/04/2024", stop="30/05/2024"
         )
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
-        df = pd.DataFrame({"group_id": ["A", "A", "A"], "timestamp": ["02/05/2024", "03/04/2024", "10/04/2024"]})
+        # GenerateJobResults.from_batches gives the records the profile's value types, so dates are datetimes.
+        dates = pd.to_datetime(["02/05/2024", "03/04/2024", "10/04/2024"], format="%d/%m/%Y")
+        df = pd.DataFrame({"group_id": ["A", "A", "A"], "timestamp": dates})
 
         df_sorted = backend._sort_dataframe(df)
 
-        assert list(df_sorted["timestamp"]) == ["03/04/2024", "10/04/2024", "02/05/2024"]
+        assert list(df_sorted["timestamp"].dt.strftime("%d/%m/%Y")) == ["03/04/2024", "10/04/2024", "02/05/2024"]
 
     def test_removes_pseudo_group_column(self, timeseries_base_params, timeseries_model_metadata, mock_workdir):
         """Test that PSEUDO_GROUP_COLUMN is removed from output."""
