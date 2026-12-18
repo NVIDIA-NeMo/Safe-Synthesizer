@@ -1065,7 +1065,7 @@ def _read_typed_column(
     if wanted == AUTO_STR or wanted == column.value_type:
         return values, column
     if wanted == ValueType.TEXT:
-        text = column.format_datetimes(values) if column.value_type == ValueType.DATETIME else values
+        text = format_datetimes(values, column.pattern) if column.value_type == ValueType.DATETIME else values
         # Through object first, since a nullable dtype such as Int64 would turn the strings back into numbers.
         text = text.astype(object).map(str, na_action="ignore").where(text.notna(), np.nan)
         return text, column.model_copy(
