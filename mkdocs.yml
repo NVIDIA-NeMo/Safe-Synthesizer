@@ -203,6 +203,7 @@ nav:
           - Window Membership Inference Protection: user-guide/time-series-metrics/window-membership-inference-protection.md
   - Developer Guide:
       - Architecture: developer-guide/architecture.md
+      - Column Types: developer-guide/column-types.md
       - Configuration Management: developer-guide/configuration_management.md
       - Docker: developer-guide/docker.md
       - Example Generation: developer-guide/example-generation.md
