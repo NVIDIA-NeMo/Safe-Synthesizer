@@ -376,13 +376,18 @@ def _clean_preflight_plugins():
   Callers who want to run against a bespoke registry (for example,
   a vendored subset of core checks plus one or two plugins) build a
   `PreflightRegistry` via `build_registry(...)` and pass it explicitly,
-  without mutating the global registry:
+  without mutating the global registry. `run_preflight` also needs the
+  data's `dataset_profile`. Outside a full job, `build_profile` returns
+  the data with its columns typed and the profile:
 
   ```python
+  from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
   from nemo_safe_synthesizer.preflight import build_registry, run_preflight
 
+  df, profile = build_profile(df)
   report = run_preflight(
       df, config, metadata,
+      dataset_profile=profile,
       registry=build_registry((MyCheck(), AnotherCheck())),
   )
   ```
