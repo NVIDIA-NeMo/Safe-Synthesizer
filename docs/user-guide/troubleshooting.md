@@ -514,7 +514,7 @@ check of its own.
 | `column_nulls` | error | `columns.groupby` / `columns.orderby` | Required column contains null values |
 | `pseudo_column_collision` | error | `columns.pseudo` | Dataset contains reserved internal column name, or input DataFrame uses unsupported MultiIndex columns |
 | `constant_column` | warning | `columns.constant` | Column has only one unique value |
-| `undeclared_pii` | warning | `columns.undeclared_pii` | Rule-based classification found PII, such as email addresses, in a column `data.columns` lists with a kept entity type such as `other`; set its `entity_type` to the type found, or `auto` |
+| `undeclared_pii` | warning | `columns.undeclared_pii` | A column that `data.columns` sets to `other` or another kept entity type holds PII the rules found, such as email addresses. Set its `entity_type` to the type found, or to `auto` |
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
 | `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column holds text or nothing. In `data.columns`, set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds |

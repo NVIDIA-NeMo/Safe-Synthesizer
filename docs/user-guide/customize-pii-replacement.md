@@ -114,9 +114,9 @@ out is inferred.
 
 - **Run without an LLM.** Set `column_classification.use_llm: false`. Only
   rule-based classification runs. It finds common PII by its values or a clear
-  column name (see [Column Classification](configuration.md#column-classification)),
-  so set the `entity_type` of any PII column it misses yourself, such as a
-  `doctor` column of names:
+  column name, as [Column Classification](configuration.md#column-classification)
+  describes. Set the `entity_type` of each PII column it misses yourself, such
+  as a `doctor` column of names:
 
   ```yaml
   column_classification:
@@ -167,25 +167,21 @@ another column's `depends_on`.
 | `other` | Kept | None |
 
 `unique_identifier` covers any ID of a person or a record, such as a patient,
-account, order or transaction number. `free_text` covers all free-form text,
-such as notes and reviews, with or without PII.
+account, order or transaction number. `free_text` covers notes, reviews and
+any other free-form text, with or without PII.
 
-There is no entity type for dates: a date column has the `datetime` value type,
-and only `date_of_birth`, which is replaced, is an entity type.
+Dates have no entity type; a date column has the `datetime` value type. The
+one exception is `date_of_birth`, which is replaced.
 
 `other` means a column has no known meaning. Phone numbers, national IDs, card
-numbers and ZIP codes are codes, not quantities, so their columns are `text`.
-When classification gives a column of a CSV, read as numbers or dates, an
-entity type that needs `text`, such as `phone_number` for `5551234567`, the
-column is read as text instead. Classification never turns text into numbers
-or dates. A column whose `value_type` you set, or a typed column of a DataFrame
-or Parquet file, such as an `int64` phone column, is a configuration error
-instead: set its `value_type: text` in `data.columns`, or load it as text, for
-example with `df["phone"].astype(str)`. Making the column `other` would skip
-replacement and leave the real values in the data. When rule-based
-classification gives a typed column such an entity type, such as `zipcode` for
-an `int64` `zip` column of `2139`, the run stops with this error before LLM
-classification starts.
+numbers and ZIP codes are kept as text. A CSV column of phone numbers, like
+`5551234567`, is written back exactly. A typed column of such values is a
+configuration error. This happens when you set its `value_type`, or pass it as
+an `int64` DataFrame or Parquet column. For example, an `int64` `zip` column of
+values like `2139` stops the run with this error. Set its `value_type: text` in
+`data.columns`, or load it as text with `df["phone"].astype(str)`. Don't set
+the column to `other` to avoid the error, because that skips replacement and
+leaves the real values in the data.
 
 ## Patterns
 
@@ -228,11 +224,10 @@ produces values like `pmc-482913`:
 - `\` makes the next token or bracket literal, so `\#` writes `#`. A `]` without
   an opening `[` is rejected; write it as `\]`.
 
-An ID, API key, card or phone number column whose `pattern` is `auto` gets a
-mask read from its values when one fits (see
-[Column Classification](configuration.md#column-classification)). Without a mask, an ID keeps
-each original's layout with every letter and digit drawn at random, so
-`CUST-100037` becomes a value like `QXRZ-482910`.
+When an ID, API key, card or phone number column's `pattern` is `auto`, Safe
+Synthesizer reads a mask from its values. If no mask fits, an ID keeps each
+value's layout with random letters and digits. For example, `CUST-100037`
+becomes a value like `QXRZ-482910`.
 
 A phone number keeps its country code and its area code, or a mobile number's
 network prefix, and gets random digits for the rest, so `(415) 555-2671`
