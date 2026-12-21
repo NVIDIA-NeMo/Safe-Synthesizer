@@ -300,7 +300,7 @@ TimeseriesBackend(VllmBackend)
   maximum source-group length.
 - Rows Past a Series' End: Rows generated after a series' end (the stop
   timestamp, or an accepted end marker or length cap) are discarded like the
-  extra samples. In fixed-interval mode a row exactly at the stop timestamp is
+  extra samples, whether they are valid or not. In fixed-interval mode a row exactly at the stop timestamp is
   kept, and a group also completes when its rows jump past the stop. If data
   actions reject a tentative flexible end marker, the rows after it are invalid
   because the sequence did not end there.
@@ -377,7 +377,7 @@ All time series use parallel group generation (single-sequence is just 1 group):
    g. Save progress snapshots if thresholds are met
    h. If any group completed or failed in this batch, log the job-wide
       "Generation Summary" and "Error Statistics" tables
-   i. Log the "Batch Progress" and "Group Progress" tables, including groups that finished in this batch
+   i. Log the "Batch Progress", "Overall Progress", and "Group Progress" tables
 ```
 
 ### Progress and Error Logs
@@ -388,20 +388,21 @@ error tables first, progress tables last. Like tabular generation, it also
 logs a periodic "Generation in progress" heartbeat and, when generation ends or
 fails, the "vLLM generation complete" observability event.
 
-- "Batch Progress", after every batch: speed, duration, samples per prompt,
-  valid records so far, active, finished, completed, failed, and total group
-  counts, and token throughput (`tokens_per_second` and
-  `valid_tokens_per_second`). Fixed-shape runs also report the expected record
-  total.
-- "Group Progress", after every batch: one row per group processed in the
-  batch, labeled by group ordinal, never by group value. Columns are the
-  status (`Active`, `Completed`, or `Failed`), the kept sample's
+- "Batch Progress", after every batch, describes that batch only: speed,
+  duration, samples per prompt, groups finished and unfinished in the batch,
+  and token throughput (`tokens_per_second` and `valid_tokens_per_second`).
+- "Overall Progress", after every batch, describes the run so far: valid
+  records, and completed, failed, remaining, and total groups. Fixed-shape runs
+  also report the expected record total.
+- "Group Progress", after a batch in which groups completed or failed: one row
+  per finished group, labeled by group ordinal, never by group value. Columns
+  are the status (`Completed` or `Failed`), the kept sample's
   `num_valid_records` and `valid_record_fraction` (as a percentage), progress
   (`accepted/expected` for fixed-shape groups, the accepted row count for
   flexible groups), and retries (consecutive failed batches against
-  `patience`, for example `2/3`).
-  Per-batch strike and per-group failure details are logged at debug level
-  only, since the table already carries them.
+  `patience`, for example `2/3`). The same table for groups that continue to
+  the next batch, "Active Group Progress", is logged at debug level, as are
+  per-batch strike and per-group failure details.
 - "Generation Summary" and "Error Statistics", after every batch in which a
   group completes or fails: the totals for the job so far (see Kept-Sample
   Statistics). Unlike tabular generation, which logs these per batch, the tables
@@ -446,8 +447,9 @@ Global Stopping:
   generation.
 - The final status is `complete` only when every group completes; if any group
   fails, the status is `incomplete`. `num_records` does not affect it. An
-  incomplete run logs completed groups out of all groups, or, for a single
-  ungrouped sequence, accepted records out of the expected sequence length.
+  incomplete run logs completed groups out of all groups. A single ungrouped
+  sequence is only incomplete when it failed, so the message says how many
+  records it had accepted before failing and that none were kept.
 - Generating again into the same workdir overwrites earlier output when the
   new run finishes, as for other generation modes. This includes the flexible
   artifacts `raw_generations.jsonl`, `flexible_timeseries_metrics.json`, and

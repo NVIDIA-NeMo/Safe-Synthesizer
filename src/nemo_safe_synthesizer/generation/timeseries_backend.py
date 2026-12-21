@@ -9,7 +9,7 @@ import calendar
 import json
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
@@ -39,7 +39,23 @@ from ..observability import get_logger, heartbeat
 
 logger = get_logger(__name__)
 
+_OUT_OF_ORDER_ERROR = ("Out-of-order time step", "TimeSeries")
+_GROUP_MISMATCH_ERROR = ("Generated record group does not match the active time-series group", "TimeSeries")
+_INVALID_INDEX_ERROR = ("Generated sequence index is not a valid integer", "TimeSeries")
 _FOLLOWS_INVALID_ROW_ERROR = ("Generated row follows an invalid sequence row", "TimeSeries")
+_SOURCE_TIMESTAMP_FORMAT_ERROR = ("Generated source timestamp does not match the source timestamp format", "TimeSeries")
+_SOURCE_TIMESTAMP_DECREASES_ERROR = ("Generated source timestamp decreases within the group", "TimeSeries")
+_SOURCE_TIMESTAMP_INTERVAL_ERROR = (
+    "Generated source timestamp does not follow timestamp_interval_seconds",
+    "TimeSeries",
+)
+_POSTPROCESSED_GROUP_MISMATCH_ERROR = (
+    "Postprocessed record group does not match the active time-series group",
+    "TimeSeries",
+)
+_FAILED_GROUP_ERROR = ("Time-series group failed before completing", "TimeSeries")
+_TRIMMED_RESPONSE_ERROR = ("Extra response trimmed for sliding window", "TimeSeries")
+_PAST_SERIES_END_ERROR = ("Generated row is past the series' end", "TimeSeries")
 
 
 @dataclass(frozen=True)
@@ -619,7 +635,6 @@ class TimeseriesBackend(VllmBackend):
             group_state: Current state of the group (provides the last
                 known timestamp).
         """
-        error = ("Out-of-order time step", "TimeSeries")
         for response in batch._responses:
             if not response.valid_records:
                 continue
@@ -627,7 +642,7 @@ class TimeseriesBackend(VllmBackend):
                 continue
             for record in response.records:
                 if record.is_valid:
-                    record.invalidate(error)
+                    record.invalidate(_OUT_OF_ORDER_ERROR)
 
     def _trim_flexible_timeseries_records(
         self,
@@ -660,8 +675,6 @@ class TimeseriesBackend(VllmBackend):
         accepted_row_stop: tuple[str, ParsedRecord] | None = None
         prefix_ended = False
         expected_index = 0 if state.last_timestamp_seconds is None else state.last_timestamp_seconds + 1
-        group_error = ("Generated record group does not match the active time-series group", "TimeSeries")
-        index_error = ("Generated sequence index is not a valid integer", "TimeSeries")
 
         for record in records:
             if accepted_row_stop is not None:
@@ -673,12 +686,12 @@ class TimeseriesBackend(VllmBackend):
             if parsed is None:
                 continue
             if not self._matches_group(parsed, state):
-                record.invalidate(group_error)
+                record.invalidate(_GROUP_MISMATCH_ERROR)
                 prefix_ended = True
                 continue
             index_value = parsed.get(self._sequence_index_column)
             if not isinstance(index_value, int) or isinstance(index_value, bool):
-                record.invalidate(index_error)
+                record.invalidate(_INVALID_INDEX_ERROR)
                 prefix_ended = True
                 continue
             if index_value != expected_index:
@@ -883,14 +896,14 @@ class TimeseriesBackend(VllmBackend):
             return None, None
         seconds = self._source_timestamp_seconds(parsed)
         if seconds is None:
-            return None, ("Generated source timestamp does not match the source timestamp format", "TimeSeries")
+            return None, _SOURCE_TIMESTAMP_FORMAT_ERROR
         if previous_seconds is None:
             return seconds, None
         if seconds < previous_seconds:
-            return None, ("Generated source timestamp decreases within the group", "TimeSeries")
+            return None, _SOURCE_TIMESTAMP_DECREASES_ERROR
         interval = metadata.source_interval_seconds
         if interval is not None and seconds - previous_seconds != interval:
-            return None, ("Generated source timestamp does not follow timestamp_interval_seconds", "TimeSeries")
+            return None, _SOURCE_TIMESTAMP_INTERVAL_ERROR
         return seconds, None
 
     def _resolve_postprocessed_termination(
@@ -921,10 +934,9 @@ class TimeseriesBackend(VllmBackend):
         records: list[ParsedRecord],
     ) -> None:
         """Invalidate accepted rows whose postprocessed group no longer matches the active stream."""
-        error = ("Postprocessed record group does not match the active time-series group", "TimeSeries")
         for record in records:
             if record.is_valid and record.parsed is not None and not self._matches_group(record.parsed, state):
-                record.invalidate(error)
+                record.invalidate(_POSTPROCESSED_GROUP_MISMATCH_ERROR)
 
     def _validate_postprocessed_sequence_indices(
         self,
@@ -1048,8 +1060,8 @@ class TimeseriesBackend(VllmBackend):
         Replaces ``GenerationBatches.log_status``, whose progress is measured
         against ``num_records``, which time-series generation does not use as a
         target. Grouped data reports completed groups out of all groups. A
-        single ungrouped sequence reports its accepted records out of the
-        expected sequence length.
+        single ungrouped sequence is only incomplete when it failed, and a
+        failed sequence keeps no records, so the message says how far it got.
         """
         if status == GenerationStatus.COMPLETE:
             logger.info("🎉 Generation complete 🎉")
@@ -1058,14 +1070,16 @@ class TimeseriesBackend(VllmBackend):
         if self._group_column == PSEUDO_GROUP_COLUMN and len(states) == 1:
             state = states[0]
             expected = f" out of {state.expected_records}" if state.expected_records > 0 else ""
-            logger.warning(f"😬 Generation incomplete -> {state.total_valid_records}{expected} records were generated.")
+            logger.warning(
+                f"😬 Generation incomplete -> the sequence failed after {state.total_valid_records}{expected} "
+                "records, so no records were kept."
+            )
             return
         completed = sum(state.completed and not state.failed for state in states)
         logger.warning(f"😬 Generation incomplete -> {completed} out of {len(self._groups)} groups were generated.")
 
     def _discard_failed_group_records(self) -> None:
         """Invalidate accepted rows of failed groups so they are excluded from output."""
-        error = ("Time-series group failed before completing", "TimeSeries")
         failed_states = [state for state in self._sequence_group_states.values() if state.failed]
         if failed_states:
             logger.warning(
@@ -1085,7 +1099,7 @@ class TimeseriesBackend(VllmBackend):
         )
         for record in records:
             if record.is_valid:
-                record.invalidate(error)
+                record.invalidate(_FAILED_GROUP_ERROR)
 
     def _write_flexible_timeseries_metrics(self) -> None:
         """Write auditable per-group and aggregate flexible time-series metrics."""
@@ -1372,15 +1386,22 @@ class TimeseriesBackend(VllmBackend):
         batches: GenerationBatches,
         duration: float,
         effective_samples_per_prompt: int,
-        num_finished: int,
     ) -> None:
-        """Log the "Batch Progress" and "Group Progress" tables for one parallel batch.
+        """Log the progress tables for one parallel batch.
 
-        Emits structured data via ``logger.user.info`` that is rendered as Rich
-        ASCII tables on the console and as key/value pairs in JSON logs, like
-        tabular generation's "Batch Progress" table. Groups that finished in
-        this batch are included with their outcome. Groups are labeled by
-        ordinal only, never by group value.
+        Emits structured data via ``logger.user`` that is rendered as Rich ASCII
+        tables on the console and as key/value pairs in JSON logs:
+
+        - "Batch Progress": this batch only. Speed, duration, samples per
+          prompt, groups finished and unfinished in this batch, and token rates.
+        - "Overall Progress": the run so far. Valid records, and completed,
+          failed, remaining, and total groups.
+        - "Group Progress", at info level: the groups that completed or failed
+          in this batch, when there are any.
+        - "Active Group Progress", at debug level: the groups that continue to
+          the next batch.
+
+        Groups are labeled by ordinal only, never by group value.
 
         Args:
             processed_states: Group states processed in this batch, including
@@ -1389,44 +1410,49 @@ class TimeseriesBackend(VllmBackend):
             batches: The GenerationBatches accumulator.
             duration: Time taken for this batch, in seconds.
             effective_samples_per_prompt: Samples per prompt used.
-            num_finished: Number of groups that completed or failed in this batch.
         """
+        finished = [state for state in processed_states if state.completed or state.failed]
+        unfinished = [state for state in processed_states if not (state.completed or state.failed)]
         batch_valid_records = sum(batch.num_valid_records for batch in group_batches.values())
         batch_completion_tokens = sum(batch.total_completion_tokens for batch in group_batches.values())
         batch_valid_record_tokens = sum(batch.total_valid_record_tokens for batch in group_batches.values())
-        states = self._sequence_group_states.values()
-        progress_data: dict[str, int | float] = {
+        batch_data: dict[str, int | float] = {
             "records_per_second": round(0 if duration == 0 else batch_valid_records / duration, 2),
             "duration_seconds": round(duration, 2),
             "samples_per_prompt": effective_samples_per_prompt,
+            "groups_finished_this_batch": len(finished),
+            "groups_unfinished_this_batch": len(unfinished),
+        }
+        if batch_completion_tokens > 0 and duration > 0:
+            batch_data["tokens_per_second"] = round(batch_completion_tokens / duration, 1)
+            batch_data["valid_tokens_per_second"] = round(batch_valid_record_tokens / duration, 1)
+
+        states = self._sequence_group_states.values()
+        completed = sum(state.completed and not state.failed for state in states)
+        failed = sum(state.failed for state in states)
+        overall_data: dict[str, int | float] = {
             "valid_records_generated": batches.num_valid_records,
-            "active_groups": len(processed_states) - num_finished,
-            "groups_finished_this_batch": num_finished,
-            "completed_groups": sum(state.completed and not state.failed for state in states),
-            "failed_groups": sum(state.failed for state in states),
+            "completed_groups": completed,
+            "failed_groups": failed,
+            "remaining_groups": len(self._groups) - completed - failed,
             "total_groups": len(self._groups),
         }
         total_expected_records = self._compute_total_expected_records()
         if total_expected_records > 0 and not self._flexible_timeseries:
-            progress_data["expected_records"] = total_expected_records
-        if batch_completion_tokens > 0 and duration > 0:
-            progress_data["tokens_per_second"] = round(batch_completion_tokens / duration, 1)
-            progress_data["valid_tokens_per_second"] = round(batch_valid_record_tokens / duration, 1)
+            overall_data["expected_records"] = total_expected_records
 
-        logger.user.info(
-            "",
-            extra={"ctx": {"render_table": True, "tabular_data": progress_data, "title": "Batch Progress"}},
-        )
-        logger.user.info(
-            "",
-            extra={
-                "ctx": {
-                    "render_table": True,
-                    "tabular_data": self._group_progress_rows(processed_states, group_batches),
-                    "title": "Group Progress",
-                }
-            },
-        )
+        self._log_table(batch_data, "Batch Progress")
+        self._log_table(overall_data, "Overall Progress")
+        if finished:
+            self._log_table(self._group_progress_rows(finished, group_batches), "Group Progress")
+        if unfinished:
+            self._log_table(self._group_progress_rows(unfinished, group_batches), "Active Group Progress", debug=True)
+
+    @staticmethod
+    def _log_table(data: Mapping[str, object], title: str, *, debug: bool = False) -> None:
+        """Log ``data`` as a rendered table through ``logger.user``, at info or debug level."""
+        log = logger.user.debug if debug else logger.user.info
+        log("", extra={"ctx": {"render_table": True, "tabular_data": data, "title": title}})
 
     def _group_progress_rows(
         self,
@@ -1604,7 +1630,6 @@ class TimeseriesBackend(VllmBackend):
                 batches,
                 duration,
                 effective_samples_per_prompt,
-                num_finished=len(finished_states),
             )
 
         return all_groups_succeeded
@@ -1632,7 +1657,8 @@ class TimeseriesBackend(VllmBackend):
         outcomes = self._evaluate_responses(state, batch, batches)
         selected_index = self._select_response(outcomes)
         outcome = _ResponseOutcome([], None) if selected_index is None else outcomes[selected_index]
-        self._retain_single_valid_response(batch, selected_index, outcome.accepted)
+        reached_end = outcome.termination_reason is not None or outcome.reached_stop
+        self._retain_single_valid_response(batch, selected_index, outcome.accepted, reached_end=reached_end)
         batches.commit_history(batch)
         result = self._process_group_result(
             state,
@@ -1655,6 +1681,8 @@ class TimeseriesBackend(VllmBackend):
         batch: Batch,
         selected_index: int | None,
         accepted: Sequence[ParsedRecord],
+        *,
+        reached_end: bool = False,
     ) -> None:
         """Retain the selected response's accepted rows, discarding all others.
 
@@ -1663,9 +1691,10 @@ class TimeseriesBackend(VllmBackend):
         emptied with ``Batch.discard_response``: they stay in the batch so
         ``Batch.num_prompts`` still counts every sample, but their records no
         longer count as valid or invalid and their completion tokens are reported
-        as discarded-sample tokens. The selected response's valid rows past the
-        series' end are discarded the same way with ``Batch.discard_records``.
-        Batch statistics and error reasons then describe only the kept sample.
+        as discarded-sample tokens. When the selected response reaches the
+        series' end, every row after it, valid or invalid, is discarded the same
+        way with ``Batch.discard_records``. Batch statistics and error reasons
+        then describe only the kept sample.
 
         When ``selected_index`` is ``None``, no sample continues the group, so no
         response is discarded: every sample keeps its invalid records, and error
@@ -1677,25 +1706,42 @@ class TimeseriesBackend(VllmBackend):
             selected_index: Index of the response to keep, or ``None`` when no
                 response continues the group.
             accepted: The selected response's accepted rows, which are kept.
+            reached_end: Whether the selected response reached the series' end
+                (an accepted end marker or length cap, or the stop timestamp).
         """
-        trim_error = ("Extra response trimmed for sliding window", "TimeSeries")
         if selected_index is None:
             for response in batch._responses:
                 for record in response.records:
                     if record.is_valid:
-                        record.invalidate(trim_error)
+                        record.invalidate(_TRIMMED_RESPONSE_ERROR)
             return
 
         for index in range(batch.num_prompts):
             if index != selected_index:
-                batch.discard_response(index, trim_error)
+                batch.discard_response(index, _TRIMMED_RESPONSE_ERROR)
+        records = batch._responses[selected_index].records
         accepted_ids = {id(record) for record in accepted}
+        end = self._series_end_index(records, accepted_ids) if reached_end else len(records) - 1
         past_end = [
             record
-            for record in batch._responses[selected_index].records
-            if record.is_valid and id(record) not in accepted_ids
+            for index, record in enumerate(records)
+            if index > end or (record.is_valid and id(record) not in accepted_ids)
         ]
-        batch.discard_records(selected_index, past_end, ("Generated row is past the series' end", "TimeSeries"))
+        batch.discard_records(selected_index, past_end, _PAST_SERIES_END_ERROR)
+
+    @staticmethod
+    def _series_end_index(records: Sequence[ParsedRecord], accepted_ids: set[int]) -> int:
+        """Position of the last row at or before the series' end.
+
+        This is the last accepted row. A response that jumped past the stop
+        timestamp has no accepted row, so its end is just before its first
+        valid row, which is already past the stop.
+        """
+        last_accepted = max((index for index, record in enumerate(records) if id(record) in accepted_ids), default=None)
+        if last_accepted is not None:
+            return last_accepted
+        first_valid = next((index for index, record in enumerate(records) if record.is_valid), len(records))
+        return first_valid - 1
 
     def generate(
         self,

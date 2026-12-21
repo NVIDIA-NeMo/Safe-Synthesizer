@@ -762,11 +762,11 @@ def _row(hour: int, value: int | str, group: str = "group_A") -> str:
     return json.dumps(record, separators=(",", ":")) + "\n"
 
 
-def _logged_tables(mock_logger: MagicMock, title: str) -> list[dict]:
-    """Return every ``render_table`` payload logged through ``logger.user.info`` with ``title``."""
+def _logged_tables(mock_logger: MagicMock, title: str, *, level: str = "info") -> list[dict]:
+    """Return every ``render_table`` payload logged through ``logger.user.<level>`` with ``title``."""
     return [
         call.kwargs["extra"]["ctx"]["tabular_data"]
-        for call in mock_logger.user.info.call_args_list
+        for call in getattr(mock_logger.user, level).call_args_list
         if call.kwargs.get("extra", {}).get("ctx", {}).get("title") == title
     ]
 
@@ -1132,6 +1132,51 @@ class TestKeptSampleStatistics:
         if expected_result == GroupProcessingResult.FAILED:
             assert backend._group_status(state) == "Failed"
 
+    @pytest.mark.parametrize(
+        ("completion", "stop_timestamp", "expected_counts"),
+        [
+            pytest.param(
+                f'value":1}}\n{_row(1, 2)}{_row(2, "bad")}',
+                "2024-01-01 01:00:00",
+                (2, 0),
+                id="invalid-row-after-stop-is-discarded",
+            ),
+            pytest.param(
+                f'value":1}}\n{_row(1, 2)}{_row(2, 99)}',
+                "2024-01-01 01:00:00",
+                (2, 0),
+                id="rejected-row-after-stop-is-discarded",
+            ),
+            pytest.param(
+                f'value":1}}\n{_row(1, "bad")}',
+                "2024-01-02 00:00:00",
+                (1, 1),
+                id="invalid-row-before-end-still-counts",
+            ),
+        ],
+    )
+    def test_timeseries_backend_only_rows_after_series_end_are_discarded(
+        self,
+        timeseries_base_params,
+        timeseries_model_metadata,
+        mock_workdir,
+        completion,
+        stop_timestamp,
+        expected_counts,
+    ):
+        backend = _single_group_backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp=stop_timestamp
+        )
+        state = backend._init_group_state("group_A")
+        batch = Batch(processor=backend.processor)
+        batch.process(0, f"{state.prompt_state.completion_prefix}{completion}")
+
+        backend._process_group_batch(
+            state, batch, GenerationBatches(data_actions_fn=_reject_value(99)), invalid_fraction_threshold=0.8
+        )
+
+        assert (batch.num_valid_records, batch.num_invalid_records) == expected_counts
+
     def test_timeseries_backend_deterministic_selection_keeps_response_that_jumped_past_stop(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
     ):
@@ -1191,12 +1236,16 @@ class TestKeptSampleStatistics:
                 progress_snapshots=[],
             )
 
-        first_groups, second_groups = _logged_tables(mock_logger, "Group Progress")
-        assert first_groups["status"] == {"group 1": "Active", "group 2": "Completed"}
-        assert second_groups["status"] == {"group 1": "Completed"}
-        first_batch, second_batch = _logged_tables(mock_logger, "Batch Progress")
-        assert (first_batch["groups_finished_this_batch"], first_batch["active_groups"]) == (1, 1)
-        assert (second_batch["completed_groups"], second_batch["total_groups"]) == (2, 2)
+        first_finished, second_finished = _logged_tables(mock_logger, "Group Progress")
+        assert first_finished["status"] == {"group 2": "Completed"}
+        assert second_finished["status"] == {"group 1": "Completed"}
+        (active,) = _logged_tables(mock_logger, "Active Group Progress", level="debug")
+        assert active["status"] == {"group 1": "Active"}
+        first_batch, _ = _logged_tables(mock_logger, "Batch Progress")
+        assert (first_batch["groups_finished_this_batch"], first_batch["groups_unfinished_this_batch"]) == (1, 1)
+        first_overall, second_overall = _logged_tables(mock_logger, "Overall Progress")
+        assert (first_overall["completed_groups"], first_overall["remaining_groups"]) == (1, 1)
+        assert (second_overall["completed_groups"], second_overall["total_groups"]) == (2, 2)
         assert "group_A" not in repr(mock_logger.method_calls)
         assert "group_B" not in repr(mock_logger.method_calls)
 
@@ -1224,10 +1273,24 @@ class TestKeptSampleStatistics:
             )
 
         titles = [call.kwargs["extra"]["ctx"]["title"] for call in shared_logger.user.info.call_args_list]
-        assert titles == ["Generation Summary", "Batch Progress", "Group Progress"]
-        batch_progress = _logged_table(shared_logger, "Batch Progress")
-        assert list(batch_progress)[:2] == ["records_per_second", "duration_seconds"]
-        assert "valid_tokens_per_second" in batch_progress
+        assert titles == ["Generation Summary", "Batch Progress", "Overall Progress", "Group Progress"]
+        assert list(_logged_table(shared_logger, "Batch Progress")) == [
+            "records_per_second",
+            "duration_seconds",
+            "samples_per_prompt",
+            "groups_finished_this_batch",
+            "groups_unfinished_this_batch",
+            "tokens_per_second",
+            "valid_tokens_per_second",
+        ]
+        assert list(_logged_table(shared_logger, "Overall Progress")) == [
+            "valid_records_generated",
+            "completed_groups",
+            "failed_groups",
+            "remaining_groups",
+            "total_groups",
+            "expected_records",
+        ]
         assert list(_logged_table(shared_logger, "Group Progress")) == [
             "status",
             "num_valid_records",
@@ -1385,7 +1448,7 @@ class TestTimeseriesStatusLog:
 
         mock_logger.warning.assert_called_once_with("😬 Generation incomplete -> 1 out of 2 groups were generated.")
 
-    def test_timeseries_backend_incomplete_single_sequence_status_counts_records(
+    def test_timeseries_backend_incomplete_single_sequence_status_says_no_records_were_kept(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
     ):
         timeseries_base_params.data.group_training_examples_by = PSEUDO_GROUP_COLUMN
@@ -1397,7 +1460,9 @@ class TestTimeseriesStatusLog:
         with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
             backend._log_timeseries_status(GenerationStatus.INCOMPLETE)
 
-        mock_logger.warning.assert_called_once_with("😬 Generation incomplete -> 40 out of 94 records were generated.")
+        mock_logger.warning.assert_called_once_with(
+            "😬 Generation incomplete -> the sequence failed after 40 out of 94 records, so no records were kept."
+        )
 
 
 def _enable_flexible_timeseries(
@@ -2040,13 +2105,19 @@ class TestFlexibleTimeseries:
         backend.llm.get_tokenizer.return_value = tokenizer
         return backend
 
+    @pytest.mark.parametrize(
+        "after_marker",
+        [
+            pytest.param('{"group_id":"group_A","_time_idx":1,"value":2,"_is_last_row":false}\n', id="valid-row"),
+            pytest.param('{"group_id":"group_A","_time_idx":1,"value":"bad","_is_last_row":false}\n', id="invalid-row"),
+        ],
+    )
     def test_timeseries_backend_generate_discards_rows_after_end_marker(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path, after_marker
     ):
         backend = self._generating_backend(
             timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path, ["group_A"]
         )
-        after_marker = '{"group_id":"group_A","_time_idx":1,"value":2,"_is_last_row":false}\n'
         backend.llm.generate.return_value = _completions(f'value":1,"_is_last_row":true}}\n{after_marker}')
 
         with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
