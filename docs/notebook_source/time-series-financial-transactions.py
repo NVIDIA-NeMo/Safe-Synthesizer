@@ -132,11 +132,12 @@ display(pd.DataFrame({
 #
 # Create the Safe Synthesizer builder and configure it for financial transaction time-series synthesis:
 #
-# - `with_data` turns on time-series mode. Rows with the same `acct_id` form one account history, ordered by the `timestamp` column.
-# - `with_column_classification(use_llm=False)` classifies columns with rules only, so no LLM starts. The rules don't recognize this dataset's two PII columns, so `columns` in `with_data` sets them.
-# - `columns` marks `cardholder` as a full name written `{First} {Last}`. PII replacement is on by default. It replaces the names with fake ones in the same format before training, so the synthetic data doesn't reuse the real names.
-# - `columns` also marks `acct_id` as a unique identifier and sets `replace: False`. That keeps the real IDs, so the evaluation report can compare each synthetic account with the training account of the same ID. Preflight warns that this PII column is kept. Replace real account numbers in production.
-# - `columns` sets `state` to `categorical: False`. Generation may then write states not seen in training. By default it keeps to the training states.
+# - `with_column_classification(use_llm=False)` classifies columns with rules only, so no LLM starts. The rules don't recognize this dataset's two PII columns, so `with_data` sets them.
+# - `with_data(is_timeseries=True)` turns on time-series mode. Rows with the same `acct_id` form one account history, ordered by `timestamp`. `holdout=0` keeps every account in training.
+# - `columns` in `with_data` sets three columns:
+#   - `cardholder` is a full name written `{First} {Last}`. PII replacement is on by default. It replaces the names with fake ones in the same format before training, so the synthetic data doesn't reuse the real names.
+#   - `acct_id` is a unique identifier with `replace: False`. That keeps the real IDs, so the evaluation report can compare each synthetic account with the training account of the same ID. Preflight warns that this PII column is kept. Replace real account numbers in production.
+#   - `state` is `categorical: False`. Generation may then write states not seen in training. By default it keeps to the training states.
 # - The evaluation report's PII Replay check confirms that no real name from the training data appears in the synthetic data. It also reports the account IDs as replayed, because `acct_id` keeps them on purpose.
 # - `with_train` sets demo-specific training hyperparameters for the `HuggingFaceTB/SmolLM3-3B` base model.
 #
