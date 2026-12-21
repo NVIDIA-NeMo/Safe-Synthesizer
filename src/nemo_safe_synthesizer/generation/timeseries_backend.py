@@ -1396,12 +1396,9 @@ class TimeseriesBackend(VllmBackend):
           prompt, groups finished and unfinished in this batch, and token rates.
         - "Overall Progress": the run so far. Valid records, and completed,
           failed, remaining, and total groups.
-        - "Group Progress", at info level: the groups that completed or failed
-          in this batch, when there are any.
-        - "Active Group Progress", at debug level: the groups that continue to
-          the next batch.
-
-        Groups are labeled by ordinal only, never by group value.
+        - "Group Progress", at debug level only: one row per group processed
+          in this batch, with its status, kept-sample counts, progress, and
+          retries. Groups are labeled by ordinal only, never by group value.
 
         Args:
             processed_states: Group states processed in this batch, including
@@ -1443,10 +1440,7 @@ class TimeseriesBackend(VllmBackend):
 
         self._log_table(batch_data, "Batch Progress")
         self._log_table(overall_data, "Overall Progress")
-        if finished:
-            self._log_table(self._group_progress_rows(finished, group_batches), "Group Progress")
-        if unfinished:
-            self._log_table(self._group_progress_rows(unfinished, group_batches), "Active Group Progress", debug=True)
+        self._log_table(self._group_progress_rows(processed_states, group_batches), "Group Progress", debug=True)
 
     @staticmethod
     def _log_table(data: Mapping[str, object], title: str, *, debug: bool = False) -> None:

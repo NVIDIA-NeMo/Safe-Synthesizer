@@ -771,9 +771,9 @@ def _logged_tables(mock_logger: MagicMock, title: str, *, level: str = "info") -
     ]
 
 
-def _logged_table(mock_logger: MagicMock, title: str) -> dict:
-    """Return the most recent ``render_table`` payload logged with ``title``."""
-    return _logged_tables(mock_logger, title)[-1]
+def _logged_table(mock_logger: MagicMock, title: str, *, level: str = "info") -> dict:
+    """Return the most recent ``render_table`` payload logged through ``logger.user.<level>`` with ``title``."""
+    return _logged_tables(mock_logger, title, level=level)[-1]
 
 
 def _reject_value(rejected_value: int):
@@ -838,7 +838,7 @@ class TestGenerateParallelGroups:
         mock_logger.warning.assert_not_called()
         debug_extras = [call.kwargs.get("extra", {}) for call in mock_logger.runtime.debug.call_args_list]
         assert any(extra.get("group_ordinal") == 1 and extra.get("retry_count") == 2 for extra in debug_extras)
-        group_progress = _logged_table(mock_logger, "Group Progress")
+        group_progress = _logged_table(mock_logger, "Group Progress", level="debug")
         assert group_progress["status"] == {"group 1": "Failed"}
         assert group_progress["retries"] == {"group 1": "2/2"}
 
@@ -882,7 +882,7 @@ class TestGenerateParallelGroups:
             "Time-series group completed.",
             extra={"group_ordinal": 1, "total_groups": 1},
         )
-        group_progress = _logged_table(mock_logger, "Group Progress")
+        group_progress = _logged_table(mock_logger, "Group Progress", level="debug")
         assert group_progress["status"] == {"group 1": "Completed"}
 
     def test_uses_per_group_retries_instead_of_global_zero_record_stop(
@@ -1212,7 +1212,7 @@ class TestKeptSampleStatistics:
         assert (results.num_valid_records, results.num_invalid_records) == (2, 0)
         assert results.df["timestamp"].tolist() == ["2024-01-01 00:00:00", "2024-01-01 01:00:00"]
         assert state.total_valid_records == 2
-        group_progress = _logged_table(mock_logger, "Group Progress")
+        group_progress = _logged_table(mock_logger, "Group Progress", level="debug")
         assert group_progress["status"] == {"group 1": "Completed"}
         assert group_progress["valid_record_fraction"] == {"group 1": "100.00%"}
         assert group_progress["progress"] == {"group 1": "2/2"}
@@ -1236,11 +1236,10 @@ class TestKeptSampleStatistics:
                 progress_snapshots=[],
             )
 
-        first_finished, second_finished = _logged_tables(mock_logger, "Group Progress")
-        assert first_finished["status"] == {"group 2": "Completed"}
-        assert second_finished["status"] == {"group 1": "Completed"}
-        (active,) = _logged_tables(mock_logger, "Active Group Progress", level="debug")
-        assert active["status"] == {"group 1": "Active"}
+        first_groups, second_groups = _logged_tables(mock_logger, "Group Progress", level="debug")
+        assert first_groups["status"] == {"group 1": "Active", "group 2": "Completed"}
+        assert second_groups["status"] == {"group 1": "Completed"}
+        assert _logged_tables(mock_logger, "Group Progress") == []
         first_batch, _ = _logged_tables(mock_logger, "Batch Progress")
         assert (first_batch["groups_finished_this_batch"], first_batch["groups_unfinished_this_batch"]) == (1, 1)
         first_overall, second_overall = _logged_tables(mock_logger, "Overall Progress")
@@ -1273,7 +1272,7 @@ class TestKeptSampleStatistics:
             )
 
         titles = [call.kwargs["extra"]["ctx"]["title"] for call in shared_logger.user.info.call_args_list]
-        assert titles == ["Generation Summary", "Batch Progress", "Overall Progress", "Group Progress"]
+        assert titles == ["Generation Summary", "Batch Progress", "Overall Progress"]
         assert list(_logged_table(shared_logger, "Batch Progress")) == [
             "records_per_second",
             "duration_seconds",
@@ -1291,7 +1290,7 @@ class TestKeptSampleStatistics:
             "total_groups",
             "expected_records",
         ]
-        assert list(_logged_table(shared_logger, "Group Progress")) == [
+        assert list(_logged_table(shared_logger, "Group Progress", level="debug")) == [
             "status",
             "num_valid_records",
             "valid_record_fraction",
@@ -2127,7 +2126,7 @@ class TestFlexibleTimeseries:
         assert (results.num_valid_records, results.num_invalid_records) == (1, 0)
         assert results.df.to_dict("records") == [{"value": 1, "group_id": "group_A"}]
         assert pd.read_csv(backend._internal_output_path)["_time_idx"].tolist() == [0]
-        group_progress = _logged_table(mock_logger, "Group Progress")
+        group_progress = _logged_table(mock_logger, "Group Progress", level="debug")
         assert group_progress["status"] == {"group 1": "Completed"}
         assert group_progress["progress"] == {"group 1": 1}
 
