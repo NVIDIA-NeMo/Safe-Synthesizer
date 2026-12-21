@@ -50,20 +50,20 @@ The first three metrics apply to numeric and categorical columns; the last two a
 
 ### Which Columns Are Scored
 
-Each column's type is decided once, before the data is split. Generation and evaluation both read it, so the training and synthetic copies of a column are always treated alike.
+Each column gets one type. Generation and evaluation both use it, so a column's training and synthetic copies are always treated alike.
 
-- Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced. Otherwise, replaced columns, unique identifiers, free text, and empty columns never are. Generation uses only values seen in training, and the metrics compare how often each value appears.
+- Categorical: the column has few distinct values for its size. With n non-blank values, it has at most √n distinct values. At most ∛n of them appear only once. A replaced column is never categorical. A column stored as pandas `category` in the input always is. Otherwise, unique identifiers, free text, and empty columns never are. Gender, ethnic background, state, and country columns always are. Generation uses only values seen in training. The metrics compare how often each value appears.
 - Numeric: other whole-number and decimal columns. The metrics compare histograms.
-- Free text: text columns that the PII replacement plan marks as free text, or whose values average more than two spaces. The text metrics score them. *Changes in #867.*
+- Free text: text columns that hold sentences or longer text, or that the PII replacement plan marks as free text. The text metrics score them. *Changes in #867.*
 
 By default, the quality metrics don't score:
 
 - empty columns, and JSON columns that aren't categorical;
-- identifier-like columns: IDs, phone, national ID, and card numbers, API keys, IP addresses, and dates of birth;
-- other text columns, such as names, codes, and short labels with too many distinct values to be categorical; *Changes in #867.*
+- identifier-like columns, which hold IDs, phone numbers, national ID numbers, card numbers, API keys, IP addresses, or dates of birth;
+- other text columns that aren't categorical, like names and codes; *Changes in #867.*
 - date and time columns that aren't categorical.
 
-The privacy metrics still use these columns. Without PII replacement, no column is marked as an identifier, so a column of numeric IDs is scored as numeric. *Changes in #865.*
+The privacy metrics still use these columns. Identifier columns are found only when PII replacement runs. Without it, a column of numeric IDs is scored as numeric. *Changes in #865.*
 
 ### Column Correlation Stability
 
@@ -105,13 +105,9 @@ We average the first two to provide an overall DPS. We do not factor PII Replay 
 
 This score measures resistance to membership inference attacks -- whether an attacker can tell if a specific record was in the training set. We simulate 360 attacks using a 5% holdout test set from the input data. The score reflects whether an attacker could infer membership above random chance by exploiting differences in the model's responses to training data versus unseen data. Low scores indicate potential memorization risk.
 
-The attack reads each column's role from the column profile, as attribute inference does: number columns that aren't categorical are scaled as numbers, free text is compared by meaning, and every other column, categorical numbers included, is encoded as a label.
-
 ### Attribute Inference Protection
 
 This score measures resistance to attribute inference attacks -- whether sensitive attributes can be predicted based on other attributes in the synthetic data. For a given attribute, a high score indicates that even when other attributes are known, the target attribute is difficult to predict.
-
-The attack reads each column's role from the column profile: categorical columns, dates and other text are compared by exact match, number columns that aren't categorical within a small tolerance, and free text by meaning.
 
 ### PII Replay
 
