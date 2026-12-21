@@ -39,13 +39,12 @@ A few things to notice:
 
 Replacement happens in three steps.
 
-1. Find the PII columns. Rules and then an LLM read each column's name, some
-   simple statistics, and a handful of sample values, and decide what each
-   column holds, whether it is replaced, and how columns relate (for example,
-   that an email belongs to the person named in another column). The result is
-   the column settings: a YAML file with one entry per column, giving its kind
-   of data, the format of its values, and whether it is replaced, that you can
-   review and edit.
+1. Classify the columns. Rules and then an LLM read each column's name, simple
+   statistics and a few sample values. They decide what each column holds,
+   whether it is replaced, and how columns relate. For example, an email may
+   belong to the person named in another column. The result is the column
+   settings, a YAML file you can review and edit. It has one entry per column,
+   with its kind of data, the format of its values and whether it is replaced.
 2. Replace structured PII columns. For every column whose settings say to
    replace it, Safe Synthesizer generates a realistic new value,
    usually in the same format as the original. Names and addresses come from
@@ -90,7 +89,7 @@ If your GPU has less than 80 GB of memory, or you would rather not spend GPU
 time on classification, you have two options. You can point Safe Synthesizer at a
 hosted model service, in which case column samples are sent to that service, so
 use one that is approved to receive your data. See
-[Environment Variables -- Where planning requests go](../user-guide/environment.md#where-planning-requests-go).
+[Environment Variables -- Where classification requests go](../user-guide/environment.md#where-classification-requests-go).
 Or you can set the columns' kinds of PII yourself and turn the AI model off. See
 [Customizing PII Replacement](../user-guide/customize-pii-replacement.md#choose-the-columns-to-replace).
 

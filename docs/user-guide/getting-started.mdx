@@ -29,7 +29,7 @@ instance bills continuously and cannot be paused -- delete it when you are finis
 - NVIDIA GPU (A100 or larger) for training and generation
 - For PII replacement with automatic planning, a GPU with at least 75 GiB of memory, such as
   an 80 GB A100 or H100, to run the planning model locally. With a smaller GPU, set an
-  [inference endpoint](/user-guide/environment#where-planning-requests-go) or
+  [inference endpoint](/user-guide/environment#where-classification-requests-go) or
   [set the columns to replace yourself](/user-guide/customize-pii-replacement#choose-the-columns-to-replace).
 
 <Warning title="Linux only -- macOS, Windows, and Apple Silicon are not supported">
@@ -148,8 +148,8 @@ Commands:
 
 ### Optional Nemotron-Personas Data
 
-PII replacement draws replacement names from the Nemotron-Personas dataset for
-`data.locale` (`en_US` when unset) when it is downloaded. Names then follow the locale's real
+When the Nemotron-Personas dataset for `data.locale` is downloaded, PII
+replacement draws names from it. The locale is `en_US` when unset. Names then follow the locale's real
 population and can match a row's ethnic background. Without it, Safe Synthesizer uses Faker
 and logs a warning. The exception is a run that maps ethnicity values in `sampler_values`: that run
 stops with an error, because Faker has no ethnicity values. Downloading requires an NGC API key and the

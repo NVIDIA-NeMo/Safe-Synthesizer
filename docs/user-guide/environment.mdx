@@ -45,7 +45,7 @@ Grouped by the `Category` column -- `nss`-native settings first, then
 | `NSS_LOG_COLOR` | nss | `--log-color` / `--no-log-color` | CLI / observability | auto (TTY) | Colorize console output | [Running -- Log Format](/user-guide/running#log-format) |
 | `NSS_LOG_LEVEL` | nss | `--verbose` (0–2) | observability | `INFO` | Log level (`DEBUG`, `DEBUG_DEPENDENCIES`, etc.) | Set via verbosity, not a direct CLI flag |
 | `NSS_DATASET_REGISTRY` | nss | `--dataset-registry` | CLI | -- | Dataset registry YAML path or URL | [Running -- Dataset Registry](/user-guide/running#dataset-registry) |
-| `NSS_INFERENCE_ENDPOINT` | nss | `--inference-endpoint-url` | Column classification | -- (local vLLM server) | OpenAI-compatible PII inference endpoint. A non-loopback URL sends planning data to that service; see [where planning requests go](#where-planning-requests-go) | [PII appendix](#pii-replacement) |
+| `NSS_INFERENCE_ENDPOINT` | nss | `--inference-endpoint-url` | Column classification | -- (local vLLM server) | OpenAI-compatible PII inference endpoint. A non-loopback URL sends column samples to that service; see [where classification requests go](#where-classification-requests-go) | [PII appendix](#pii-replacement) |
 | `NSS_INFERENCE_KEY` | nss | `--inference-api-key` | Column classification | -- | Inference credential for an explicit endpoint, such as the hosted NVIDIA endpoint; ignored by the local vLLM server | [PII appendix](#pii-replacement) |
 | `NSS_INFERENCE_MODEL` | nss | `--inference-model-id` | Column classification | `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` locally; required with an endpoint | Model ID for PII inference; without an endpoint, selects the bundled local profile | [PII appendix](#pii-replacement) |
 | `NSS_INFERENCE_TIMEOUT` | nss | `--inference-timeout-seconds` | Column classification | local profile's timeout, else `60` | Per-request inference timeout in seconds, including model reasoning | [PII appendix](#pii-replacement) |
@@ -182,7 +182,7 @@ server on the GPU, so no endpoint or key is needed. To choose a different
 classification model or your own serving profile, see
 [Customizing PII Replacement -- Classification LLM](/user-guide/customize-pii-replacement#classification-llm).
 
-### Where planning requests go
+### Where classification requests go
 
 LLM classification sends the LLM column statistics, up to eight cell samples per
 column, up to three sample rows of the columns a dependency could link, and
@@ -254,7 +254,7 @@ synthesizer = SafeSynthesizer(
 - Its `model_id` wins over `column_classification.model_id`, because the model has to
   be one the endpoint serves.
 - The settings are never stored in configuration or column settings files.
-- Plan discovery sends this endpoint the same data, so only use a service that
+- LLM classification sends this endpoint the same data, so only use a service that
   is approved to receive the input data.
 
 ---

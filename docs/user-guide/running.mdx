@@ -224,7 +224,7 @@ optional.
 | `--wandb-project` | `NSS_WANDB_PROJECT` | -- | WandB project name |
 | `--wandb-upload-evaluation-report` / `--no-wandb-upload-evaluation-report` | `NSS_WANDB_UPLOAD_EVALUATION_REPORT` | `true` | Control evaluation HTML and artifact publishing |
 | `--dataset-registry` | `NSS_DATASET_REGISTRY` | -- | Dataset registry YAML path/URL |
-| `--inference-endpoint-url` | `NSS_INFERENCE_ENDPOINT` | -- (local vLLM server) | OpenAI-compatible endpoint for PII plan discovery; a non-loopback URL sends planning data to that service ([details](/user-guide/environment#where-planning-requests-go)) |
+| `--inference-endpoint-url` | `NSS_INFERENCE_ENDPOINT` | -- (local vLLM server) | OpenAI-compatible endpoint for PII plan discovery; a non-loopback URL sends planning data to that service ([details](/user-guide/environment#where-classification-requests-go)) |
 | `--inference-api-key` | `NSS_INFERENCE_KEY` | -- | API key for the PII inference endpoint |
 | `--inference-timeout-seconds` | `NSS_INFERENCE_TIMEOUT` | local profile's timeout, else `60` | Per-request PII inference timeout, including model reasoning |
 | `--inference-request-options` | `NSS_INFERENCE_REQUEST_OPTIONS` | local profile's options, else none (server defaults) | JSON object of fields for each PII inference request; overrides a profile's options field by field |
@@ -305,9 +305,10 @@ Accepts the same common options and synthesis parameter override syntax as `run`
 `run generate` reloads the trained run's saved configuration. Only
 `generation` and `evaluation` overrides (and `emit_telemetry`) supplied via
 `--config` or `--section__field` flags take effect; fields you do not set
-keep their saved values. `training`, `data` (time-series settings included), and `privacy`
-are always inherited from the trained run and cannot be changed at generate
-time, since they describe how the adapter was produced.
+keep their saved values. `training`, `data` and `privacy` are always
+inherited from the trained run and cannot be changed at generate time, since
+they describe how the adapter was produced. This includes the time-series
+settings in `data`.
 </Note>
 
 ### `run replace-pii`
@@ -324,8 +325,8 @@ safe-synthesizer run replace-pii \
 
 Add `--plan-only` to write every column's resolved settings for review without
 replacing any rows. Both forms write `column_settings.yaml` and
-`safe-synthesizer-config.yaml`, whose `data.columns` names it, to the run
-directory. See
+`safe-synthesizer-config.yaml` to the run directory. The configuration's
+`data.columns` names the settings file. See
 [Customizing PII Replacement](/user-guide/customize-pii-replacement#review-and-reuse-the-column-settings)
 for the review workflow and SDK equivalents.
 
@@ -500,49 +501,42 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`; a CSV is read with every cell as text, and a JSON file without type guessing, so a ZIP code such as `"02054"` stays text in both
+- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`. Leading zeros are kept, so the ZIP code `02054` stays `02054`
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
 
-Load options that would make pandas guess column types are rejected, because they change other
-columns too: `dtype`, `converters`, `parse_dates`, `true_values`, `false_values`, `decimal` and
-`thousands` for a CSV, and `dtype`, `dtype_backend`, `convert_dates`, `keep_default_dates` and
-`date_unit` for JSON. Set a column's type with `value_type`, and its date format with `pattern`, in
-`data.columns`, and number separators with `data.locale`.
+Load options that set column types are rejected, and the error names the option. Examples are
+`dtype`, `parse_dates` and `decimal`. Set column types in `data.columns` instead: `value_type` for
+the type and `pattern` for a date format. Set number separators with `data.locale`.
 
 ### Column types
 
 Settings in `data.columns`, such as `value_type` and `pattern`, override these rules.
 
-Safe Synthesizer decides once, when it loads the data, how each column's values are stored. This is the column's value type:
+When it loads the data, Safe Synthesizer gives each column one of these value types:
 
 | Value type | Values |
 | ---------- | ------ |
 | empty | Every value is missing. |
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
-| decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
-| datetime | Dates, date-times or times of day that one format reads and writes back exactly, such as `2024-01-15`, `1/2/1980` or `11:25:00`. NSS never guesses all-digit values such as `20240115` as dates; setting the column's `pattern` in `data.columns`, such as `pattern: '%Y%m%d'`, reads them as dates. |
-| text | Anything else, such as ZIP codes like `02054`, names and free text. Lists and dicts, as JSONL and Parquet inputs hold them, become JSON text, such as `["a","b"]`, as a CSV column of JSON text is; the synthetic data has that text. |
+| decimal | Plain decimal numbers with at most 15 significant digits. Values are written back with the column's most decimal places. For example, `12.5` in a column with `12.50` is written back as `12.50`. |
+| datetime | Dates, date-times or times of day in one format, such as `2024-01-15`, `1/2/1980` or `11:25:00`. Each value must be written back exactly as it appeared. All-digit values are never read as dates. For values like `20240115`, set the column's `pattern` in `data.columns` to `'%Y%m%d'`. |
+| text | Anything else, such as names, free text and ZIP codes like `02054`. Lists and dicts from JSONL or Parquet become JSON text, such as `["a","b"]`. The synthetic data has them as text. |
 
 Values from a CSV are written back as they appeared. For example, `02054` stays `02054`, and
 an integer column with blanks is not written as `12345.0`. Empty cells count as missing. So do
 the strings `pd.read_csv` treats as missing, such as `N/A`, `NA`, `None` and `nan`. Spaces
 around a number or date are ignored, so a file written with `, ` between fields reads correctly.
 
-A date such as `01/02/2024` can be read day first or month first. If every value fits both,
-the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first), or the column's `pattern` in `data.columns`, such as `pattern: '%d/%m/%Y'`.
-The locale's short date format in the Unicode CLDR data decides which. If
-that format starts with the year, as `y-MM-dd` does for `en_CA` and `sv_SE`, the locale's longer
-date formats decide instead: `en_CA` is month first and `sv_SE` day first. A locale whose every
-date format starts with the year, such as `ja_JP`, can't tell, and the column stays text. A
-column whose dates have different UTC offsets is kept as text. In a column with one offset, a
-generated date with another offset is written with the column's, so `09:00Z` becomes
-`14:00+05:00`.
+Some dates can be read day first or month first, like `01/02/2024`. If every value fits both,
+the column stays text. To read it as dates, set `data.locale` or the column's `pattern` in
+`data.columns`. With `en_US`, dates are month first; with `de_DE`, day first. The pattern
+`'%d/%m/%Y'` reads them day first. Some locales, like `ja_JP`, set no order, so set the column's
+`pattern` instead. A column whose dates have different UTC offsets stays text. Generated dates
+use the column's offset.
 
-PII replacement never changes a column's type. A date column stays a date column, written in
-its own format. A replaced integer ID's `pattern` must be a mask of digits, such as `######`;
-a pattern such as `PT-######` on an integer column is an error before replacement starts. Set
-the column's `value_type: text` to replace its IDs with `PT-######`.
+Replaced values keep the column's type and format. On an integer ID column, `pattern` may hold
+only digit placeholders, like `######`. A pattern like `PT-######` stops the run before
+replacement. To write IDs like `PT-######`, set the column's `value_type: text`.
 
 #### Currency and formatted numbers
 
@@ -563,19 +557,12 @@ Synthetic values keep the column's number of decimals. For example, `$5` in a co
 A number may have a currency sign or code before or after it, or `%` after it. It may also have
 one word after it, like a unit.
 
-A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
-only its text columns are read with the rules above. While Safe Synthesizer works with it, its
-numbers are held as pandas `Int64` and `Float64`, as a CSV's are, and the synthetic data has the
-input's dtypes again where they hold the generated values. A column with a value outside its input
-dtype's range, such as `700` in an `int8` column, or with a blank in an `int64` column, stays
-`Int64` or `Float64`. Booleans are labels: a CSV's `yes`/`no`
-or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and
-`False` while Safe Synthesizer works with them, and booleans again in the synthetic data. Its date columns are written as
-`2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
-text. Fractions of a second are kept to the microsecond; nanoseconds are dropped. To have every column typed by these rules, pass the CSV file's path instead of a DataFrame, and set a column's type with `value_type` in `data.columns`.
-A pandas `category` column
-is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
-it as `category` again.
+A DataFrame passed to `.with_data_source(df)` keeps its own column types, and the synthetic data
+has the same dtypes. Only its text columns are read with the rules above. If a synthetic column
+doesn't fit its dtype, it comes back as pandas `Int64` or `Float64`. For example, a blank in an
+`int64` column gives `Int64`. Times keep at most microseconds. A CSV's `yes`/`no` and
+`true`/`false` values come back as written. To type every column by these rules, pass the CSV
+file's path instead of a DataFrame. Set a column's type with `value_type` in `data.columns`.
 
 ### Grouping and Ordering
 
@@ -665,9 +652,8 @@ See [Configuration Reference -- Data](/user-guide/configuration#data) for the fu
 
 ## PII Replacement
 
-During a normal run, Safe Synthesizer resolves each column's settings from the
-full input and replaces PII only in the training split, so evaluation still
-sees the original data. To run replacement on its own, see
+PII replacement changes only the training data, so evaluation compares against
+the original data. To run replacement on its own, see
 [`run replace-pii`](#run-replace-pii). To review or customize the column settings, see
 [Customizing PII Replacement](/user-guide/customize-pii-replacement).
 

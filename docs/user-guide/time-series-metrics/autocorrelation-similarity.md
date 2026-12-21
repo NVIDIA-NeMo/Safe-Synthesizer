@@ -191,9 +191,8 @@ evaluation:
       max_groups: 128
 ```
 
-`value_columns: null` evaluates every column that both datasets share and that
-is inferred as numeric, including 0/1 flags and columns of a few whole-number
-codes. Set an explicit list to evaluate only selected numeric columns. Values are ordered by `data.order_training_examples_by` and split into
+`value_columns: null` evaluates every numeric column that both datasets share.
+This includes 0/1 flags and columns of a few whole-number codes. Set an explicit list to evaluate only selected numeric columns. Values are ordered by `data.order_training_examples_by` and split into
 sequences by `data.group_training_examples_by`.
 
 If more than `max_groups` groups are shared, the metric evaluates a reproducible

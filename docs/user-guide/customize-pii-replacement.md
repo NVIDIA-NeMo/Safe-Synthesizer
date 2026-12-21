@@ -16,18 +16,18 @@ Set `replace_pii: null` in YAML, pass `--no-replace-pii` on the command line, or
 call `.with_replace_pii(enable=False)` in the SDK.
 
 Columns are still classified, because entity types also decide which columns
-are categorical and which the quality metrics score, and each column's
-`replace` setting keeps its value. So turning replacement off changes nothing
-else about the run, and you turn it back on with one line. The PII replay check
+are categorical and which are scored. Each column's `replace` setting keeps its
+value. So turning replacement off changes nothing else, and one line turns it
+back on. The PII replay check
 in the evaluation reuses those entity types to find the PII in the training
 data. Set `evaluation.pii_replay_enabled: false` to skip it.
 
 ## Review and Reuse the Column Settings
 
-Every column's settings -- its entity type, format pattern, whether it is
-replaced, and which columns its replacement must agree with -- are resolved
-before training and written to `column_settings.yaml`. Create the file without
-running anything else:
+Before training, Safe Synthesizer resolves every column's settings and writes
+them to `column_settings.yaml`. They include each column's entity type, format
+pattern, whether it is replaced, and which columns its replacement must agree
+with. Create the file without running anything else:
 
 ```bash
 safe-synthesizer run replace-pii --plan-only \
@@ -40,16 +40,15 @@ The command writes two files to a new timestamped run directory under
 
 - `column_settings.yaml`: every column with every field written out. This is
   the file to review and edit.
-- `safe-synthesizer-config.yaml`: a complete configuration whose `data.columns`
-  names that file, and which records the sampler and seed used. Pass it to a
-  later run with `--config`.
+- `safe-synthesizer-config.yaml`: a complete configuration. Its `data.columns`
+  names the settings file, and it records the sampler and seed used. Pass it to
+  a later run with `--config`.
 
 Because every other field holds a value, a run of that configuration
-classifies nothing again and starts no LLM. The allowed values (`enum_values`,
-`min_value`, `max_value` and the string lengths) stay `auto` after
-`--plan-only` unless you set them: a full run measures them on its training
-split after replacement, so a value found only in the holdout never limits
-generation. A full pipeline run writes the same two files to its run directory.
+classifies nothing again and starts no LLM. The allowed values are
+`enum_values`, `min_value`, `max_value` and the string lengths. They stay
+`auto` after `--plan-only` unless you set them. A full run fills them in from
+its training data. A full pipeline run writes the same two files to its run directory.
 
 In the SDK, `plan_columns()` returns every column's settings. When you pass an
 output path, it writes the configuration there and `column_settings.yaml`
@@ -75,13 +74,12 @@ file's path in its YAML, or in the SDK call
 configuration file is resolved against that file's directory; one given on the
 command line or through the SDK is resolved against the working directory.
 
-In the SDK, `with_data(columns=...)` changes only the fields it sets: the
-fields and columns it leaves out keep their current settings, which after
-`plan_columns()` are the ones it resolved. Planning again then uses the
-edited settings as they are. Changing a column's `value_type` sets its
-`pattern` and allowed values back to `auto`, and changing its `pattern` sets
-its allowed values back, unless the same call sets them; they are then
-inferred again for the new type.
+In the SDK, `with_data(columns=...)` changes only the fields it sets. Other
+fields and columns keep their current settings. After `plan_columns()`, those
+are the settings it resolved. Planning again then uses the edited settings as
+they are. Changing a column's `value_type` resets its `pattern` and allowed
+values to `auto`. Changing its `pattern` resets its allowed values. Reset
+fields are inferred again, unless the same call sets them.
 
 The [Review the PII Replacement Plan](../tutorials/pii-replacement-review.ipynb)
 tutorial walks through this end to end.
@@ -92,15 +90,13 @@ PII replacement replaces exactly the columns whose `replace` setting is true.
 You decide that in `data.columns`, one field at a time; every field you leave
 out is inferred.
 
-- **Let Safe Synthesizer decide** (the default). Rule-based classification and
-  then LLM classification (see [Classification LLM](#classification-llm)) give
-  each column an entity type, and `replace` follows it: names, contact details,
-  IDs and free text are replaced; context such as gender, city or state is
-  kept. Row counters, such as a saved `Unnamed: 0` index column, are never
-  replaced as IDs, and neither is the column named in
-  `data.order_training_examples_by`, the time-series timestamp column.
-  The grouping column can be replaced, so identifiers such as patient IDs are
-  anonymized.
+- **Let Safe Synthesizer decide** (the default). Rules and then the
+  [classification LLM](#classification-llm) give each column an entity type,
+  and `replace` follows it. Names, contact details, IDs and free text are
+  replaced. Context columns are kept, like gender, city or state. Row counters
+  are never replaced as IDs, like a saved `Unnamed: 0` index. Neither is the
+  time-series timestamp column. The grouping column can be replaced, so
+  patient IDs are anonymized.
 - **Correct one column.** List it with only the field to change. Its other
   fields are still inferred:
 
@@ -134,18 +130,16 @@ out is inferred.
         depends_on: [full_name]
   ```
 
-Setting a column's entity type stops the LLM from classifying it again; it
-doesn't keep the column's values from the LLM, which can still read them to
-propose patterns and value mappings. Only `column_classification.use_llm: false`
-sends nothing to the LLM. Discovery matches
-values in your data to the sampler's values (see
-[Value Mappings](#value-mappings)), so set `replace_pii.sampler` before
-resolving the settings.
+Setting a column's entity type stops the LLM from classifying it. The LLM can
+still read the column's values to propose patterns and value mappings. Only
+`column_classification.use_llm: false` sends nothing to the LLM.
+[Value mapping](#value-mappings) depends on the sampler, so set
+`replace_pii.sampler` before you create the column settings.
 
 Settings you write are checked against the data and against the
 [combinations Safe Synthesizer rejects](configuration.md#combinations-safe-synthesizer-rejects).
-A pattern you write that fits fewer than 99% of a column's values is kept, with
-a warning, where a pattern the LLM proposed would be dropped. Value mapping
+A pattern you write that fits fewer than 99% of a column's values is used, with
+a warning. Value mapping
 problems stop every run: an entry the sampler cannot use, or a dependency value
 with no entry and no sampler match. Each column with a PII entity type and
 `replace: false` gets a preflight warning, such as
@@ -171,27 +165,25 @@ another column's `depends_on`.
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
-There is no entity type for dates: a date column has the `datetime` value type,
-and only `date_of_birth`, which is replaced, is an entity type.
+Dates have no entity type; a date column has the `datetime` value type. The
+one exception is `date_of_birth`, which is replaced.
 
 `other` means a column has no known meaning. Phone numbers, national IDs, card
-numbers and ZIP codes are codes, not quantities, so their columns are `text`.
-When classification gives a column of a CSV, read as numbers or dates, an
-entity type that needs `text`, such as `phone_number` for `5551234567`, the
-column is read as text instead. Classification never turns text into numbers
-or dates. A column whose `value_type` you set, or a typed column of a DataFrame
-or Parquet file, such as an `int64` phone column, is a configuration error
-instead: set its `value_type: text` in `data.columns`, or load it as text, for
-example with `df["phone"].astype(str)`. Making the column `other` would skip
-replacement and leave the real values in the data.
+numbers and ZIP codes are kept as text. A CSV column of phone numbers, like
+`5551234567`, is written back exactly. A typed column of such values is a
+configuration error. This happens when you set its `value_type`, or pass it as
+an `int64` DataFrame or Parquet column. Set its `value_type: text` in
+`data.columns`, or load it as text with `df["phone"].astype(str)`. Don't set
+the column to `other` to avoid the error, because that skips replacement and
+leaves the real values in the data.
 
 ## Patterns
 
-A column's `pattern` sets how its values are written. It is one field for
-every format, read according to the column's value type: a `strftime` format
-for a `datetime` column, a Unicode (LDML) number pattern for an `integer` or
-`decimal` column, and for a `text` column the name template or character mask
-of its replacement values. This section covers the replacement patterns. A
+A column's `pattern` sets how its values are written. One field holds
+every format, read by the column's value type. A `datetime` column takes a
+`strftime` format. An `integer` or `decimal` column takes a Unicode (LDML)
+number pattern. A `text` column takes the name template or character mask of
+its replacement values. This section covers the replacement patterns. A
 replacement pattern should match at least 99% of the column's non-null values.
 Values the pattern does not fit still get replacements written in the pattern.
 If `pattern` is `null`, the entity's default format is used.
@@ -237,8 +229,8 @@ code fills the placeholders under it. A phone value without digits, such as
 `unknown` or `-`, is left unchanged.
 
 Date formats, for `date_of_birth`, use Python `strftime` codes such as
-`%m/%d/%Y` or `%B %d, %Y`. A `date_of_birth` column that value type detection
-reads as `datetime` already has its format as its pattern. Prose and ordinal
+`%m/%d/%Y` or `%B %d, %Y`. A `date_of_birth` column read as dates
+already has its detected format as its `pattern`. Prose and ordinal
 forms such as `December 10th` are not supported.
 
 ## Dependencies
@@ -246,9 +238,9 @@ forms such as `December 10th` are not supported.
 A replaced column's `depends_on` lists other columns of the same record that
 its replacement must agree with, by name. A dependency works in one of two ways:
 
-- A column that is not replaced, such as `sex` or `race`, steers what the
-  sampler draws and keeps its original value. A first name that depends on
-  `sex` comes from a persona of that sex. The column's entity type must be
+- A kept column steers what the sampler draws and keeps its original value.
+  For example, a first name that depends on `sex` comes from a persona of that
+  sex. The column's entity type must be
   `gender` or `ethnic_background`; set it in `data.columns` if classification
   doesn't find it.
 - A column that is replaced passes on its new value. An email that depends on
@@ -279,8 +271,8 @@ data:
 ## Value Mappings
 
 A dependency column's values must be ones the sampler understands. Matching
-ignores case, and common gender spellings (`F`, `Woman`, `Girl`, `M`, `Man`,
-`Boy`) are mapped automatically. Any other value needs an entry in that
+ignores case. Common gender spellings are mapped automatically: `F`, `Woman`,
+`Girl`, `M`, `Man` and `Boy`. Any other value needs an entry in that
 column's `sampler_values`. When you leave `sampler_values` as `auto`, LLM
 classification fills it in; to write it yourself, list each dataset value with
 the sampler values it may match:
@@ -307,17 +299,17 @@ Nemotron-Personas, for locales whose dataset has them, such as `en_US`.
 
 The entries are checked against each run's sampler and locale. If you switch
 either, set `sampler_values` back to `auto` to map them again, or edit the
-entries. With `replace_pii: null`, nothing is sampled, so `sampler_values` and a
-replaced column's `depends_on` stay `auto` in the saved settings; a later run
-that replaces fills them in.
+entries. With `replace_pii: null`, nothing is sampled. In the saved settings,
+`sampler_values` and `depends_on` stay `auto` until a run with replacement
+fills them in.
 
 ## Samplers
 
 The sampler generates replacement values. Set it with
 `replace_pii.sampler.backend`. When you leave it unset, Safe Synthesizer uses
 Nemotron-Personas if the dataset for your locale is downloaded, and Faker
-otherwise, with a warning. The exception is a run whose `sampler_values` match on
-ethnic background, which only Nemotron-Personas supports: it fails instead.
+otherwise, with a warning. A run whose `sampler_values` match on ethnic
+background fails instead, because only Nemotron-Personas has ethnicity.
 
 ### Nemotron-Personas
 
@@ -347,8 +339,8 @@ cp nemotron-personas-dataset-*/*.parquet \
   "${HOME}/.data-designer/managed-assets/datasets/"
 ```
 
-The sampler loads `datasets/<locale>.parquet`, so `data.locale` (`en_US` when
-unset) must match the file name, such as `en_US` for `en_US.parquet`. To store the files
+The sampler loads `datasets/<locale>.parquet`, so `data.locale` must match the
+file name. An unset locale is `en_US`, which loads `en_US.parquet`. To store the files
 elsewhere, set `NSS_NEMOTRON_PERSONAS_PATH` or
 `replace_pii.sampler.nemotron_personas_path` to the directory containing
 `datasets/`.
@@ -407,8 +399,8 @@ for every field and default.
 
 ## Locales Other Than en_US
 
-`data.locale` sets the locale of generated values (`en_US` when unset), but
-parts of replacement were built and tuned for English text and US conventions:
+`data.locale` sets the locale of generated values, and is `en_US` when unset.
+Parts of replacement were built and tuned for English text and US conventions:
 
 - Free-text detection was tuned on English text. The default GLiNER2
   checkpoint covers English, French, Spanish, German, Italian, Portuguese, and
@@ -437,7 +429,7 @@ key is needed and the data stays on this machine. The first run downloads
 about 66 GB of weights into the Hugging Face cache.
 
 To use a hosted or self-hosted endpoint instead, set `NSS_INFERENCE_ENDPOINT`;
-see [Environment Variables -- Where planning requests go](environment.md#where-planning-requests-go).
+see [Environment Variables -- Where classification requests go](environment.md#where-classification-requests-go).
 An application that embeds the SDK can pass the endpoint to `SafeSynthesizer`
 instead; see [Set inference in code](environment.md#set-inference-in-code).
 
@@ -548,9 +540,8 @@ Without `--output-file`, the command writes `<input name>_pii_replaced.csv` to
 the run directory, or `.parquet` for Parquet input, such as
 `data_pii_replaced.csv` for `data.csv`. The column settings and configuration files are
 always written, as in [Review and Reuse the Column Settings](#review-and-reuse-the-column-settings).
-Columns that aren't replaced come back as they were: a DataFrame's or
-Parquet file's columns exactly as given, and a CSV's cells exactly as the file
-wrote them, including missing-value markers such as `N/A`.
+Columns that aren't replaced come back exactly as given. A CSV also keeps its
+missing-value markers, such as `N/A`.
 
 The SDK equivalent returns a `TransformResult` and writes only the files you
 name:

@@ -29,7 +29,7 @@ endpoint settings, see [Environment Variables](/user-guide/environment).
 | "fraction of invalid records" | Generation quality too low | [Lower threshold or retrain](#generationerror) |
 | Metrics show UNAVAILABLE | Too few records / columns | [Ensure &gt;= 200 records](/user-guide/evaluating-data#minimum-data-requirements) |
 | Low SQS scores | Underfit or too few records | [Review distributions](/user-guide/evaluating-data#low-sqs-scores) |
-| Wrong columns replaced, or PII missed | Discovery misclassified a column | [Review and edit the column settings](/user-guide/customize-pii-replacement#review-and-reuse-the-column-settings) |
+| Wrong columns replaced, or PII missed | Classification gave a column the wrong entity type | [Review and edit the column settings](/user-guide/customize-pii-replacement#review-and-reuse-the-column-settings) |
 | "Timestamp column '...' has missing values" | Dirty time series data | Clean NaN/nulls from the timestamp column |
 | `timestamp_interval_mismatch` error | Timestamps do not follow `timestamp_interval_seconds` | [Details](#interval-mismatch) |
 | Pre-flight validation fails | Dataset or config issue | [Pre-flight validation codes](#pre-flight-validation-codes) |
@@ -520,7 +520,7 @@ check of its own.
 | `constant_column` | warning | `columns.constant` | Column has only one unique value |
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
-| `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column is read as text or empty; set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds, in `data.columns` |
+| `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp column holds text or nothing. In `data.columns`, set its `value_type` to `datetime` with a `pattern`, or to `integer` or `decimal` for elapsed seconds |
 | `timestamp_elapsed_invalid` | error | `timeseries.shape` | Elapsed-seconds timestamps hold infinite values |
 | `timestamp_interval_mismatch` | error | `timeseries.shape` | Spacing between consecutive timestamps in a group does not match `timestamp_interval_seconds` |
 | `timeseries_empty` | error | `timeseries.shape` | Time-series data contains no records to validate |
@@ -577,7 +577,7 @@ If discovery cannot run where you train, you have two other options:
 
 - Send planning to a hosted model service. Column samples then leave your
   machine; see
-  [Where planning requests go](/user-guide/environment#where-planning-requests-go).
+  [Where classification requests go](/user-guide/environment#where-classification-requests-go).
 - Write the plan yourself, or discover it once on a machine with a large
   enough GPU and reuse the saved plan. See
   [Customizing PII Replacement](/user-guide/customize-pii-replacement#review-and-reuse-the-column-settings).
@@ -631,11 +631,10 @@ Nemotron-Personas sampling expects `<managed-assets>/datasets/<locale>.parquet`.
 missing, first download the dataset for `data.locale` (`en_US` when unset), as described under
 [Nemotron-Personas](/user-guide/customize-pii-replacement#nemotron-personas). Set
 `replace_pii.sampler.nemotron_personas_path` or `NSS_NEMOTRON_PERSONAS_PATH` when the assets are
-stored elsewhere. When `replace_pii.sampler` is not set, Safe Synthesizer uses Faker if the locale file is
-missing, unless a column's `sampler_values` maps ethnicity values. When `replace_pii.sampler` names this
-sampler, or `sampler_values` maps ethnicity values, and the locale file is missing or unreadable, replacement fails
-with a configuration error; set `replace_pii.sampler.backend: faker` and remove any ethnicity
-mapping to replace PII without persona data. Fields a persona row lacks, and entity types that are
+stored elsewhere. If the locale file is missing and `replace_pii.sampler` is unset, Safe Synthesizer
+uses Faker. Replacement fails with a configuration error instead in two cases: `replace_pii.sampler`
+names Nemotron-Personas, or a column's `sampler_values` maps ethnicity values. To replace PII without
+persona data, set `replace_pii.sampler.backend: faker` and remove any ethnicity mapping. Fields a persona row lacks, and entity types that are
 not persona fields, still use Faker. Dependency values that select no Nemotron-Personas candidates
 are configuration errors and must be fixed in the conditioning column's `sampler_values` in `data.columns`.
 
@@ -720,9 +719,9 @@ timestamps are not repaired.
 #### Time-series settings from earlier configurations
 
 `data.time_series` and `timestamp_column` are gone. Set `data.is_timeseries`
-and `data.timestamp_interval_seconds` directly in `data`; the timestamp column
-is `data.order_training_examples_by`, which in time-series mode needs no
-`data.group_training_examples_by` for a single series.
+and `data.timestamp_interval_seconds` directly in `data`. The timestamp column
+is `data.order_training_examples_by`. A single series needs no
+`data.group_training_examples_by`.
 
 #### Groups skipped during generation
 

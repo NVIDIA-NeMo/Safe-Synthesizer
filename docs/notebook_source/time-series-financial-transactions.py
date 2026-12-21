@@ -134,7 +134,7 @@ display(pd.DataFrame({
 #
 # - `with_replace_pii(enable=False)` turns off PII replacement for this dataset, so the model trains on the original account IDs and cardholder names, and the synthetic data reuses them.
 # - `with_evaluate(pii_replay_enabled=False)` turns off the PII replay check, which would only confirm that and would otherwise start a separate LLM to find PII columns. The other privacy and quality checks in the evaluation report still run.
-# - `with_data` enables time-series mode and tells the synthesizer that rows sharing the same `acct_id` belong to one account history, ordered by the `timestamp` column, which holds the times.
+# - `with_data(is_timeseries=True)` turns on time-series mode. Rows with the same `acct_id` form one account history, ordered by `timestamp`. `holdout=0` keeps every account in training.
 # - `with_train` sets demo-specific training hyperparameters for the `HuggingFaceTB/SmolLM3-3B` base model.
 #
 # Because account histories have different lengths and time ranges, Safe Synthesizer automatically selects flexible time-series processing. During training it adds an internal sequence index and final-row marker; generation uses those controls to learn when each account history ends, then removes them from the returned data. No padding or user-managed transaction index is required.
