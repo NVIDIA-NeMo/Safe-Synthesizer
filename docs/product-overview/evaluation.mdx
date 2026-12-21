@@ -50,6 +50,8 @@ The first three metrics apply to numeric and categorical columns; the last two a
 
 ### Which Columns Are Scored
 
+*Changes in #867.*
+
 Each column gets one type. Generation and evaluation both use it, so a column's training and synthetic copies are always treated alike.
 
 - Categorical: the column has few distinct values for its size. With n non-blank values, it has at most √n distinct values. At most ∛n of them appear only once. A replaced column is never categorical. A column stored as pandas `category` in the input always is. Otherwise, unique identifiers, free text, and empty columns never are. Gender, ethnic background, state, and country columns always are. Generation uses only values seen in training. The metrics compare how often each value appears.
