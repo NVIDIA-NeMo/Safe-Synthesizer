@@ -220,6 +220,9 @@ class PIIReplayMetric(Metric):
     synthetic_total_records: int = Field(description="Synthetic rows checked.")
     entries: list[PIIReplayEntry] = Field(description="Replay counts per column and PII type.")
     skipped_reason: str | None = Field(description="Why PII replay did not run in full, or null.")
+    kept_columns: list[str] = Field(
+        description="PII columns replay didn't check because their `replace` setting is false."
+    )
 
 
 class TimeSeriesMetric(Metric):

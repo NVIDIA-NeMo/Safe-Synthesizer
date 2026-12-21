@@ -84,9 +84,10 @@
                 {% endfor %}
             </table>
         </div>
-        {% elif not pii.replay_note %}
+        {% elif not pii.replay_note and not pii.kept_note %}
         <p class="pii-context">No PII was found in the training data.</p>
         {% endif %}
+        {% if pii.kept_note %}<p class="pii-context">{{ pii.kept_note }}</p>{% endif %}
 
         {% if pii.mappings %}
         <h3>Value Mappings</h3>

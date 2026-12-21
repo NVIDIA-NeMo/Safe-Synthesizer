@@ -341,6 +341,7 @@ def _pii_replay_metric(component: PIIReplay, config: SafeSynthesizerParameters |
         synthetic_total_records=component.synthetic_total_records,
         entries=[PIIReplayEntry.model_validate(to_json_safe(datum)) for datum in component.pii_replay_data],
         skipped_reason=component.skipped_reason,
+        kept_columns=component.kept_columns,
     )
 
 

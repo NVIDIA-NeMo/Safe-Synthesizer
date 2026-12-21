@@ -71,6 +71,9 @@ class PIIReplay(Component):
     skipped_reason: str | None = Field(
         default=None, description="Why PII replay could not run, such as a failed PII detection, or None."
     )
+    kept_columns: list[str] = Field(
+        default_factory=list, description="PII columns not checked because their replace setting is false."
+    )
 
     @staticmethod
     def from_frames(
@@ -104,6 +107,11 @@ class PIIReplay(Component):
         statistics = column_statistics or {}
         settings = config.data.columns if config else {}
         kept = {name for name, column in settings.items() if column.replace is False}
+        kept_pii = [
+            str(col)
+            for col in training.columns
+            if col in kept and is_columns_to_replace_type(dataset_profile[str(col)].entity_type)
+        ]
 
         # (column, PII type, assigned type, whether detection recorded the values), in training column order.
         classified_entities: list[tuple[str, str, str, bool]] = []
@@ -127,7 +135,7 @@ class PIIReplay(Component):
                 classified_entities.append((col, entity_name, entity_name, False))
         if not classified_entities:
             logger.warning("No PII columns to check, skipping PII Replay.")
-            return PIIReplay(score=EvaluationScore())
+            return PIIReplay(score=EvaluationScore(), kept_columns=kept_pii)
 
         # Dates are compared as PII replacement reads them: written with the column's pattern, as detection
         # recorded the training values.
@@ -192,6 +200,7 @@ class PIIReplay(Component):
             training_total_records=training.shape[0],
             synthetic_total_records=synthetic.shape[0],
             pii_replay_data=pii_replay_data,
+            kept_columns=kept_pii,
         )
 
 

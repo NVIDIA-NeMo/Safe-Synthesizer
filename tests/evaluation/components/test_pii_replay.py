@@ -318,10 +318,9 @@ def test_pii_replay_checks_pii_columns_from_the_profile_and_skips_kept_ones():
     assert (settings["doctor"].replace, settings["account_id"].replace) == (False, False)
     config = SafeSynthesizerParameters()
     config = config.model_copy(update={"data": config.data.model_copy(update={"columns": settings})})
-    data = {
-        datum.column_name: datum
-        for datum in _replay(training, synthetic, config=config, dataset_profile=profile).pii_replay_data
-    }
+    replay = _replay(training, synthetic, config=config, dataset_profile=profile)
+    data = {datum.column_name: datum for datum in replay.pii_replay_data}
+    assert replay.kept_columns == ["doctor", "account_id"]
 
     # Kept columns aren't checked, state is context, not PII, and whole notes aren't PII values, so without
     # detection the free-text column isn't checked either.

@@ -103,6 +103,11 @@ class TextStructureSimilarity(Component):
                     synthetic_statistics.text_statistic_score = TextStructureSimilarity._get_text_statistics_score(
                         training_statistics=training_statistics, synthetic_statistics=synthetic_statistics
                     )
+                    if synthetic_statistics.text_statistic_score.score is None:
+                        # Such as a synthetic column left all blank: it has no text to compare, and the
+                        # other columns keep their scores.
+                        logger.warning(f"No Text Structure score for field {field}; leaving it out.")
+                        continue
 
                     training_statistics_dict[field] = training_statistics
                     synthetic_statistics_dict[field] = synthetic_statistics

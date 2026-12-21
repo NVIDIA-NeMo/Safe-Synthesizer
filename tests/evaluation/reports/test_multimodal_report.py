@@ -565,6 +565,16 @@ def test_pii_card_says_no_pii_was_found_when_detection_found_none() -> None:
     assert "No PII was found in the training data." in html
 
 
+def test_pii_card_names_kept_pii_columns_instead_of_saying_no_pii_was_found() -> None:
+    report = _replacement_off_report({}, PIIReplay(kept_columns=["doctor", "account_id"]))
+
+    html = _render_pii_card(report)
+
+    assert _context(report)["pii_replacement"]["headline"] == "2 PII columns kept, not checked"
+    assert "PII Replay didn't check doctor, account_id, because their replace setting is false." in html
+    assert "No PII was found" not in html
+
+
 def test_no_pii_card_without_replacement_detection_or_a_skip_reason() -> None:
     report = _replacement_off_report(None, PIIReplay())
 
