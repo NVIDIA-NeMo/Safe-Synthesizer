@@ -1115,9 +1115,9 @@ class LLMPlanEnhancer(PlanEnhancer):
             max_entries=MAX_BATCH_ENTRIES,
         )
         select = partial(self._select_batch_dependencies, plan, options)
-        selected = {
-            target: sources for batch in self._map_batches(select, batches) for target, sources in batch.items()
-        }
+        selected: Dependencies = {}
+        for batch in self._map_batches(select, batches):
+            selected.update(batch)
         try:
             return _with_dependencies(plan, selected)
         except (ParameterError, ValidationError) as exc:
