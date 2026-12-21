@@ -24,7 +24,7 @@ from ..generation.processors import (
     ParsedResponse,
     Processor,
 )
-from ..observability import get_logger
+from ..observability import get_logger, log_table
 
 if TYPE_CHECKING:
     from ..generation.results import GenerationBatches
@@ -134,9 +134,7 @@ def summarize_errors(errors: Iterable[tuple[str, str]], detailed_errors: bool) -
 def log_generation_summary(counts: Batch | GenerationBatches, *, detailed_errors: bool, title: str) -> None:
     """Log a generation summary table and, when there are errors, an "Error Statistics" table.
 
-    Emits structured data via ``logger.user.info`` that is rendered
-    as Rich ASCII tables on the console and as key/value pairs in
-    JSON logs. Optional metrics are omitted from the summary when empty.
+    Optional metrics are omitted from the summary when empty.
 
     Args:
         counts: The batch, or the job-wide accumulator, whose counts are summarized.
@@ -161,34 +159,12 @@ def log_generation_summary(counts: Batch | GenerationBatches, *, detailed_errors
         summary_data["non_record_tokens"] = counts.total_non_record_tokens
         if counts.total_discarded_sample_tokens > 0:
             summary_data["discarded_sample_tokens"] = counts.total_discarded_sample_tokens
+    log_table(logger, summary_data, title)
 
-    # Pass structured data - processor renders for console, JSON keeps as-is
-    logger.user.info(
-        "",
-        extra={
-            "ctx": {
-                "render_table": True,
-                "tabular_data": summary_data,
-                "title": title,
-            }
-        },
-    )
-
-    # Log error statistics if present
     err_stats = counts.error_statistics(detailed_errors=detailed_errors)
     if not err_stats.empty:
-        # Build structured error data - processor renders as table for console
         error_data = {str(cat): round(row["Percentage"], 2) for cat, row in err_stats.iterrows()}
-        logger.user.info(
-            "",
-            extra={
-                "ctx": {
-                    "render_table": True,
-                    "tabular_data": error_data,
-                    "title": "Error Statistics",
-                }
-            },
-        )
+        log_table(logger, error_data, "Error Statistics")
 
 
 class Batch:

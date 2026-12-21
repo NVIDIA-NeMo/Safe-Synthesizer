@@ -73,6 +73,7 @@ __all__ = [
     "initialize_observability",
     "configure_logging_from_workdir",
     "get_logger",
+    "log_table",
     "TracedContext",
     "traced",
     "traced_user",
@@ -787,6 +788,15 @@ def get_logger(name: str | None = None) -> CategoryLogger:
     # This allows the package to be used as a library without taking over
     # the parent application's logging configuration
     return CategoryLogger(logging.getLogger(name))
+
+
+def log_table(logger: CategoryLogger, data: Mapping[str, object], title: str, *, debug: bool = False) -> None:
+    """Log ``data`` as a titled table through ``logger.user``, at info level or, with ``debug``, at debug level.
+
+    The console renders it as a Rich ASCII table; JSON logs keep the key/value pairs.
+    """
+    log = logger.user.debug if debug else logger.user.info
+    log("", extra={"ctx": {"render_table": True, "tabular_data": data, "title": title}})
 
 
 class TracedContext:

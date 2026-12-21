@@ -1017,39 +1017,13 @@ class TestKeptSampleStatistics:
             ParsedResponse(records=[ParsedRecord(text="bad", error=("discarded error", "test")) for _ in range(3)]),
         ]
 
-        backend._retain_single_valid_response(batch, 0, batch._responses[0].records[:2])
+        backend._retain_single_valid_response(batch, 0, _ResponseOutcome(batch._responses[0].records[:2], None))
 
         assert batch.num_prompts == 2
         assert batch._responses[1].records == []
         assert (batch.num_valid_records, batch.num_invalid_records) == (2, 1)
         assert batch.valid_record_fraction == pytest.approx(2 / 3)
         assert batch.errors == [kept_error]
-
-    def test_timeseries_backend_batch_without_kept_sample_counts_every_sample_error(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
-    ):
-        backend = _single_group_backend(
-            timeseries_base_params,
-            timeseries_model_metadata,
-            mock_workdir,
-            fixture_tokenizer,
-            stop_timestamp="2024-01-02 00:00:00",
-            patience=1,
-        )
-        backend.llm.generate.return_value = _completions(_BAD_PREFIX_COMPLETION, _BAD_PREFIX_COMPLETION)
-        batches = GenerationBatches(target_num_records=2)
-
-        with patch("nemo_safe_synthesizer.generation.batch.logger") as mock_batch_logger:
-            all_groups_succeeded = backend._generate_parallel_groups(
-                batches=batches,
-                sampling_params=SamplingParams(max_tokens=10),
-                progress_snapshots=[],
-            )
-
-        assert all_groups_succeeded is False
-        summary = _logged_table(mock_batch_logger, "Generation Summary")
-        assert (summary["num_prompts"], summary["num_valid_records"], summary["num_invalid_records"]) == (2, 0, 2)
-        assert "discarded_sample_tokens" not in summary
 
     @pytest.mark.parametrize(
         ("timestamps", "expected_kept", "expected_reached_stop"),
@@ -1204,37 +1178,54 @@ class TestKeptSampleStatistics:
         assert result == expected_result
         assert state.completed is (expected_result == GroupProcessingResult.COMPLETED)
 
+    @pytest.mark.parametrize(
+        ("completion", "stop_timestamp", "expected_invalid_records"),
+        [
+            pytest.param(_BAD_PREFIX_COMPLETION, "2024-01-02 00:00:00", 2, id="no-valid-row"),
+            pytest.param(
+                f'value":99}}\n{_row(1, 99)}{_row(2, 3)}', "2024-01-01 01:30:00", 4, id="only-a-row-past-the-stop"
+            ),
+        ],
+    )
     def test_timeseries_backend_samples_that_cannot_continue_keep_every_sample_error(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+        self,
+        timeseries_base_params,
+        timeseries_model_metadata,
+        mock_workdir,
+        completion,
+        stop_timestamp,
+        expected_invalid_records,
     ):
         backend = _single_group_backend(
-            timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp="2024-01-01 01:30:00"
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp=stop_timestamp
         )
         state = backend._init_group_state("group_A")
         batch = Batch(processor=backend.processor)
         for index in range(2):
-            batch.process(index, f'{state.prompt_state.completion_prefix}value":99}}\n{_row(1, 99)}{_row(2, 3)}')
+            batch.process(index, f"{state.prompt_state.completion_prefix}{completion}")
 
         result = backend._process_group_batch(
             state, batch, GenerationBatches(data_actions_fn=_reject_value(99)), invalid_fraction_threshold=0.8
         )
 
         assert result == GroupProcessingResult.IN_PROGRESS
-        assert (batch.num_prompts, batch.num_valid_records, batch.num_invalid_records) == (2, 0, 4)
+        assert (batch.num_prompts, batch.num_valid_records, batch.num_invalid_records) == (
+            2,
+            0,
+            expected_invalid_records,
+        )
 
-    def test_timeseries_backend_deterministic_selection_keeps_response_that_jumped_past_stop(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            pytest.param([], id="jumped-past-stop-without-rows"),
+            pytest.param([ParsedRecord(text="row0", parsed={"value": 0})], id="tie-on-accepted-rows"),
+        ],
+    )
+    def test_timeseries_backend_deterministic_selection_prefers_reaching_stop(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, rows
     ):
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
-        outcomes = [_ResponseOutcome([], None), _ResponseOutcome([], None, reached_stop=True)]
-
-        assert backend._select_response(outcomes) == 1
-
-    def test_timeseries_backend_deterministic_selection_prefers_reaching_stop_on_ties(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
-    ):
-        backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
-        rows = [ParsedRecord(text="row0", parsed={"value": 0}), ParsedRecord(text="row1", parsed={"value": 1})]
         outcomes = [_ResponseOutcome(rows, None), _ResponseOutcome(list(rows), None, reached_stop=True)]
 
         assert backend._select_response(outcomes) == 1
@@ -2103,7 +2094,7 @@ class TestFlexibleTimeseries:
 
         outcomes = backend._evaluate_responses(state, batch, GenerationBatches())
         selected_index = backend._select_response(outcomes)
-        backend._retain_single_valid_response(batch, selected_index, outcomes[selected_index].accepted)
+        backend._retain_single_valid_response(batch, selected_index, outcomes[selected_index])
 
         assert [record["_is_last_row"] for record in batch._responses[1].valid_records] == [True]
         assert batch._responses[0].records == []

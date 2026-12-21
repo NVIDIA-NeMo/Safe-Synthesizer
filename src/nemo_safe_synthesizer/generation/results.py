@@ -425,29 +425,11 @@ class GenerationBatches:
         return sum(batch.num_data_config_rejected_records for batch in self._batches)
 
     def error_statistics(self, detailed_errors: bool) -> pd.DataFrame:
-        """Return count statistics on errors encountered across all batches so far.
-
-        Args:
-            detailed_errors: If ``True``, include expected column names
-                and allowed field values.  If ``False``, report only
-                high-level error categories.
-
-        Returns:
-            DataFrame indexed by error message with a ``Percentage``
-            column, sorted by frequency descending.
-        """
+        """Same as ``Batch.error_statistics``, across all batches so far."""
         return summarize_errors(itertools.chain.from_iterable(batch.errors for batch in self._batches), detailed_errors)
 
     def log_summary(self, detailed_errors: bool = False) -> None:
-        """Log the "Generation Summary" and "Error Statistics" tables for the job so far.
-
-        Same tables as [`Batch.log_summary`][nemo_safe_synthesizer.generation.batch.Batch.log_summary],
-        aggregated over every batch added so far.
-
-        Args:
-            detailed_errors: If ``True``, include per-column error
-                statistics in the log output.
-        """
+        """Log the same tables as ``Batch.log_summary``, titled "Generation Summary", for the job so far."""
         log_generation_summary(self, detailed_errors=detailed_errors, title="Generation Summary")
 
     @staticmethod

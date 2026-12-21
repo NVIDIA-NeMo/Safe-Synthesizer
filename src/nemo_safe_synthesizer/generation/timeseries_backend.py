@@ -9,7 +9,7 @@ import calendar
 import json
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
@@ -35,7 +35,7 @@ from ..generation.timeseries_prompting import (
 )
 from ..generation.vllm_backend import VllmBackend
 from ..llm.metadata import ModelMetadata, TimeSeriesGroupValue, TimeseriesMetadata
-from ..observability import get_logger, heartbeat
+from ..observability import get_logger, heartbeat, log_table
 
 logger = get_logger(__name__)
 
@@ -374,6 +374,7 @@ class TimeseriesBackend(VllmBackend):
         self._is_elapsed_time = self._time_format == "elapsed_seconds"
         self._start_timestamp_value = settings.start_timestamp
         self._stop_timestamp_value = settings.stop_timestamp
+        self._stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
         self._timestamp_interval_seconds = settings.timestamp_interval_seconds
         self._group_column = settings.group_column
         self._raw_generations_path = self.workdir.generate.path / "raw_generations.jsonl"
@@ -760,14 +761,11 @@ class TimeseriesBackend(VllmBackend):
 
     def _first_past_stop_record(self, records: list[ParsedRecord]) -> ParsedRecord | None:
         """Return the first fixed-interval row strictly past the stop timestamp, if any."""
-        if self._flexible_timeseries:
-            return None
-        stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
-        if stop_seconds is None:
+        if self._flexible_timeseries or self._stop_seconds is None:
             return None
         for record in records:
             seconds = self._parse_timestamp_seconds((record.parsed or {}).get(self._time_column))
-            if seconds is not None and seconds > stop_seconds:
+            if seconds is not None and seconds > self._stop_seconds:
                 return record
         return None
 
@@ -823,14 +821,13 @@ class TimeseriesBackend(VllmBackend):
         Returns:
             The rows through the stop timestamp, and whether any row reached or passed it.
         """
-        stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
-        if stop_seconds is None:
+        if self._stop_seconds is None:
             return records, False
         for index, record in enumerate(records):
             seconds = self._parse_timestamp_seconds((record.parsed or {}).get(self._time_column))
-            if seconds is None or seconds < stop_seconds:
+            if seconds is None or seconds < self._stop_seconds:
                 continue
-            end = index + 1 if seconds == stop_seconds else index
+            end = index + 1 if seconds == self._stop_seconds else index
             return records[:end], True
         return records, False
 
@@ -1416,10 +1413,9 @@ class TimeseriesBackend(VllmBackend):
         """
         if state.last_timestamp_seconds is None:
             return False
-        stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
-        if stop_seconds is None or self._timestamp_interval_seconds is None:
+        if self._stop_seconds is None or self._timestamp_interval_seconds is None:
             return True
-        return state.last_timestamp_seconds + self._timestamp_interval_seconds > stop_seconds
+        return state.last_timestamp_seconds + self._timestamp_interval_seconds > self._stop_seconds
 
     def _log_parallel_batch_summary(
         self,
@@ -1429,18 +1425,9 @@ class TimeseriesBackend(VllmBackend):
         duration: float,
         effective_samples_per_prompt: int,
     ) -> None:
-        """Log the progress tables for one parallel batch.
+        """Log "Batch Progress" (this batch), "Overall Progress" (the run so far), and "Group Progress" (debug).
 
-        Emits structured data via ``logger.user`` that is rendered as Rich ASCII
-        tables on the console and as key/value pairs in JSON logs:
-
-        - "Batch Progress": this batch only. Speed, duration, samples per
-          prompt, groups finished and unfinished in this batch, and token rates.
-        - "Overall Progress": the run so far. Valid records, and completed,
-          failed, remaining, and total groups.
-        - "Group Progress", at debug level only: one row per group processed
-          in this batch, with its status, kept-sample counts, progress, and
-          retries. Groups are labeled by ordinal only, never by group value.
+        Groups are labeled by ordinal only, never by group value.
 
         Args:
             processed_states: Group states processed in this batch, including
@@ -1480,15 +1467,9 @@ class TimeseriesBackend(VllmBackend):
         if total_expected_records > 0 and not self._flexible_timeseries:
             overall_data["expected_records"] = total_expected_records
 
-        self._log_table(batch_data, "Batch Progress")
-        self._log_table(overall_data, "Overall Progress")
-        self._log_table(self._group_progress_rows(processed_states, group_batches), "Group Progress", debug=True)
-
-    @staticmethod
-    def _log_table(data: Mapping[str, object], title: str, *, debug: bool = False) -> None:
-        """Log ``data`` as a rendered table through ``logger.user``, at info or debug level."""
-        log = logger.user.debug if debug else logger.user.info
-        log("", extra={"ctx": {"render_table": True, "tabular_data": data, "title": title}})
+        log_table(logger, batch_data, "Batch Progress")
+        log_table(logger, overall_data, "Overall Progress")
+        log_table(logger, self._group_progress_rows(processed_states, group_batches), "Group Progress", debug=True)
 
     def _group_progress_rows(
         self,
@@ -1703,14 +1684,7 @@ class TimeseriesBackend(VllmBackend):
         ):
             selected_index = None
         outcome = _ResponseOutcome([], None) if selected_index is None else outcomes[selected_index]
-        reached_end = outcome.termination_reason is not None or outcome.reached_stop
-        self._retain_single_valid_response(
-            batch,
-            selected_index,
-            outcome.accepted,
-            reached_end=reached_end,
-            past_stop_record=outcome.past_stop_record,
-        )
+        self._retain_single_valid_response(batch, selected_index, outcome)
         batches.commit_history(batch)
         result = self._process_group_result(
             state,
@@ -1732,38 +1706,24 @@ class TimeseriesBackend(VllmBackend):
         self,
         batch: Batch,
         selected_index: int | None,
-        accepted: Sequence[ParsedRecord],
-        *,
-        reached_end: bool = False,
-        past_stop_record: ParsedRecord | None = None,
+        outcome: _ResponseOutcome,
     ) -> None:
         """Retain the selected response's accepted rows, discarding all others.
 
-        For time-series sliding window generation, only one response can be used
-        per batch to maintain chronological continuity. The other responses are
-        emptied with ``Batch.discard_response``: they stay in the batch so
-        ``Batch.num_prompts`` still counts every sample, but their records no
-        longer count as valid or invalid and their completion tokens are reported
-        as discarded-sample tokens. When the selected response reaches the
-        series' end, every row after it, valid or invalid, is discarded the same
-        way with ``Batch.discard_records``. Batch statistics and error reasons
-        then describe only the kept sample.
-
-        When ``selected_index`` is ``None``, no sample continues the group, so no
-        response is discarded: every sample keeps its invalid records, and error
-        statistics show why all of them failed. Any row still valid, such as a
-        row past the stop, is discarded rather than counted as an error.
+        Only one response per batch can continue the group, to keep it
+        chronological. The other responses are emptied with
+        ``Batch.discard_response``, and when the selected response reaches the
+        series' end, every row after it is discarded with
+        ``Batch.discard_records``. Batch statistics then describe only the kept
+        sample. When ``selected_index`` is ``None``, every sample keeps its
+        invalid records so the errors show why all of them failed, and any row
+        still valid is discarded.
 
         Args:
             batch: The batch to retain the response from.
             selected_index: Index of the response to keep, or ``None`` when no
                 response continues the group.
-            accepted: The selected response's accepted rows, which are kept.
-            reached_end: Whether the selected response reached the series' end
-                (an accepted end marker or length cap, or the stop timestamp).
-            past_stop_record: The selected response's first fixed-interval row
-                strictly past the stop timestamp, found before data actions ran,
-                if any.
+            outcome: The selected response's outcome from ``_evaluate_responses``.
         """
         if selected_index is None:
             for index, response in enumerate(batch._responses):
@@ -1775,8 +1735,11 @@ class TimeseriesBackend(VllmBackend):
             if index != selected_index:
                 batch.discard_response(index, _TRIMMED_RESPONSE_ERROR)
         records = batch._responses[selected_index].records
-        accepted_ids = {id(record) for record in accepted}
-        end = self._series_end_index(records, accepted_ids, past_stop_record) if reached_end else len(records) - 1
+        accepted_ids = {id(record) for record in outcome.accepted}
+        reached_end = outcome.termination_reason is not None or outcome.reached_stop
+        end = (
+            self._series_end_index(records, accepted_ids, outcome.past_stop_record) if reached_end else len(records) - 1
+        )
         past_end = [
             record
             for index, record in enumerate(records)
@@ -1790,11 +1753,8 @@ class TimeseriesBackend(VllmBackend):
     ) -> int:
         """Position of the last row at or before the series' end.
 
-        When a row is strictly past the stop timestamp, the end is just before
-        it, whether or not data actions later rejected it, so rows rejected at
-        or before the stop still count as invalid and rows rejected past it do
-        not. Otherwise the series ends at its last accepted row: a row exactly
-        at the stop timestamp, or a flexible end marker or length cap.
+        That is just before the first row past the stop timestamp, even if data
+        actions rejected it, or otherwise the last accepted row.
         """
         positions = {id(record): index for index, record in enumerate(records)}
         if past_stop_record is not None and id(past_stop_record) in positions:
