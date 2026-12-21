@@ -511,7 +511,7 @@ changed field's new place or what replaced it:
 | `training.quantize_model` and `training.quantization_scheme` | `training.quantization`: `none`, `bnb-4bit`, or `bnb-8bit`. `fp8`, `nvfp4` and `mxfp4` are removed, because they couldn't train |
 | `training.peft_implementation: QLORA` | `training.peft_implementation: lora`. QLORA didn't quantize by itself. If `quantize_model` was false or unset, set `training.quantization: none`. Otherwise set it to the old `quantization_scheme`, which defaulted to `bnb-8bit` |
 | `evaluation.mandatory_columns` | `evaluate_quality` on the column in `data.columns` |
-| `evaluation.pii_replay_columns`, `evaluation.pii_replay_entities` | The `entity_type` of each column in `data.columns`; PII replay checks those columns whether or not PII replacement is on |
+| `evaluation.pii_replay_columns`, `evaluation.pii_replay_entities` | The `entity_type` of each column in `data.columns`; PII replay checks those columns whether or not PII replacement is on, except columns with `replace: false` |
 | `generation.enforce_timeseries_fidelity` | Nothing: time-series generation always checks record order, interval, and time range |
 | `SafeSynthesizer.plan_pii_replacement()` | `SafeSynthesizer.plan_columns()` |
 

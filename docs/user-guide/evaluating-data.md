@@ -110,7 +110,7 @@ The table shows which columns each metric scores. The first six are quality metr
 | Autocorrelation Similarity (time series) | Integer and decimal columns, or the columns you list in `evaluation.time_series.autocorrelation.value_columns`. Never the timestamp or group column. |
 | Membership Inference Protection | Every column except those in `evaluation.mia_excluded_columns` |
 | Attribute Inference Protection | Every column, identifiers included |
-| PII Replay | Every PII column, replaced or not. Free text where PII detection found PII. |
+| PII Replay | Every PII column except those with `replace: false`. Free text where PII detection found PII. |
 
 The report's Training Data table lists every column. For each one, it shows the value type, entity type, categorical flag, and the quality metrics that scored it. When no metric scored a column, it gives the reason. When the data has more columns than `evaluation.sqs_report_columns`, the report samples that many. The columns left out skip the table and the quality metrics, and are named below it.
 

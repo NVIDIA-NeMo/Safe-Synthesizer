@@ -83,28 +83,33 @@ class PIIReplay(Component):
         """Count training PII values that appear in the synthetic data.
 
         Checks the columns the dataset profile classifies as PII, whose entity types PII replacement
-        replaces by default (``is_columns_to_replace_type``), whether or not they were replaced, and
-        the columns PII detection found PII in. A column kept as it is, whether the user or LLM
-        classification kept it, is checked like a replaced one. Where PII detection scanned a column,
-        replay looks for the values it recorded; otherwise it compares whole, non-missing values. A
-        ``free_text`` column detection didn't scan is skipped: its whole values are notes, not PII.
+        replaces by default (``is_columns_to_replace_type``), and the columns PII detection found PII
+        in. A column whose ``replace`` setting in ``data.columns`` is false is skipped, whether the
+        user or LLM classification set it: its values were kept on purpose, so repeating them isn't
+        a leak. Where PII detection scanned a column, replay looks for the values it recorded;
+        otherwise, as when detection failed, it compares whole, non-missing values. A ``free_text``
+        column detection didn't scan is skipped: its whole values are notes, not PII.
 
         Args:
             training: Every training row.
             synthetic: Every synthetic row, holding every training column, as ``with_training_columns`` returns it.
             dataset_profile: The profile of every training column.
             column_statistics: PII detection's per-column results, or ``None`` when it didn't run.
-            config: Pipeline configuration; ``data.locale`` decides how phone numbers without a
-                country code are read.
+            config: Pipeline configuration; ``data.columns`` says which columns are kept, and
+                ``data.locale`` decides how phone numbers without a country code are read.
         """
         # Phone numbers without a country code are read as PII replacement reads them: in data.locale, else en_US.
         locale = (config.get("data.locale") or DEFAULT_REPLACEMENT_LOCALE) if config else None
         region = phone_region(locale) if isinstance(locale, str) else None
         statistics = column_statistics or {}
+        settings = config.data.columns if config else {}
+        kept = {name for name, column in settings.items() if column.replace is False}
 
         # (column, PII type, assigned type, whether detection recorded the values), in training column order.
         classified_entities: list[tuple[str, str, str, bool]] = []
         for col in training.columns:
+            if col in kept:
+                continue
             column_profile = dataset_profile[str(col)]
             detection = statistics.get(col)
             if detection is not None:
@@ -117,7 +122,7 @@ class PIIReplay(Component):
                 is_columns_to_replace_type(column_profile.entity_type)
                 and column_profile.entity_type != EntityType.FREE_TEXT
             ):
-                # A PII column detection didn't scan, such as one kept as it is: compare whole values.
+                # A PII column detection didn't scan, as when detection failed: compare whole values.
                 entity_name = column_profile.entity_type.value
                 classified_entities.append((col, entity_name, entity_name, False))
         if not classified_entities:

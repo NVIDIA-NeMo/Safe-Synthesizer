@@ -454,7 +454,7 @@ def with_sampler_values(
     }
 
 
-def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column: bool = False) -> PiiReplacementPlan:
+def replacement_plan(settings: Mapping[str, ColumnSettings], *, include_auto: bool = False) -> PiiReplacementPlan:
     """Build the replacement engine's plan from resolved settings.
 
     The plan lists every column whose ``replace`` is true, in settings order, with its entity type,
@@ -466,8 +466,8 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
 
     Args:
         settings: Resolved settings; ``entity_type``, ``replace`` and ``depends_on`` must hold values.
-        every_pii_column: List every column whose entity type PII replacement can replace, whatever
-            its ``replace`` setting, as PII replay's detection needs.
+        include_auto: Also list columns whose ``replace`` is still ``auto``, as PII replay's
+            detection needs when replacement is off; columns with ``replace: false`` stay out.
 
     Raises:
         ParameterError: If the dependencies break the entity catalog's rules, such as an email that
@@ -477,7 +477,8 @@ def replacement_plan(settings: Mapping[str, ColumnSettings], *, every_pii_column
     targets = [
         name
         for name, column in settings.items()
-        if (column.replace is True or every_pii_column) and is_columns_to_replace_type(entity_types[name])
+        if (column.replace is True or (include_auto and column.replace == AUTO_STR))
+        and is_columns_to_replace_type(entity_types[name])
     ]
     specs: list[PiiColumnPlan] = []
     mapping: dict[str, dict[str, list[str]]] = {}

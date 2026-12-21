@@ -96,7 +96,7 @@ This score measures resistance to attribute inference attacks -- whether sensiti
 
 ### PII Replay
 
-PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every PII column, whether or not it was replaced. A name column you keep with `replace: false` is checked too. It also checks free text where PII detection found PII.
+PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every PII column and any free text where PII detection found PII. Columns with `replace: false` aren't checked, because you chose to keep their values.
 
 You should expect some PII replay, and it is often not a cause for concern. We typically see rarer entities (for example, full address, full name) replayed less frequently than common ones (for example, first name, U.S. state). To reduce replay, keep [PII replacement](pii_replacement.md) turned on; it is on by default.
 

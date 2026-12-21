@@ -125,7 +125,7 @@ Create the Safe Synthesizer builder and configure it for financial transaction t
   - `cardholder` is a full name written `{First} {Last}`. PII replacement is on by default. It replaces the names with fake ones in the same format before training, so the synthetic data doesn't reuse the real names.
   - `acct_id` is a unique identifier with `replace: False`. That keeps the real IDs, so the evaluation report can compare each synthetic account with the training account of the same ID. Preflight warns that this PII column is kept. Replace real account numbers in production.
   - `state` is `categorical: False`. Generation may then write states not seen in training. By default it keeps to the training states.
-- The evaluation report's PII Replay check confirms that no real name from the training data appears in the synthetic data. It also reports the account IDs as replayed, because `acct_id` keeps them on purpose.
+- The evaluation report's PII Replay check confirms that no real name from the training data appears in the synthetic data.
 - `with_train` sets demo-specific training hyperparameters for the `HuggingFaceTB/SmolLM3-3B` base model.
 
 Because account histories have different lengths and time ranges, Safe Synthesizer automatically selects flexible time-series processing. During training it adds an internal sequence index and final-row marker; generation uses those controls to learn when each account history ends, then removes them from the returned data. No padding or user-managed transaction index is required.

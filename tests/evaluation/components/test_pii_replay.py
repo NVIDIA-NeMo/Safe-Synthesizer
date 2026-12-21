@@ -8,8 +8,10 @@ import re
 import pandas as pd
 import pytest
 
+from nemo_safe_synthesizer.config.columns import ColumnSettings
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.data_processing.column_settings import Classification, resolve_column_settings
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.evaluation.components.pii_replay import (
     PIIReplay,
@@ -276,12 +278,13 @@ def test_embedded_value_index_respects_word_boundaries(text: str, value: str, ma
     assert (value in _EmbeddedValueIndex([value]).find(text)) is matches
 
 
-def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
+def test_pii_replay_checks_pii_columns_from_the_profile_and_skips_kept_ones():
     # Replacement replaced nothing here, so detection recorded nothing; the profile still says which columns are PII.
     training = pd.DataFrame(
         {
             "email": [f"user{i}@example.com" for i in range(29)] + [None],
             "doctor": ["Dr. Ada Lovelace", "Dr. Grace Hopper", "Dr. Alan Turing"] * 10,
+            "account_id": [f"ACCT-{i:04d}" for i in range(30)],
             "state": ["CA", "NY", "TX"] * 10,
             "notes": [f"Patient {i} called about a refill and asked for a follow-up visit." for i in range(30)],
         }
@@ -290,28 +293,39 @@ def test_pii_replay_checks_pii_columns_from_the_profile_without_detection():
         {
             "email": ["user1@example.com", "new@example.com"],
             "doctor": ["Dr. Grace Hopper", "Dr. New"],
+            "account_id": ["ACCT-0001", "ACCT-9999"],
             "state": ["CA"] * 2,
             "notes": ["Patient 1 called about a refill and asked for a follow-up visit."] * 2,
         }
     )
-    # A kept name column and a kept free-text column, as replace: false from the user or from LLM
-    # classification leaves them.
-    kept = {"doctor": EntityType.FULL_NAME, "notes": EntityType.FREE_TEXT}
-    _, profile = build_profile(training)
-    profile = DatasetProfile(
-        columns=[
-            column.model_copy(update={"entity_type": kept[column.name], "replace": False})
-            if column.name in kept
-            else column
-            for column in profile.columns
-        ]
+    # The user keeps doctor with replace: false; LLM classification keeps account_id, whose replace is auto.
+    df, profile = build_profile(training)
+    settings, profile = resolve_column_settings(
+        profile,
+        {"doctor": ColumnSettings(replace=False)},
+        data=df,
+        classification=Classification(
+            entity_types={
+                "email": EntityType.EMAIL,
+                "doctor": EntityType.FULL_NAME,
+                "account_id": EntityType.UNIQUE_IDENTIFIER,
+                "state": EntityType.STATE,
+                "notes": EntityType.FREE_TEXT,
+            },
+            replace={"account_id": False, "notes": True},
+        ),
     )
-    data = {datum.column_name: datum for datum in _replay(training, synthetic, dataset_profile=profile).pii_replay_data}
+    assert (settings["doctor"].replace, settings["account_id"].replace) == (False, False)
+    config = SafeSynthesizerParameters()
+    config = config.model_copy(update={"data": config.data.model_copy(update={"columns": settings})})
+    data = {
+        datum.column_name: datum
+        for datum in _replay(training, synthetic, config=config, dataset_profile=profile).pii_replay_data
+    }
 
-    # state is context, not PII, so it isn't checked. Whole notes aren't PII values, so without detection the
-    # free-text column isn't checked either.
-    assert sorted(data) == ["doctor", "email"]
+    # Kept columns aren't checked, state is context, not PII, and whole notes aren't PII values, so without
+    # detection the free-text column isn't checked either.
+    assert sorted(data) == ["email"]
     assert (data["email"].pii_type, data["email"].unique_synthetic_data) == ("email", 1)
     # The blank email isn't a training PII value.
     assert (data["email"].total_training_data, data["email"].unique_training_data) == (29, 29)
-    assert (data["doctor"].pii_type, data["doctor"].unique_synthetic_data) == ("full_name", 1)
