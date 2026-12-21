@@ -28,7 +28,7 @@ from nemo_safe_synthesizer.config.evaluate import (
 )
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.config.replace_pii import EntityType, ReplacePiiConfig
 from nemo_safe_synthesizer.config.training import Quantization, TrainingHyperparams
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     DatasetProfile,
@@ -459,8 +459,30 @@ class TestInferenceModelCheck:
 
         assert [issue.code for issue in issues] == ["inference_model_missing"]
 
-    def test_an_entity_type_on_every_column_skips_inference_checks(self, default_config):
-        # As --plan-only writes them; replace doesn't matter, because LLM classification only decides entity types.
+    @pytest.mark.parametrize("replace_pii", [ReplacePiiConfig(), None], ids=["replacing", "not-replacing"])
+    def test_fully_specified_columns_skip_inference_checks(self, default_config, replace_pii):
+        # As --plan-only writes them: every field the LLM decides holds a value.
+        default_config.replace_pii = replace_pii
+        default_config.data.columns = {
+            "name": ColumnSettings(
+                entity_type=EntityType.FULL_NAME,
+                value_type=ValueType.TEXT,
+                pattern="{First} {Last}",
+                replace=True,
+                depends_on=[],
+                sampler_values={},
+            ),
+            "age": ColumnSettings(entity_type=EntityType.OTHER, replace=False, depends_on=[], sampler_values={}),
+        }
+
+        with patch.dict("os.environ", {"NSS_INFERENCE_TIMEOUT": "soon"}, clear=True):
+            issues = InferenceModelCheck().run(_inference_ctx(default_config))
+
+        assert issues == []
+
+    def test_an_auto_pattern_on_a_replaced_column_runs_inference_checks(self, default_config):
+        # Every entity type is set, but the LLM still proposes the name column's pattern.
+        default_config.replace_pii = None
         default_config.data.columns = {
             "name": ColumnSettings(entity_type=EntityType.FULL_NAME, replace=True),
             "age": ColumnSettings(entity_type=EntityType.OTHER),
@@ -469,7 +491,7 @@ class TestInferenceModelCheck:
         with patch.dict("os.environ", {"NSS_INFERENCE_TIMEOUT": "soon"}, clear=True):
             issues = InferenceModelCheck().run(_inference_ctx(default_config))
 
-        assert issues == []
+        assert [issue.code for issue in issues] == ["inference_request_settings_invalid"]
 
     def test_a_column_left_auto_runs_inference_checks(self, default_config):
         # data.columns sets entity types on some columns only; LLM classification classifies email.

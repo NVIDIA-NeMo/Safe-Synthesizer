@@ -37,7 +37,14 @@ from pydantic import Field, field_validator, model_validator
 
 from ..errors import ParameterError
 from .base import NSSBaseModel
-from .replace_pii import ALLOWED_DEPENDS_ON, ENTITY_BY_TYPE, EntityAction, EntityType, check_sampler_values
+from .replace_pii import (
+    ALLOWED_DEPENDS_ON,
+    ENTITY_BY_TYPE,
+    EntityAction,
+    EntityType,
+    check_sampler_values,
+    is_columns_to_replace_type,
+)
 from .types import AUTO_STR, AutoBoolParam, AutoStrL
 from .unknown_fields import normalize_unknown_fields
 
@@ -296,6 +303,32 @@ class ColumnSettings(NSSBaseModel):
     def user_set(self) -> frozenset[str]:
         """Return the names of the fields that hold a value instead of ``auto``."""
         return frozenset(name for name in SETTING_FIELDS if getattr(self, name) != AUTO_STR)
+
+    def may_start_llm(self, *, replacing: bool) -> bool:
+        """Return whether resolving this column may start the LLM, when ``column_classification.use_llm`` is true.
+
+        Follows ``pii_replacer.planning.resolve_columns`` from the settings alone, without the data. LLM
+        classification decides an ``auto`` ``entity_type``. For a replaced column, the LLM proposes an
+        ``auto`` ``pattern`` of a TEXT column whose entity type takes one, and, with PII replacement on
+        (``replacing``), selects an ``auto`` ``depends_on``. With PII replacement on, value mapping fills
+        an ``auto`` ``sampler_values`` of a column whose entity type can condition others. Where the
+        answer depends on the data, such as a ``value_type`` left ``auto``, this says yes.
+        """
+        if self.entity_type == AUTO_STR:
+            return True
+        entity_type = EntityType(self.entity_type)
+        entity = ENTITY_BY_TYPE[entity_type]
+        replaced = self.replace is True or (self.replace == AUTO_STR and is_columns_to_replace_type(entity_type))
+        if (
+            replaced
+            and self.pattern == AUTO_STR
+            and entity.pattern_syntax is not None
+            and self.value_type in (AUTO_STR, ValueType.TEXT)
+        ):
+            return True
+        if not replacing:
+            return False
+        return (replaced and self.depends_on == AUTO_STR) or (self.sampler_values == AUTO_STR and entity.can_condition)
 
 
 SETTING_FIELDS: tuple[str, ...] = tuple(ColumnSettings.model_fields)

@@ -178,6 +178,9 @@ def test_rerunning_a_planned_config_starts_no_llm(tmp_path: Path) -> None:
     saved = SafeSynthesizerParameters.from_yaml(output_path)
     # The rerun leaves LLM classification on, but every column's settings are already in the file.
     saved = saved.model_copy(update={"column_classification": ColumnClassificationParameters(use_llm=True)})
+    # So the env.inference preflight check skips too.
+    assert saved.replace_pii is not None
+    assert not saved.data.columns_that_may_start_llm(dataframe.columns, replacing=True)
     nss = SafeSynthesizer(config=saved, save_path=tmp_path / "rerun").with_data_source(dataframe)
 
     with (

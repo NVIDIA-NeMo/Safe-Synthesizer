@@ -268,6 +268,13 @@ class DataParameters(Parameters):
         """Return the columns among ``names`` whose ``entity_type`` is ``auto``: those LLM classification classifies."""
         return frozenset(name for name in names if self.settings_for(name).entity_type == AUTO_STR)
 
+    def columns_that_may_start_llm(self, names: Iterable[str], *, replacing: bool) -> frozenset[str]:
+        """Return the columns among ``names`` whose settings may start the LLM; see ``ColumnSettings.may_start_llm``.
+
+        Empty for a saved ``column_settings.yaml``, which sets every field the LLM decides.
+        """
+        return frozenset(name for name in names if self.settings_for(name).may_start_llm(replacing=replacing))
+
     @field_validator("random_state", mode="after", check_fields=False)
     def set_random_state_if_none(cls, v: int | int | None) -> int | None:
         """Generate a random state if none was provided."""

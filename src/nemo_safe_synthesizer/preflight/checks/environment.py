@@ -458,9 +458,11 @@ class InferenceModelCheck(ConfigCheck):
     enough GPUs, and enough GPU memory are available, instead of the remote
     endpoint and key. Settings passed in code are checked in place of the
     ``NSS_INFERENCE_*`` variables.
-    Skipped when LLM classification won't run: ``column_classification.use_llm`` is false, or
-    ``data.columns`` sets ``entity_type`` on every column of the input, as the file ``--plan-only``
-    writes does. One column left ``auto`` is enough for the LLM to run, so the check runs.
+    Skipped when nothing can start the LLM: ``column_classification.use_llm`` is false, or
+    ``data.columns`` sets every field the LLM decides on every column of the input, as the file
+    ``--plan-only`` writes does. Setting every ``entity_type`` isn't enough: the LLM can still propose
+    the pattern of a replaced column, select its dependencies or map sampler values for fields left
+    ``auto`` (``ColumnSettings.may_start_llm``).
     """
 
     name = "env.inference"
@@ -470,9 +472,12 @@ class InferenceModelCheck(ConfigCheck):
     @override
     def check(self, ctx: ConfigView, collector: IssueCollector) -> None:
         config = ctx.config
-        if not config.column_classification.use_llm or not config.data.columns_to_classify(ctx.column_names):
+        replacing = config.replace_pii is not None
+        if not config.column_classification.use_llm or not config.data.columns_that_may_start_llm(
+            ctx.column_names, replacing=replacing
+        ):
             return
-        # LLM classification resolves its settings the same way.
+        # Column resolution starts the LLM with settings resolved the same way.
         try:
             inference = resolve_planning_inference(config.column_classification, inference=ctx.inference)
         except InvalidRequestSettingsError as exc:

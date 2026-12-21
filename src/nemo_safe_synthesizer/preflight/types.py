@@ -210,7 +210,7 @@ class ConfigView:
     inference: InferenceEnvironment | None = None
     """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
     column_names: tuple[str, ...] = ()
-    """The input's column names, which say which columns ``data.columns`` leaves to LLM classification."""
+    """The input's column names, which say which columns ``data.columns`` leaves to the LLM."""
 
 
 @dataclass(frozen=True)
