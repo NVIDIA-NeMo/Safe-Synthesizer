@@ -389,9 +389,10 @@ def _plan_completion(
 ) -> PlanCompletion | None:
     """Return what the LLM adds to ``plan``, or None when there is nothing to add.
 
-    A replaced TEXT column gets a proposed pattern when its entity type takes one and it has none,
-    and, with ``replacing``, a replaced column whose ``depends_on`` the user left ``auto`` gets its
-    dependencies selected.
+    A replaced TEXT column whose ``pattern`` the user left ``auto`` gets a proposed pattern when its
+    entity type takes one and rules found none; an explicit ``pattern: null`` stays null. With
+    ``replacing``, a replaced column whose ``depends_on`` the user left ``auto`` gets its dependencies
+    selected.
     """
     targets = {spec.column_name for spec in plan.columns_to_replace}
     propose = frozenset(
@@ -399,6 +400,7 @@ def _plan_completion(
         for name in targets
         if settings[name].value_type == ValueType.TEXT
         and settings[name].pattern is None
+        and (user.get(name) or ColumnSettings()).pattern == AUTO_STR
         and ENTITY_BY_TYPE[EntityType(cast(str, settings[name].entity_type))].pattern_syntax is not None
     )
     select = frozenset(

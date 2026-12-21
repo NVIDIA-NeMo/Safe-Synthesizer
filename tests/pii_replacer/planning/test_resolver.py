@@ -187,6 +187,21 @@ class TestResolveColumns:
         assert all("name" not in completion.propose_patterns for completion in classifier.completions)
         assert resolved.settings["name"].pattern == "{First} {Last}"
 
+    def test_explicit_null_pattern_is_not_proposed(self, fixture_patient_df: pd.DataFrame) -> None:
+        name_plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name="name", entity_type=EntityType.FULL_NAME, pattern="{Last}, {First}")
+            ]
+        )
+        classifier = ScriptedClassifier({"name": EntityType.FULL_NAME}, name_plan)
+        config = _config({"name": {"pattern": None}})
+
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config, enhancer=classifier)
+
+        assert resolved.settings["name"].replace is True
+        assert all("name" not in completion.propose_patterns for completion in classifier.completions)
+        assert resolved.settings["name"].pattern is None
+
     def test_every_entity_type_set_starts_no_llm(
         self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
     ) -> None:
