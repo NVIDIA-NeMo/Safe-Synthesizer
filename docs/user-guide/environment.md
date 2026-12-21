@@ -173,8 +173,8 @@ for the full pre-cache checklist.
 
 ## PII Replacement
 
-LLM classification, which decides what each column holds and whether ID and
-free-text columns are replaced, uses an LLM. By default, Safe Synthesizer runs
+LLM classification uses an LLM to decide what each column holds and whether
+ID and free-text columns are replaced. By default, Safe Synthesizer runs
 `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` in a temporary local vLLM
 server on the GPU, so no endpoint or key is needed. To choose a different
 classification model or your own serving profile, see
@@ -182,10 +182,16 @@ classification model or your own serving profile, see
 
 ### Where classification requests go
 
-LLM classification sends the LLM each column's value type, pattern and counts,
-the entity type the rules gave it, up to eight cell samples per column, up to three sample rows of the columns a dependency could link, and
-distinct values of dependency columns, such as sex or race, that need mapping
-to the sampler's values. Where they go depends only on
+LLM classification sends the LLM:
+
+- each column's value type, pattern and counts, and the entity type the rules
+  gave it
+- up to eight values per column
+- up to three sample rows of the columns a dependency could link
+- the distinct values of a dependency column, like sex or race, that need
+  mapping to sampler values
+
+Where they go depends only on
 `NSS_INFERENCE_ENDPOINT` (or `--inference-endpoint-url`), or on the endpoint an
 application [sets in code](#set-inference-in-code):
 

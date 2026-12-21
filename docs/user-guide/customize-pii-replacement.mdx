@@ -159,22 +159,22 @@ another column's `depends_on`.
 | `email` | Yes | Name template |
 | `phone_number` | Yes | Character mask |
 | `credit_debit_card`, `api_key` | Yes | Character mask |
-| `unique_identifier` | Yes when it may hold personal information, as LLM classification decides | Character mask |
+| `unique_identifier` | Yes, when it may hold personal information | Character mask |
 | `date_of_birth` | Yes, shifted by days or weeks | Date format |
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
-| `free_text` | PII inside the text, when it may hold personal information, as LLM classification decides | None |
+| `free_text` | PII inside the text, when the column may hold personal information | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
 `unique_identifier` covers any ID of a person or a record, such as a patient,
-account, order or transaction number. `free_text` covers all free-form text,
-such as notes and reviews, with or without PII. These two are replaced only
-when their values may contain personal information: when you leave `replace`
-as `auto`, LLM classification decides for each such column. A customer ID or a
-column of notes is replaced, while an order number or a column of category
-labels is kept. Without LLM classification, every ID and free-text column is
-replaced. Set `replace` in `data.columns` to decide yourself.
+account, order or transaction number. `free_text` covers notes, reviews and
+any other free-form text, with or without PII. These two are replaced only
+when their values may contain personal information. If you leave `replace` as
+`auto`, LLM classification decides this for each column. A customer ID or a
+column of notes is replaced. An order number or a column of category labels is
+kept. Without LLM classification, every ID and free-text column is replaced.
+Set `replace` in `data.columns` to decide yourself.
 
 Dates have no entity type; a date column has the `datetime` value type. The
 one exception is `date_of_birth`, which is replaced.
@@ -306,12 +306,11 @@ data:
         Black or African American: [black]
 ```
 
-A gender or ethnicity column stored as integers, such as `0` and `1`, holds
-codes whose meaning can't be inferred, so neither the built-in spellings nor
-the LLM map them. With PII replacement on, such a column must set
-`sampler_values`, whether or not another column depends on it; otherwise the
-run stops before replacement. Quote the codes, because `sampler_values` keys
-are text:
+Some gender or ethnicity columns hold integer codes, like `0` and `1`. Only
+you know what the codes mean. With PII replacement on, such a column must set
+`sampler_values`, even when no other column depends on it. Otherwise the run
+stops before replacement. Quote the codes, because `sampler_values` keys are
+text:
 
 ```yaml
 data:
@@ -450,7 +449,7 @@ Parts of replacement were built and tuned for English text and US conventions:
 
 ## Classification LLM
 
-LLM classification revises the rules' entity type of every column you leave
+LLM classification decides the entity type of every column you leave
 `auto`, decides whether ID and free-text columns are replaced, proposes
 patterns, chooses dependencies, and maps values. It runs whether PII
 replacement is on or off, and its settings are in the top-level
