@@ -1060,6 +1060,8 @@ def _read_typed_column(
     """Classify one column of a DataFrame or Parquet input, keeping non-text columns' own types.
 
     A ``value_type`` the user set must match the stored type, except that ``text`` turns any column into text.
+    Such a column is also written out as text, as ``object`` or a ``category`` of strings, so a phone
+    number stored as ``int64`` comes back as ``"2139"`` rather than ``2139``.
     """
     values, column = _read_typed_column_as_stored(series, name=name, locale=locale, settings=settings)
     wanted = settings.value_type if settings is not None else AUTO_STR
@@ -1074,6 +1076,7 @@ def _read_typed_column(
                 "value_type": ValueType.TEXT,
                 "pattern": None,
                 "utc_offset": None,
+                "input_dtype": "category" if column.input_dtype == "category" else "object",
                 "stats": _stats(text, ValueType.TEXT),
             }
         )

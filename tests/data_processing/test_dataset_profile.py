@@ -15,7 +15,7 @@ import pytest
 from datasets import Dataset
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.columns import ValueType
+from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
@@ -357,6 +357,24 @@ class TestTypedInputs:
             ValueType.DATETIME,
         ]
         pd.testing.assert_frame_equal(restore_input_dtypes(converted, types), df)
+
+    def test_typed_columns_set_to_text_are_written_out_as_text(self) -> None:
+        df = pd.DataFrame(
+            {
+                "phone": [2139, 5551234],
+                "code": pd.Categorical([1, 2]),
+                "when": pd.to_datetime(["2024-01-01", "2024-01-02"]),
+            }
+        )
+        settings = {name: ColumnSettings(value_type=ValueType.TEXT) for name in df.columns}
+
+        converted, types = read_columns(df, from_text=False, settings=settings)
+        restored = restore_input_dtypes(apply_value_types(converted, types), types)
+
+        assert restored["phone"].tolist() == ["2139", "5551234"]
+        assert restored["code"].tolist() == ["1", "2"]
+        assert isinstance(restored["code"].dtype, pd.CategoricalDtype)
+        assert restored["when"].tolist() == ["2024-01-01", "2024-01-02"]
 
     def test_category_columns_with_blanks_keep_their_values(self) -> None:
         df = pd.DataFrame(
