@@ -234,9 +234,9 @@ print(f"Generated {len(results.synthetic_data):,} synthetic admissions.")
 # The run saved the training records as they were before and after PII replacement. The next cell shows three of them, picked at random with the tutorial's seed, with each replaced column's original and new value. `attending_physician` is included to show a column the plan keeps. In `discharge_summary`, only the PII found in the text is replaced; the rest of the text is unchanged.
 
 # %%
-# Both files hold the same training records in the same order. Each column keeps the type it was
-# given at load: a postal code read as text keeps its leading zero, while dates show as timestamps
-# and decimals as numbers, such as 12.5 for 12.50.
+# Both files hold the same training records in the same order. Each column keeps its type from
+# loading. Postal codes keep their leading zero. Dates show as timestamps, and decimals as
+# numbers, so 12.50 shows as 12.5.
 before = pd.read_parquet(builder._workdir.dataset.training)
 after = pd.read_parquet(builder._workdir.dataset.transformed_training)
 shown_columns = [column.column_name for column in reviewed.columns_to_replace] + ["attending_physician"]

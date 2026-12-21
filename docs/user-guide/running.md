@@ -499,52 +499,40 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`; a CSV is read with every cell as text
+- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
 
 ### Column types
 
-Safe Synthesizer decides once, when it loads the data, how each column's values are stored. This is the column's value type:
+When it loads the data, Safe Synthesizer gives each column one of these value types:
 
 | Value type | Values |
 | ---------- | ------ |
 | empty | Every value is missing. |
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
-| decimal | Plain decimal numbers with at most 15 significant digits. The most decimal places in the column are kept, so `12.5` next to `12.50` is written back as `12.50`. |
-| datetime | Dates, date-times or times of day that one format reads and writes back exactly, such as `2024-01-15`, `1/2/1980` or `11:25:00`. |
-| text | Anything else, such as ZIP codes like `02054`, names and free text. Lists and dicts, as JSONL and Parquet inputs hold them, become JSON text, such as `["a","b"]`, as a CSV column of JSON text is; the synthetic data has that text. |
+| decimal | Plain decimal numbers with at most 15 significant digits. Values are written back with the column's most decimal places. For example, `12.5` in a column with `12.50` is written back as `12.50`. |
+| datetime | Dates, date-times or times of day in one format, such as `2024-01-15`, `1/2/1980` or `11:25:00`. Each value must be written back exactly as it appeared. |
+| text | Anything else, such as names, free text and ZIP codes like `02054`. Lists and dicts from JSONL or Parquet become JSON text, such as `["a","b"]`. The synthetic data has them as text. |
 
-A CSV file is read with every cell as text, so values are written back as they appeared:
-`02054` stays `02054`, and an integer column with blanks is not written as `12345.0`. Empty
-cells and strings such as `N/A`, `NA`, `None` and `nan` count as missing, as in `pd.read_csv`.
-Spaces around a number or date, as in a file written with `, ` between fields, are ignored.
+Values from a CSV are written back as they appeared. For example, `02054` stays `02054`, and
+an integer column with blanks is not written as `12345.0`. Empty cells count as missing. So do
+the strings `pd.read_csv` treats as missing, such as `N/A`, `NA`, `None` and `nan`. Spaces
+around a number or date are ignored, so a file written with `, ` between fields reads correctly.
 
-A date such as `01/02/2024` can be read day first or month first. If every value fits both,
-the column is kept as text unless you set `data.locale`, such as `en_US` (month first) or
-`de_DE` (day first). *Changes in #861.* The locale's short date format in the Unicode CLDR data decides which. If
-that format starts with the year, as `y-MM-dd` does for `en_CA` and `sv_SE`, the locale's longer
-date formats decide instead: `en_CA` is month first and `sv_SE` day first. A locale whose every
-date format starts with the year, such as `ja_JP`, can't tell, and the column stays text. A
-column whose dates have different UTC offsets is kept as text. In a column with one offset, a
-generated date with another offset is written with the column's, so `09:00Z` becomes
-`14:00+05:00`.
+A date such as `01/02/2024` can be read day first or month first. If every value in a column
+could be either, the column stays text. To read it as dates, set `data.locale`: `en_US` reads
+month first and `de_DE` day first. *Changes in #861.* If a column's dates have different UTC
+offsets, it also stays text.
 
-PII replacement never changes a column's type. A date column stays a date column, written in
-its own format. An integer column's replacement pattern must write integers, such as `######`.
+PII replacement never changes a column's type. A date column stays a date column and keeps its
+format. An integer column's replacement pattern must write integers, such as `######`.
 
-A DataFrame passed to `.with_data_source(df)` keeps its own numeric and date types;
-only its text columns are read with the rules above. While Safe Synthesizer works with it, its
-numbers are held as pandas `Int64` and `Float64`, as a CSV's are, and the synthetic data has the
-input's dtypes again where they hold the generated values. A column with a value outside its input
-dtype's range, such as `700` in an `int8` column, or with a blank in an `int64` column, stays
-`Int64` or `Float64`. Booleans are labels: a CSV's `yes`/`no`
-or `true`/`false` are text as written, and a DataFrame's boolean columns are text `True` and
-`False` while Safe Synthesizer works with them, and booleans again in the synthetic data. Its date columns are written as
-`2024-01-15`, or `2024-01-15 09:30:00` when they have times, wherever a step reads dates as
-text. Fractions of a second are kept to the microsecond; nanoseconds are dropped. To have every column typed by these rules, load it with `pd.read_csv(path, dtype=str)`.
-A pandas `category` column
-is converted to its base type while Safe Synthesizer works with it, and the synthetic data has
-it as `category` again.
+A DataFrame passed to `.with_data_source(df)` keeps its numeric, date and boolean columns. Only
+its text columns are read with the rules above. The synthetic data has the input's dtypes,
+including `category`. If a generated column has a blank or a value its dtype can't hold, it comes
+back as `Int64` or `Float64`. For example, an `int8` column that gets the value `700` comes back
+as `Int64`. To have every column typed by these rules, load it with
+`pd.read_csv(path, dtype=str)`. *Changes in #861.*
 
 ### Grouping and Ordering
 
