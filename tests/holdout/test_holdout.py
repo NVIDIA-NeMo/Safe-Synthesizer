@@ -193,9 +193,18 @@ def test_complains_when_holdout_is_too_small(df):
     assert str(excinfo.value) == f"{HOLDOUT_TOO_SMALL_ERROR}"
 
 
-def test_saved_config_random_state_reproduces_holdout_split(df):
-    # The SDK builder passes the data section in explicitly; its seed is drawn when it is validated.
-    config = SafeSynthesizerParameters(data=DataParameters())
+@pytest.mark.parametrize(
+    "config_factory",
+    [
+        # A config whose data section is left at its default, as a YAML file without one gives.
+        pytest.param(SafeSynthesizerParameters, id="default-data"),
+        # The SDK builder passes the data section in explicitly.
+        pytest.param(lambda: SafeSynthesizerParameters(data=DataParameters()), id="explicit-data"),
+    ],
+)
+def test_saved_config_random_state_reproduces_holdout_split(df, config_factory):
+    # The seed is drawn when the data section is validated.
+    config = config_factory()
     _, test = Holdout(config).train_test_split(df)
 
     # Autoconfig rebuilds the config before training saves it.

@@ -483,6 +483,17 @@ def test_with_config_patch_keeps_validator_and_factory_defaults_implicit():
     assert "time_series" not in sparse
 
 
+def test_with_config_patch_keeps_the_drawn_seed_of_a_default_data_section():
+    config = SafeSynthesizerParameters()
+
+    rebuilt = config.with_config_patch({}).with_config_patch({"privacy": {"dp_enabled": True}})
+
+    assert rebuilt.data.random_state == config.data.random_state
+    # Only the seed is carried: max_sequences_per_example is resolved again, to 1 under DP.
+    assert rebuilt.data.max_sequences_per_example == 1
+    assert "data" not in rebuilt.model_dump(exclude_unset=True)
+
+
 class _LeftParameters(Parameters):
     value: int = 1
 

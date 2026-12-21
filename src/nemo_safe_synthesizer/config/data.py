@@ -285,7 +285,8 @@ class DataParameters(Parameters):
 
         Recording it as set keeps it in ``model_dump(exclude_unset=True)``, so a config rebuilt
         from that dump, such as each autoconfig patch, and the saved config keep the seed the
-        holdout split used instead of drawing a new one.
+        holdout split used instead of drawing a new one. ``SafeSynthesizerParameters.with_config_patch``
+        also carries it when the ``data`` section itself was left at its default.
         """
         if self.random_state is None:
             self.random_state = random.randint(0, 1000000)
