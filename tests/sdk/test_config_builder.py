@@ -333,6 +333,26 @@ def test_with_data_columns_merges_into_the_current_settings_field_by_field():
     assert builder._user_column_settings == columns
 
 
+def test_with_data_checks_an_edit_merged_into_the_current_settings():
+    builder = ConfigBuilder().with_data(is_timeseries=True, order_training_examples_by="ts", random_state=42)
+
+    builder.with_data(timestamp_interval_seconds=120)
+    builder.with_data(order_training_examples_by="event_time")
+
+    data = builder._data_config
+    assert (data.is_timeseries, data.timestamp_interval_seconds) == (True, 120)
+    assert data.order_training_examples_by == "event_time"
+    assert data.group_training_examples_by is None
+    assert data.random_state == 42
+
+
+def test_with_data_rejects_an_edit_the_merged_settings_break():
+    builder = ConfigBuilder().with_data(is_timeseries=True, order_training_examples_by="ts")
+
+    with pytest.raises(ValidationError, match="requires group_training_examples_by"):
+        builder.with_data(is_timeseries=False)
+
+
 def test_a_changed_value_type_reads_the_csv_again_from_its_text(tmp_path):
     path = tmp_path / "codes.csv"
     path.write_text("code\n123\n456\n")

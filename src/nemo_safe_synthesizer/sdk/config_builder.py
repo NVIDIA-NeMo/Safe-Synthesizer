@@ -23,6 +23,7 @@ from ..config import (
 )
 from ..config.column_classification import ColumnClassificationParameters
 from ..config.columns import ColumnSettings, merge_column_settings
+from ..config.patch import CompiledConfigPatch
 from ..config.unknown_fields import (
     DEFAULT_UNKNOWN_FIELDS,
     UnknownFieldBehavior,
@@ -163,22 +164,34 @@ class ConfigBuilder:
         resolved, so a reviewed file, or an edit to one field, is used as it is, and the merged
         settings are what later column planning starts from.
 
+        The edit is checked merged into the current settings, so a call can change one field that
+        other fields constrain, such as ``timestamp_interval_seconds`` once time-series mode is on.
+
         Args:
             config: Data configuration object or raw mapping. Fields that neither it
                 nor ``kwargs`` set keep their current values.
-            **kwargs: Field-level overrides (e.g. ``holdout_size``).
+            **kwargs: Field-level overrides (e.g. ``holdout``).
 
         Returns:
             This builder instance with data processing settings applied.
         """
-        update = DataParameters.from_config_source(
-            config, unknown_field_behavior=self._effective_unknown_fields, **kwargs
-        )
-        if "columns" in update.model_fields_set:
-            columns = merge_column_settings(self._data_config.columns, update.columns)
-            update = update.model_copy(update={"columns": columns})
+        edit = DataParameters.config_patch(config, unknown_field_behavior=self._effective_unknown_fields, **kwargs)
+        values = edit.materialize()
+        columns = None
+        if "columns" in values:
+            # Only the columns are checked alone here, to merge them field by field.
+            given = DataParameters.model_validate({"columns": values["columns"]}).columns
+            columns = merge_column_settings(self._data_config.columns, given)
+            edit = CompiledConfigPatch.from_mapping(
+                DataParameters,
+                {**values, "columns": columns},
+                origin="with_data",
+                precedence=0,
+                unknown_fields="reject",
+            )
+        self._data_config = edit.apply(self._data_config)
+        if columns is not None:
             self._user_column_settings = columns
-        self._data_config = update.explicit_patch().apply(self._data_config)
         return self
 
     def with_train(self, config: TrainingHyperparams | RawConfig | None = None, **kwargs: object) -> Self:

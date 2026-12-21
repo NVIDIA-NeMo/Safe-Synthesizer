@@ -102,6 +102,20 @@ class Parameters(BaseModel, metaclass=ABCMeta):
     ) -> Self:
         """Normalize one sparse config source plus higher-precedence keyword values.
 
+        Validates :meth:`config_patch` on its own, so fields it leaves out take their defaults.
+        """
+        return cls.config_patch(source, unknown_field_behavior=unknown_field_behavior, **kwargs).apply()
+
+    @classmethod
+    def config_patch(
+        cls,
+        source: Self | Mapping[str, object] | None = None,
+        *,
+        unknown_field_behavior: UnknownFieldBehavior = "ignore",
+        **kwargs: object,
+    ) -> CompiledConfigPatch[Self]:
+        """Compile one sparse config source plus higher-precedence keyword values, without validating them.
+
         ``source`` may be ``None``, an instance of exactly ``cls``, or a raw
         mapping. Declared compatibility aliases are normalized for raw mappings
         and keyword overrides. ``unknown_field_behavior`` controls whether
@@ -143,7 +157,7 @@ class Parameters(BaseModel, metaclass=ABCMeta):
                 for name, value in kwargs.items()
             ),
         )
-        return source_patch.combine(overrides).apply()
+        return source_patch.combine(overrides)
 
     def _isparams(self):
         """Marker method used by ``__subclasshook__`` to identify ``Parameters`` subclasses."""
