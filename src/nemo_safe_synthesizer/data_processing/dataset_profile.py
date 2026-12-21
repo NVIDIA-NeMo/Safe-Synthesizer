@@ -670,7 +670,7 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return False
     if override is not None:
         return override
-    if column.input_dtype == "category":
+    if column.input_dtype in ("category", _BOOL_CATEGORY):
         return True
     if column.value_type == ValueType.EMPTY or entity_type in NEVER_CATEGORICAL_ENTITY_TYPES:
         return False

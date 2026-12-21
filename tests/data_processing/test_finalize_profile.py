@@ -134,6 +134,13 @@ class TestCategorical:
         _, profile = read_columns(df, from_text=False)
         assert finalize_profile(profile)["code"].categorical
 
+    def test_input_boolean_category_column_is_categorical(self):
+        # Two values in two filled rows fail the count rule, so only the input category keeps it categorical.
+        flags = pd.Series([True, False] + [None] * 98, dtype="category")
+        _, profile = read_columns(pd.DataFrame({"flag": flags}), from_text=False)
+        assert profile["flag"].input_dtype == "category[bool]"
+        assert finalize_profile(profile)["flag"].categorical
+
     def test_replaced_input_category_column_is_not_categorical(self):
         df = pd.DataFrame(
             {
