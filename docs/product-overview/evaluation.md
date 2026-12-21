@@ -46,39 +46,39 @@ SQS comprises five metrics:
 - Text Structure Similarity: compares sentence, word, and character counts across the two datasets
 - Text Semantic Similarity: determines whether the semantic meaning of the text is preserved after synthesis
 
-The first three metrics score numeric and categorical columns and make up a tabular score; the last two score text columns that aren't categorical, such as notes, names, and cities, and make up a text score. Overall SQS weights the two parts by the number of columns each part scored, so columns that no metric scores, such as IDs, add weight to neither. For example, with 2 categorical columns, 8 ID columns, and 2 free-text columns, each part gets half the weight. We show metrics with no applicable columns as N/A.
+The first three metrics score numeric and categorical columns and make up the tabular score. The last two score text columns and make up the text score. Overall SQS weights the two parts by how many columns each one scored. Columns that no metric scores, such as IDs, don't count. We show metrics with no applicable columns as N/A.
 
 ### Which Columns Are Scored
 
-Each column's value type (integer, decimal, date and time, text, or empty), entity type (what the column holds, such as `first_name`, `state`, `free_text`, or `other`), and categorical flag are decided once, before the data is split, and saved in the column profile. Generation and evaluation both read the profile, so the training and synthetic copies of a column are always treated alike. You can set any of these for a column in `data.columns`.
+Each column has a value type, an entity type, and a categorical flag. The value type is integer, decimal, date and time, text, or empty. The entity type says what the column holds, for example `first_name`, `state`, `free_text`, or `other`. The same settings apply to the training and synthetic data. You can set any of them in `data.columns`.
 
 - Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced. Otherwise, replaced columns, unique identifiers, free text, and empty columns never are. The time-series timestamp column never is. Generation uses only values seen in training, and the metrics compare how often each value appears.
 - Numeric: other whole-number and decimal columns. The metrics compare histograms.
-- Text: text columns that aren't categorical, such as notes, reviews, names, cities, and ZIP codes. The text metrics score them. For short values, such as names or ZIP codes, the scores check that the values look like the training values and spread across them the same way: a ZIP code column is checked for format and for how the codes spread across regions, not for whether each code exists.
+- Text: text columns that aren't categorical, for example notes, names, cities, and ZIP codes. The text metrics check that synthetic values look like the training values. They don't check that each value is real.
 
 A column's `evaluate_quality` flag says whether the quality metrics score it. Unless you set it in `data.columns`, it is false for:
 
 - empty columns, and JSON columns that aren't categorical;
-- identifier-like columns, whatever their value type: the entity types `unique_identifier`, `phone_number`, `national_id`, `credit_debit_card`, `api_key`, `ipv4`, `ipv6`, and `date_of_birth`;
+- identifier-like columns, which hold IDs, phone numbers, national IDs, card numbers, API keys, IP addresses, or dates of birth;
 - date and time columns that aren't categorical.
 
-It is true for every other column. Replacement plays no part: a replaced name, email, or address column is scored by the text metrics against the original training values, and replaced IDs and dates of birth are skipped by the identifier-like rule. In a test, fake names scored about as high as real names the model never saw. Set `evaluate_quality: false` on a column to leave it out.
+It is true for every other column. Replaced columns are scored too. Set `evaluate_quality: false` on a column to leave it out.
 
-Each metric scores these columns. Every quality metric (the first six) scores only columns whose `evaluate_quality` is true.
+The table shows which columns each metric scores. The first six are quality metrics. They score only columns whose `evaluate_quality` is true.
 
-| Metric | Scores | Skips |
-| :- | :- | :- |
-| Column Distribution Stability | Categorical columns, by each value's share, and other integer and decimal columns, by histogram | All others |
-| Column Correlation Stability | Categorical, integer, and decimal columns | All others |
-| Deep Structure Stability | Categorical, integer, and decimal columns; categorical columns are encoded by how often each value appears, and blank numbers are filled with the median | All others |
-| Text Structure Similarity | Text columns that aren't categorical | All others |
-| Text Semantic Similarity | Text columns that aren't categorical, when there is a holdout | All others |
-| Autocorrelation Similarity (time series) | Integer and decimal columns, or the columns in `evaluation.time_series.autocorrelation.value_columns` | The timestamp and group columns |
-| Membership Inference Protection | Every column | `evaluation.mia_excluded_columns` |
-| Attribute Inference Protection | Every column, identifiers included | None |
-| PII Replay | Columns whose entity type is PII (names, contact details, IDs, and dates of birth), whether or not they were replaced, and columns PII detection found PII in, such as free text | All others |
+| Metric | Scores |
+| :- | :- |
+| Column Distribution Stability | Categorical columns, by each value's share. Other integer and decimal columns, by histogram. |
+| Column Correlation Stability | Categorical, integer, and decimal columns |
+| Deep Structure Stability | Categorical, integer, and decimal columns |
+| Text Structure Similarity | Text columns that aren't categorical |
+| Text Semantic Similarity | Text columns that aren't categorical, when there is a holdout |
+| Autocorrelation Similarity (time series) | Integer and decimal columns, or the columns you list in `evaluation.time_series.autocorrelation.value_columns`. Never the timestamp or group column. |
+| Membership Inference Protection | Every column except those in `evaluation.mia_excluded_columns` |
+| Attribute Inference Protection | Every column, identifiers included |
+| PII Replay | Every PII column, replaced or not. Free text where PII detection found PII. |
 
-The report's Training Data table lists every column with its value type, entity type, whether it is categorical, the quality metrics that scored it, and the reason when none did. Training columns that column sampling (`evaluation.sqs_report_columns`) didn't pick are left out of the column table and the standard quality metrics, and named below the table. A training column the synthetic data lacks, which happens only when you pass DataFrames to evaluation directly, is scored as all blank, as in generated data whose records leave the column out.
+The report's Training Data table lists every column. For each one, it shows the value type, entity type, categorical flag, and the quality metrics that scored it. When no metric scored a column, it gives the reason. When the data has more columns than `evaluation.sqs_report_columns`, the report samples that many. The columns left out skip the table and the quality metrics, and are named below it.
 
 ### Column Correlation Stability
 
@@ -94,7 +94,7 @@ We compare the distributional distance between principal components from the tra
 
 ### Column Distribution Stability
 
-This score measures how closely each synthetic column's value distribution matches the corresponding training column using Jensen-Shannon Distance. Lower average JS Distance across columns yields a higher score. Blanks count as a value of their own, so a different share of blanks lowers the score. A synthetic column left entirely blank is scored too: it scores close to a training column that is almost all blank, and far from a full one.
+This score measures how closely each synthetic column's value distribution matches the corresponding training column using Jensen-Shannon Distance. Lower average JS Distance across columns yields a higher score. Blanks count as a value of their own, so a different share of blanks lowers the score. A synthetic column left all blank is scored the same way.
 
 ### Text Structure Similarity
 
@@ -102,7 +102,7 @@ This score measures how well the structure of synthetic text matches the trainin
 
 ### Text Semantic Similarity
 
-We assess how well the semantic meaning of synthetic text matches that of the training data using cosine similarity of sentence embeddings. To penalize replaying of the training text, we hold out a 5% test set from the input data prior to training the model. We do not report Text Semantic Similarity when there is no test set, and the report says so, or when sample sizes are too small. Text Structure Similarity still runs without a test set.
+We assess how well the semantic meaning of synthetic text matches that of the training data using cosine similarity of sentence embeddings. To penalize replaying of the training text, we hold out a 5% test set from the input data prior to training the model. We don't report Text Semantic Similarity when there is no test set or the samples are too small. When there is no test set, the report says so. Text Structure Similarity still runs without one.
 
 ## Data Privacy Score (DPS)
 
@@ -126,7 +126,7 @@ This score measures resistance to attribute inference attacks -- whether sensiti
 
 ### PII Replay
 
-PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every column whose entity type is PII, whether or not it was replaced, so a name column you keep with `replace: false` is checked too. Where PII detection scanned a column, it looks for the values detection found; otherwise it compares whole values, leaving out blanks. A free-text column that detection didn't scan isn't checked, because its whole values are notes, not PII.
+PII Replay counts the total and unique instances of personally identifiable information (PII) from your training data that show up in your synthetic data. Lower counts indicate higher privacy. It checks every PII column, whether or not it was replaced. A name column you keep with `replace: false` is checked too. It also checks free text where PII detection found PII.
 
 You should expect some PII replay, and it is often not a cause for concern. We typically see rarer entities (for example, full address, full name) replayed less frequently than common ones (for example, first name, U.S. state). To reduce replay, keep [PII replacement](pii_replacement.md) turned on; it is on by default.
 
@@ -146,7 +146,7 @@ Window Membership Inference Protection (wMIP) measures whether the synthetic dat
 
 ## Evaluation Reports
 
-Every Safe Synthesizer job automatically generates an HTML evaluation report saved to `generate/evaluation_report.html` inside the run directory (by default `./safe-synthesizer-artifacts/<config>---<dataset>/<run_name>/`). A machine-readable companion file, `generate/evaluation_metrics.json`, contains the same scores and timing data as structured JSON. A second one, `generate/evaluation_report_data.json`, holds everything the HTML report shows, and the HTML report is rendered from it: the overall scores, each metric's score with the values its charts are drawn from (binned distributions, correlation matrices, principal component projections, attack results, and time-series details), per-column statistics and scoring, and the PII replacement applied. Use it to present the results in your own interface; it is also available as `results.evaluation_report_data` in the SDK. When evaluation is skipped, none of the three files is written. When the report data can't be built, the HTML report and `evaluation_report_data.json` are not written, `results.evaluation_report_data` is `None`, and `evaluation_metrics.json` still has the scores. Distributions can include training category labels held by at least 5 training records, even in columns detected as PII, as in the HTML report's charts; but the lists of detected PII values and each column's full list of values are left out. Readers should accept a `schema_version` higher than the one they were written for. The report contains:
+Every Safe Synthesizer job automatically generates an HTML evaluation report saved to `generate/evaluation_report.html` inside the run directory (by default `./safe-synthesizer-artifacts/<config>---<dataset>/<run_name>/`). A machine-readable companion file, `generate/evaluation_metrics.json`, contains the same scores and timing data as structured JSON. A second file, `generate/evaluation_report_data.json`, holds everything the HTML report shows, and the HTML report is rendered from it. It has the overall scores, each metric's score and chart values, per-column statistics and scoring, and the PII replacement applied. Use it to present the results in your own interface; it is also available as `results.evaluation_report_data` in the SDK. When evaluation is skipped, none of the three files is written. When the report data can't be built, the HTML report and `evaluation_report_data.json` are not written, `results.evaluation_report_data` is `None`, and `evaluation_metrics.json` still has the scores. Distributions can include training category labels held by at least 5 training records, even in columns detected as PII, as in the HTML report's charts; but the lists of detected PII values and each column's full list of values are left out. Readers should accept a `schema_version` higher than the one they were written for. The report contains:
 
 - Overall SQS and DPS scores
 - Statistics describing the training and synthetic data

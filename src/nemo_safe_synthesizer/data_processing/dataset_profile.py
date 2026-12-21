@@ -736,7 +736,9 @@ def quality_skip_reason(column: ColumnProfile) -> str | None:
     columns (``holds_json``) that aren't categorical, identifier-like columns (see
     ``IDENTIFIER_ENTITY_TYPES``), and DATETIME columns, time-only ones included, that aren't
     categorical. Every other TEXT column is scored, by the text metrics when it isn't
-    categorical. Replacement plays no part: a replaced column is compared with the real training
+    categorical. For short values, such as names or ZIP codes, those metrics check that the
+    synthetic values look like the training values and spread across them alike, not that each
+    value exists. Replacement plays no part: a replaced column is compared with the real training
     values.
     """
     if column.value_type == ValueType.EMPTY:

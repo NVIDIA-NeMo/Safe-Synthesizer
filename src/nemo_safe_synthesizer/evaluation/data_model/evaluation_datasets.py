@@ -254,8 +254,9 @@ def with_training_columns(frame: pd.DataFrame, training: pd.DataFrame) -> pd.Dat
     """Return ``frame`` with every training column first, in training order, and its other columns after them.
 
     A training column ``frame`` lacks is all blank, in the training column's dtype, as generated data
-    holds a column its records leave out. Other columns, such as a timestamp column time-series
-    training added, are kept.
+    holds a column its records leave out. Generated data already holds every training column, so a
+    column is missing only from frames a caller passes to evaluation directly. Other columns, such
+    as a timestamp column time-series training added, are kept.
     """
     blanks = {
         name: pd.Series(index=frame.index, dtype=training[name].dtype)
