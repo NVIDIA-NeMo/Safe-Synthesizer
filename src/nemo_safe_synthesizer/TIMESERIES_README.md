@@ -301,7 +301,8 @@ TimeseriesBackend(VllmBackend)
 - Rows Past a Series' End: Rows generated after a series' end (the stop
   timestamp, or an accepted end marker or length cap) are discarded like the
   extra samples, whether they are valid or not. Rows rejected at or before the
-  stop still count as invalid. In fixed-interval mode a row exactly at the stop
+  stop still count as invalid; rows past it do not, even if rejected. In
+  fixed-interval mode a row exactly at the stop
   timestamp is kept, and a group also completes when its rows jump past the
   stop, as long as its accepted rows reach the last timestamp in range. If data
   actions reject a tentative flexible end marker, the rows after it are invalid

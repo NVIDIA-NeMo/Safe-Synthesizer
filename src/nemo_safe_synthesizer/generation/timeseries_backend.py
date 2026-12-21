@@ -232,7 +232,10 @@ class _ResponseOutcome(NamedTuple):
     """Whether a row that passed every check reached or passed the stop timestamp."""
 
     past_stop_record: ParsedRecord | None = None
-    """First row that passed every check and is strictly past the stop timestamp, if any."""
+    """First fixed-interval row strictly past the stop timestamp, found before data actions ran, if any.
+
+    It may have been rejected since. Rows from it onward are past the series' end.
+    """
 
 
 class GroupProcessingResult(Enum):
@@ -745,11 +748,28 @@ class TimeseriesBackend(VllmBackend):
             for response in batch._responses
         ]
         trimmed = [self._trim_flexible_timeseries_records(state, records) for records in candidates]
+        # Data actions clear ``parsed`` on rejected rows, so find each response's stop boundary first.
+        past_stop_records = [self._first_past_stop_record(records) for records in candidates]
         batches.postprocess_batch(batch, commit_history=False)
         return [
-            self._resolve_response_outcome(state, records, retained, accepted_row_stop)
-            for records, (retained, accepted_row_stop) in zip(candidates, trimmed, strict=True)
+            self._resolve_response_outcome(state, records, retained, accepted_row_stop, past_stop_record)
+            for records, (retained, accepted_row_stop), past_stop_record in zip(
+                candidates, trimmed, past_stop_records, strict=True
+            )
         ]
+
+    def _first_past_stop_record(self, records: list[ParsedRecord]) -> ParsedRecord | None:
+        """Return the first fixed-interval row strictly past the stop timestamp, if any."""
+        if self._flexible_timeseries:
+            return None
+        stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
+        if stop_seconds is None:
+            return None
+        for record in records:
+            seconds = self._parse_timestamp_seconds((record.parsed or {}).get(self._time_column))
+            if seconds is not None and seconds > stop_seconds:
+                return record
+        return None
 
     def _resolve_response_outcome(
         self,
@@ -757,6 +777,7 @@ class TimeseriesBackend(VllmBackend):
         candidates: list[ParsedRecord],
         retained: list[ParsedRecord],
         accepted_row_stop: tuple[str, ParsedRecord] | None,
+        past_stop_record: ParsedRecord | None = None,
     ) -> _ResponseOutcome:
         """Check one post-processed response and cut its accepted rows at the series' end.
 
@@ -772,6 +793,8 @@ class TimeseriesBackend(VllmBackend):
             retained: The structurally valid prefix kept by
                 ``_trim_flexible_timeseries_records``.
             accepted_row_stop: Tentative flexible stop found while trimming.
+            past_stop_record: First fixed-interval row past the stop timestamp,
+                found before data actions ran.
 
         Returns:
             The accepted rows, termination reason, and whether the stop timestamp was reached.
@@ -785,12 +808,10 @@ class TimeseriesBackend(VllmBackend):
             for record in candidates[len(retained) :]:
                 if record.is_valid:
                     record.invalidate(_FOLLOWS_INVALID_ROW_ERROR)
-        accepted, reached_stop, past_stop_record = self._split_at_stop_timestamp(accepted)
+        accepted, reached_stop = self._split_at_stop_timestamp(accepted)
         return _ResponseOutcome(accepted, termination_reason, reached_stop, past_stop_record)
 
-    def _split_at_stop_timestamp(
-        self, records: list[ParsedRecord]
-    ) -> tuple[list[ParsedRecord], bool, ParsedRecord | None]:
+    def _split_at_stop_timestamp(self, records: list[ParsedRecord]) -> tuple[list[ParsedRecord], bool]:
         """Cut accepted rows at the stop timestamp.
 
         A row exactly at the stop timestamp is kept; the first row past it and
@@ -800,20 +821,18 @@ class TimeseriesBackend(VllmBackend):
             records: Accepted rows in generation order.
 
         Returns:
-            The rows through the stop timestamp, whether any row reached or
-            passed it, and the first row strictly past it, if any.
+            The rows through the stop timestamp, and whether any row reached or passed it.
         """
         stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
         if stop_seconds is None:
-            return records, False, None
+            return records, False
         for index, record in enumerate(records):
             seconds = self._parse_timestamp_seconds((record.parsed or {}).get(self._time_column))
             if seconds is None or seconds < stop_seconds:
                 continue
-            if seconds == stop_seconds:
-                return records[: index + 1], True, None
-            return records[:index], True, record
-        return records, False, None
+            end = index + 1 if seconds == stop_seconds else index
+            return records[:end], True
+        return records, False
 
     def _select_response(self, outcomes: list[_ResponseOutcome]) -> int | None:
         """Choose which validated response continues the group.
@@ -1660,6 +1679,10 @@ class TimeseriesBackend(VllmBackend):
     ) -> GroupProcessingResult:
         """Keep one sample from a group's batch, update the group, and record the batch.
 
+        A sample with no accepted rows is kept only when it completes a group
+        whose earlier rows already reach the last in-range timestamp. Otherwise
+        no sample is kept, so every sample's errors count.
+
         Args:
             state: Active generation state for the group.
             batch: The group's batch of sampled responses.
@@ -1673,6 +1696,12 @@ class TimeseriesBackend(VllmBackend):
             self._check_chronological_for_group(batch, state)
         outcomes = self._evaluate_responses(state, batch, batches)
         selected_index = self._select_response(outcomes)
+        if (
+            selected_index is not None
+            and not outcomes[selected_index].accepted
+            and not self._covers_range_through_stop(state)
+        ):
+            selected_index = None
         outcome = _ResponseOutcome([], None) if selected_index is None else outcomes[selected_index]
         reached_end = outcome.termination_reason is not None or outcome.reached_stop
         self._retain_single_valid_response(
@@ -1722,8 +1751,8 @@ class TimeseriesBackend(VllmBackend):
 
         When ``selected_index`` is ``None``, no sample continues the group, so no
         response is discarded: every sample keeps its invalid records, and error
-        statistics show why all of them failed. Any row still valid is
-        invalidated, since none is retained.
+        statistics show why all of them failed. Any row still valid, such as a
+        row past the stop, is discarded rather than counted as an error.
 
         Args:
             batch: The batch to retain the response from.
@@ -1732,14 +1761,14 @@ class TimeseriesBackend(VllmBackend):
             accepted: The selected response's accepted rows, which are kept.
             reached_end: Whether the selected response reached the series' end
                 (an accepted end marker or length cap, or the stop timestamp).
-            past_stop_record: The selected response's first row that passed
-                every check and is strictly past the stop timestamp, if any.
+            past_stop_record: The selected response's first fixed-interval row
+                strictly past the stop timestamp, found before data actions ran,
+                if any.
         """
         if selected_index is None:
-            for response in batch._responses:
-                for record in response.records:
-                    if record.is_valid:
-                        record.invalidate(_TRIMMED_RESPONSE_ERROR)
+            for index, response in enumerate(batch._responses):
+                still_valid = [record for record in response.records if record.is_valid]
+                batch.discard_records(index, still_valid, _TRIMMED_RESPONSE_ERROR)
             return
 
         for index in range(batch.num_prompts):
@@ -1761,10 +1790,11 @@ class TimeseriesBackend(VllmBackend):
     ) -> int:
         """Position of the last row at or before the series' end.
 
-        When a valid row is strictly past the stop timestamp, the end is just
-        before it, so rows rejected at or before the stop still count as
-        invalid. Otherwise the series ends at its last accepted row: a row
-        exactly at the stop timestamp, or a flexible end marker or length cap.
+        When a row is strictly past the stop timestamp, the end is just before
+        it, whether or not data actions later rejected it, so rows rejected at
+        or before the stop still count as invalid and rows rejected past it do
+        not. Otherwise the series ends at its last accepted row: a row exactly
+        at the stop timestamp, or a flexible end marker or length cap.
         """
         positions = {id(record): index for index, record in enumerate(records)}
         if past_stop_record is not None and id(past_stop_record) in positions:

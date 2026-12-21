@@ -1052,17 +1052,16 @@ class TestKeptSampleStatistics:
         assert "discarded_sample_tokens" not in summary
 
     @pytest.mark.parametrize(
-        ("timestamps", "expected_kept", "expected_reached_stop", "expected_past_index"),
+        ("timestamps", "expected_kept", "expected_reached_stop"),
         [
             pytest.param(
                 ["2024-01-01 00:00:00", "not a time", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
                 3,
                 True,
-                None,
                 id="unparseable-row-before-stop-is-kept",
             ),
-            pytest.param(["2024-01-01 00:00:00", "not a time"], 2, False, None, id="stop-not-reached"),
-            pytest.param(["2024-01-01 02:00:00", "2024-01-01 03:00:00"], 0, True, 0, id="first-row-past-stop"),
+            pytest.param(["2024-01-01 00:00:00", "not a time"], 2, False, id="stop-not-reached"),
+            pytest.param(["2024-01-01 02:00:00", "2024-01-01 03:00:00"], 0, True, id="first-row-past-stop"),
         ],
     )
     def test_timeseries_backend_split_at_stop_keeps_rows_through_stop(
@@ -1073,18 +1072,16 @@ class TestKeptSampleStatistics:
         timestamps,
         expected_kept,
         expected_reached_stop,
-        expected_past_index,
     ):
         backend = _single_group_backend(
             timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp="2024-01-01 01:00:00"
         )
         records = [ParsedRecord(text=f"row{index}", parsed={"timestamp": ts}) for index, ts in enumerate(timestamps)]
 
-        kept, reached_stop, past_stop_record = backend._split_at_stop_timestamp(records)
+        kept, reached_stop = backend._split_at_stop_timestamp(records)
 
         assert kept == records[:expected_kept]
         assert reached_stop is expected_reached_stop
-        assert past_stop_record is (None if expected_past_index is None else records[expected_past_index])
 
     @pytest.mark.parametrize(
         ("samples", "expected_result", "expected_invalid_records"),
@@ -1173,6 +1170,13 @@ class TestKeptSampleStatistics:
                 GroupProcessingResult.IN_PROGRESS,
                 id="jump-past-stop-without-in-range-rows-does-not-complete",
             ),
+            pytest.param(
+                f'value":1}}\n{_row(1, 2)}{_row(2, 99)}{_row(3, 4)}',
+                "2024-01-01 01:30:00",
+                (2, 0),
+                GroupProcessingResult.COMPLETED,
+                id="rejected-row-past-stop-is-discarded",
+            ),
         ],
     )
     def test_timeseries_backend_only_rows_after_series_end_are_discarded(
@@ -1199,6 +1203,24 @@ class TestKeptSampleStatistics:
         assert (batch.num_valid_records, batch.num_invalid_records) == expected_counts
         assert result == expected_result
         assert state.completed is (expected_result == GroupProcessingResult.COMPLETED)
+
+    def test_timeseries_backend_samples_that_cannot_continue_keep_every_sample_error(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        backend = _single_group_backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp="2024-01-01 01:30:00"
+        )
+        state = backend._init_group_state("group_A")
+        batch = Batch(processor=backend.processor)
+        for index in range(2):
+            batch.process(index, f'{state.prompt_state.completion_prefix}value":99}}\n{_row(1, 99)}{_row(2, 3)}')
+
+        result = backend._process_group_batch(
+            state, batch, GenerationBatches(data_actions_fn=_reject_value(99)), invalid_fraction_threshold=0.8
+        )
+
+        assert result == GroupProcessingResult.IN_PROGRESS
+        assert (batch.num_prompts, batch.num_valid_records, batch.num_invalid_records) == (2, 0, 4)
 
     def test_timeseries_backend_deterministic_selection_keeps_response_that_jumped_past_stop(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
