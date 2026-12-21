@@ -421,7 +421,9 @@ LLM classification decides the entity type of every column you leave `auto`,
 proposes patterns, chooses dependencies, and maps values. *Changes in #866.* It runs whether PII
 replacement is on or off, and its settings are in the top-level
 `column_classification` section. It doesn't run when
-`column_classification.use_llm` is false or in a `--validate` run. With every
+`column_classification.use_llm` is false or in a `--validate` run. It also
+doesn't run when you rerun with a saved `column_settings.yaml`, because the file
+sets every field the LLM would decide. With every
 column's entity type set in `data.columns`, it classifies nothing but still
 proposes patterns, chooses dependencies and maps values for the replaced
 columns. By default, Safe Synthesizer starts
