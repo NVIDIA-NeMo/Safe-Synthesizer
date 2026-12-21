@@ -163,8 +163,9 @@ def resolve_column_settings(
 
     - ``entity_type``: LLM classification's answer, or else rule-based classification's.
     - ``pattern``: the profile's for a DATETIME, INTEGER or DECIMAL column; none for a TEXT
-      column, for which LLM classification later proposes one when the column is replaced and
-      its entity type takes a pattern (see ``pii_replacer.planning.resolver``).
+      column, for which the LLM later proposes one when the column is replaced, its entity type
+      takes a pattern and ``column_classification.use_llm`` is true (see
+      ``pii_replacer.planning.resolver``).
     - ``replace``: whether PII replacement replaces the entity type by default; never for the
       time-series timestamp column, the ordering column (``protected_columns``) or an EMPTY column.
       A replaced integer ID's ``pattern`` must be a digits-only mask, such as ``######``.

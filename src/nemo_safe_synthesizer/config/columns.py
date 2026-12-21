@@ -148,8 +148,9 @@ class ColumnSettings(NSSBaseModel):
         description=(
             "What the column means, such as full_name, unique_identifier, gender or free_text; other when no "
             "known meaning applies. auto lets rule-based and LLM classification decide. Setting it skips LLM "
-            "classification for this column, but its values can still reach the LLM, such as when PII "
-            "replacement maps them to sampler values; set column_classification.use_llm: false to start no LLM."
+            "classification for this column, but its values can still reach the LLM, such as when the LLM "
+            "proposes the pattern of a replaced column or PII replacement maps them to sampler values; set "
+            "column_classification.use_llm: false to start no LLM."
         ),
     )
     pattern: AutoStrL | str | None = Field(

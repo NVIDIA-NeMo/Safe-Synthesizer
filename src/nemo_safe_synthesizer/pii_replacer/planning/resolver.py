@@ -224,10 +224,10 @@ def resolve_columns(
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field.
-    3. The replacement plan is built once from those settings (``replacement_plan``). When LLM
-       classification ran, the LLM then proposes a pattern for each replaced TEXT column that
-       lacks one and takes one, repairs a proposal that doesn't fit the data, and, with PII
-       replacement on, selects the dependencies of the replaced columns whose ``depends_on`` is
+    3. The replacement plan is built once from those settings (``replacement_plan``). When the LLM
+       is allowed, even with every entity type set, the LLM then proposes a pattern for each
+       replaced TEXT column that lacks one and takes one, repairs a proposal that doesn't fit the
+       data, and, with PII replacement on, selects the dependencies of the replaced columns whose ``depends_on`` is
        ``auto``. The settings take the patterns and dependencies the plan ends with.
     4. With PII replacement on, the plan is checked against the data, the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
@@ -323,7 +323,7 @@ def resolve_columns(
             replacing=replacing,
         )
         plan = replacement_plan(settings)
-        if used_llm and (completion := _plan_completion(df, settings, user, plan, replacing=replacing)):
+        if llm_allowed and (completion := _plan_completion(df, settings, user, plan, replacing=replacing)):
             plan = (enhancer or llm()).complete_plan(completion)
             settings = _with_plan_patterns(settings, plan, completion.propose_patterns)
             if replacing:

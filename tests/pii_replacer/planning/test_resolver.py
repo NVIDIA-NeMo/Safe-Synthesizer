@@ -228,6 +228,40 @@ class TestResolveColumns:
         assert resolved.settings["name"].entity_type is EntityType.OTHER
         assert _targets(replacement_plan(resolved.settings)) == ["notes"]
 
+    def test_every_entity_type_set_still_proposes_patterns(self, fixture_patient_df: pd.DataFrame) -> None:
+        name_plan = PiiReplacementPlan(
+            columns_to_replace=[
+                PiiColumnPlan(column_name="name", entity_type=EntityType.FULL_NAME, pattern="{Last}, {First}")
+            ]
+        )
+        classifier = ScriptedClassifier(plan=name_plan)
+        columns = {column: {"entity_type": "other"} for column in fixture_patient_df.columns}
+        config = _config({**columns, "name": {"entity_type": "full_name"}})
+
+        resolved = resolve_columns(fixture_patient_df, _profile(fixture_patient_df), config, enhancer=classifier)
+
+        assert not resolved.used_llm
+        assert classifier.inputs == []
+        assert [completion.propose_patterns for completion in classifier.completions] == [frozenset({"name"})]
+        assert resolved.settings["name"].pattern == "{Last}, {First}"
+
+    def test_use_llm_false_proposes_nothing_for_set_entity_types(
+        self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
+    ) -> None:
+        config = _config({"name": {"entity_type": "full_name"}}, use_llm=False)
+
+        resolved = resolve_columns(
+            fixture_patient_df,
+            _profile(fixture_patient_df),
+            config,
+            enhancer=FailingClassifier(),
+            mapping_discoverer=FailingClassifier(),
+        )
+
+        assert fixture_fake_local_servers == []
+        assert resolved.settings["name"].replace is True
+        assert resolved.settings["name"].pattern is None
+
     def test_kept_columns_are_not_replacement_targets(self, fixture_patient_df: pd.DataFrame) -> None:
         classifier = ScriptedClassifier({"name": EntityType.FULL_NAME, "email": EntityType.EMAIL}, _EMAIL_PLAN)
         config = _config({"name": {"replace": False}})
@@ -272,6 +306,7 @@ class TestResolveColumns:
             dataframe,
             _profile(dataframe),
             config,
+            enhancer=ScriptedClassifier(),
             mapping_discoverer=mapper,
             sampler_value_catalog={**_GENDER_CATALOG, EntityType.ETHNIC_BACKGROUND: ("hispanic", "white")},
         )
@@ -289,7 +324,13 @@ class TestResolveColumns:
             replace_pii=None,
         )
 
-        resolved = resolve_columns(dataframe, _profile(dataframe), config, mapping_discoverer=FailingClassifier())
+        resolved = resolve_columns(
+            dataframe,
+            _profile(dataframe),
+            config,
+            enhancer=ScriptedClassifier(),
+            mapping_discoverer=FailingClassifier(),
+        )
 
         assert resolved.replace_pii is None
         assert {name: column.sampler_values for name, column in resolved.settings.items()} == {

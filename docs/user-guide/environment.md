@@ -202,8 +202,10 @@ application [sets in code](#set-inference-in-code):
   later be held out for evaluation.
 
 The run log states which case applies when classification starts. It runs
-whether PII replacement is on or off; set `column_classification.use_llm: false`
-to send nothing, or set every column's `entity_type` in `data.columns`.
+whether PII replacement is on or off. Only `column_classification.use_llm: false`
+sends nothing. Setting every column's `entity_type` in `data.columns` skips
+classification, but the LLM can still propose patterns, select dependencies and
+map values for the replaced columns.
 
 ```bash title="PII inference environment" hl_lines="1 2 3"
 export NSS_INFERENCE_ENDPOINT=https://integrate.api.nvidia.com/v1
