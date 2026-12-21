@@ -300,8 +300,10 @@ TimeseriesBackend(VllmBackend)
   maximum source-group length.
 - Rows Past a Series' End: Rows generated after a series' end (the stop
   timestamp, or an accepted end marker or length cap) are discarded like the
-  extra samples, whether they are valid or not. In fixed-interval mode a row exactly at the stop timestamp is
-  kept, and a group also completes when its rows jump past the stop. If data
+  extra samples, whether they are valid or not. Rows rejected at or before the
+  stop still count as invalid. In fixed-interval mode a row exactly at the stop
+  timestamp is kept, and a group also completes when its rows jump past the
+  stop, as long as its accepted rows reach the last timestamp in range. If data
   actions reject a tentative flexible end marker, the rows after it are invalid
   because the sequence did not end there.
 - Kept-Sample Statistics: Only the sample kept for each group counts toward
@@ -431,7 +433,7 @@ class GroupState:
 ### Stopping Conditions
 
 Per-Group Stopping:
-- Deterministic completion: A group completes when an accepted record reaches or passes `stop_timestamp`.
+- Deterministic completion: A group completes when an accepted record reaches or passes `stop_timestamp` and its accepted rows reach the last timestamp in range. If data actions reject the last in-range rows, the group keeps retrying instead of completing without them.
 - Flexible completion: A group completes on the first accepted
   `_is_last_row=true` row or when `_time_idx` reaches the dataset-level safety
   cap.

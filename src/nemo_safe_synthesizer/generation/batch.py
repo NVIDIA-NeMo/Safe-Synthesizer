@@ -51,7 +51,7 @@ def _group_error_messages(all_error_messages: list[str], common_error_string: st
     all_message_parts = set()
     for msg in all_error_messages:
         if common_error_string in msg:
-            all_message_parts.add(tuple(msg.split(common_error_string)))
+            all_message_parts.add(tuple(msg.split(common_error_string, 1)))
 
     # Group the invidivual parts
     grouped = defaultdict(list)
@@ -69,7 +69,8 @@ def _group_error_messages(all_error_messages: list[str], common_error_string: st
     updated_error_messages = []
     for msg in all_error_messages:
         if common_error_string in msg:
-            first, second = msg.split(common_error_string)
+            # Generated values can contain the shared string too, so split on its first occurrence only.
+            first, second = msg.split(common_error_string, 1)
             # If there's only one unique element after grouping, don't group
             if not is_grouped[second]:
                 updated_error_messages.append(msg[:100] + "..." if len(msg) > 100 else msg)

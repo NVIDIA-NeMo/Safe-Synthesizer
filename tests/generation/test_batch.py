@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from nemo_safe_synthesizer.data_processing.actions.utils import MetadataColumns
-from nemo_safe_synthesizer.generation.batch import Batch
+from nemo_safe_synthesizer.generation.batch import Batch, summarize_errors
 from nemo_safe_synthesizer.generation.processors import ParsedRecord, ParsedResponse
 from nemo_safe_synthesizer.generation.results import rejected_record_to_error
 
@@ -336,3 +336,15 @@ def test_batch_discard_records_removes_them_and_reports_their_tokens():
     assert (batch.num_valid_records, batch.num_invalid_records) == (1, 0)
     assert batch.total_discarded_sample_tokens == 20
     assert batch.total_non_record_tokens == 35 - 10 - 20
+
+
+def test_batch_summarize_errors_handles_repeated_shared_message_text():
+    """A generated value can repeat the shared validation text without breaking detailed grouping."""
+    errors = [
+        ("'x is not one of y' is not one of ['a', 'b']", "schema"),
+        ("'z' is not one of ['a', 'b']", "schema"),
+    ]
+
+    stats = summarize_errors(errors, detailed_errors=True)
+
+    assert stats["Percentage"].sum() == pytest.approx(1.0)

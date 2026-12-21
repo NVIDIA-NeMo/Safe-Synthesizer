@@ -1052,16 +1052,17 @@ class TestKeptSampleStatistics:
         assert "discarded_sample_tokens" not in summary
 
     @pytest.mark.parametrize(
-        ("timestamps", "expected_kept", "expected_reached_stop"),
+        ("timestamps", "expected_kept", "expected_reached_stop", "expected_past_index"),
         [
             pytest.param(
                 ["2024-01-01 00:00:00", "not a time", "2024-01-01 01:00:00", "2024-01-01 02:00:00"],
                 3,
                 True,
+                None,
                 id="unparseable-row-before-stop-is-kept",
             ),
-            pytest.param(["2024-01-01 00:00:00", "not a time"], 2, False, id="stop-not-reached"),
-            pytest.param(["2024-01-01 02:00:00", "2024-01-01 03:00:00"], 0, True, id="first-row-past-stop"),
+            pytest.param(["2024-01-01 00:00:00", "not a time"], 2, False, None, id="stop-not-reached"),
+            pytest.param(["2024-01-01 02:00:00", "2024-01-01 03:00:00"], 0, True, 0, id="first-row-past-stop"),
         ],
     )
     def test_timeseries_backend_split_at_stop_keeps_rows_through_stop(
@@ -1072,16 +1073,18 @@ class TestKeptSampleStatistics:
         timestamps,
         expected_kept,
         expected_reached_stop,
+        expected_past_index,
     ):
         backend = _single_group_backend(
             timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp="2024-01-01 01:00:00"
         )
         records = [ParsedRecord(text=f"row{index}", parsed={"timestamp": ts}) for index, ts in enumerate(timestamps)]
 
-        kept, reached_stop = backend._split_at_stop_timestamp(records)
+        kept, reached_stop, past_stop_record = backend._split_at_stop_timestamp(records)
 
         assert kept == records[:expected_kept]
         assert reached_stop is expected_reached_stop
+        assert past_stop_record is (None if expected_past_index is None else records[expected_past_index])
 
     @pytest.mark.parametrize(
         ("samples", "expected_result", "expected_invalid_records"),
@@ -1133,25 +1136,42 @@ class TestKeptSampleStatistics:
             assert backend._group_status(state) == "Failed"
 
     @pytest.mark.parametrize(
-        ("completion", "stop_timestamp", "expected_counts"),
+        ("completion", "stop_timestamp", "expected_counts", "expected_result"),
         [
             pytest.param(
                 f'value":1}}\n{_row(1, 2)}{_row(2, "bad")}',
                 "2024-01-01 01:00:00",
                 (2, 0),
+                GroupProcessingResult.COMPLETED,
                 id="invalid-row-after-stop-is-discarded",
             ),
             pytest.param(
                 f'value":1}}\n{_row(1, 2)}{_row(2, 99)}',
                 "2024-01-01 01:00:00",
                 (2, 0),
+                GroupProcessingResult.COMPLETED,
                 id="rejected-row-after-stop-is-discarded",
             ),
             pytest.param(
                 f'value":1}}\n{_row(1, "bad")}',
                 "2024-01-02 00:00:00",
                 (1, 1),
+                GroupProcessingResult.IN_PROGRESS,
                 id="invalid-row-before-end-still-counts",
+            ),
+            pytest.param(
+                f'value":1}}\n{_row(1, 99)}{_row(2, 3)}',
+                "2024-01-01 01:00:00",
+                (1, 1),
+                GroupProcessingResult.IN_PROGRESS,
+                id="rejected-row-at-stop-still-counts-and-blocks-completion",
+            ),
+            pytest.param(
+                f'value":99}}\n{_row(1, 99)}{_row(2, 3)}',
+                "2024-01-01 01:30:00",
+                (0, 2),
+                GroupProcessingResult.IN_PROGRESS,
+                id="jump-past-stop-without-in-range-rows-does-not-complete",
             ),
         ],
     )
@@ -1163,6 +1183,7 @@ class TestKeptSampleStatistics:
         completion,
         stop_timestamp,
         expected_counts,
+        expected_result,
     ):
         backend = _single_group_backend(
             timeseries_base_params, timeseries_model_metadata, mock_workdir, stop_timestamp=stop_timestamp
@@ -1171,17 +1192,28 @@ class TestKeptSampleStatistics:
         batch = Batch(processor=backend.processor)
         batch.process(0, f"{state.prompt_state.completion_prefix}{completion}")
 
-        backend._process_group_batch(
+        result = backend._process_group_batch(
             state, batch, GenerationBatches(data_actions_fn=_reject_value(99)), invalid_fraction_threshold=0.8
         )
 
         assert (batch.num_valid_records, batch.num_invalid_records) == expected_counts
+        assert result == expected_result
+        assert state.completed is (expected_result == GroupProcessingResult.COMPLETED)
 
     def test_timeseries_backend_deterministic_selection_keeps_response_that_jumped_past_stop(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir
     ):
         backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
         outcomes = [_ResponseOutcome([], None), _ResponseOutcome([], None, reached_stop=True)]
+
+        assert backend._select_response(outcomes) == 1
+
+    def test_timeseries_backend_deterministic_selection_prefers_reaching_stop_on_ties(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+        rows = [ParsedRecord(text="row0", parsed={"value": 0}), ParsedRecord(text="row1", parsed={"value": 1})]
+        outcomes = [_ResponseOutcome(rows, None), _ResponseOutcome(list(rows), None, reached_stop=True)]
 
         assert backend._select_response(outcomes) == 1
 
