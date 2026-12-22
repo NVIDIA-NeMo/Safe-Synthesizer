@@ -306,17 +306,11 @@ class TimeseriesBackend(VllmBackend):
           generated rows must have contiguous sequence indices. A final-row marker
           completes the group, while the largest source-group length provides a
           safety cap. Internal control columns are removed from final output.
-        - Single-Series Record Target: For ungrouped data, an explicit
-          ``config.generation.num_records`` also ends the series once at least that
-          many rows are accepted. Rows accepted in the same batch are kept, so it
-          can return slightly more. With ``"auto"``, the series ends only at the
-          time range, final-row marker, or length cap above.
-        - Grouped Record Target: For grouped data, an explicit ``num_records``
-          draws training groups in random order without replacement and stops
-          starting new groups once completed rows plus the expected rows of
-          groups in progress reach it. Groups in progress finish, so the output
-          can exceed the target by part of a group. With ``"auto"``, every group
-          is generated in training order.
+        - Record Target: An explicit ``config.generation.num_records`` also ends a
+          single ungrouped series once its accepted rows reach it, and for grouped
+          data decides how many randomly drawn groups to generate (see
+          ``_GroupAdmission``). Rows already accepted are kept, so the output can
+          slightly exceed it. With ``"auto"``, every group is generated in full.
         - Sliding Window: The backend maintains a window of recent records
           (controlled by ``_history_window_size``) that are included in each prompt
           to provide context for the LLM, ensuring generated records follow the
@@ -359,7 +353,7 @@ class TimeseriesBackend(VllmBackend):
             - Completion (success): A deterministic group completes at
               ``_stop_timestamp_value``. A flexible group completes at its
               final-row marker or source-derived record cap. A single series
-              also completes once its accepted rows reach ``_series_record_target``.
+              also completes once its accepted rows reach ``_target_records``.
             - Failure (low valid fraction or no progress): A group fails after
               ``config.generation.patience`` consecutive batches where either the
               invalid record fraction remains above the configured threshold or
@@ -395,8 +389,6 @@ class TimeseriesBackend(VllmBackend):
             consecutive timestamps. Used for chronological validation.
         _group_column (str): Column name used to group time-series data.
         _target_records (int | None): Explicit ``num_records``; ``None`` for ``"auto"``.
-        _series_record_target (int | None): Explicit ``num_records`` that ends a
-            single ungrouped series once reached; ``None`` for grouped data or ``"auto"``.
         _group_order_rng (random.Random): Shuffles the group order when
             ``_target_records`` is set.
         _group_ordinals (dict[TimeSeriesGroupValue, int]): Mapping of group IDs
@@ -433,7 +425,6 @@ class TimeseriesBackend(VllmBackend):
         self._group_column = settings.group_column
         num_records = config.generation.num_records
         self._target_records = None if num_records == AUTO_STR else num_records
-        self._series_record_target = self._target_records if self._group_column == PSEUDO_GROUP_COLUMN else None
         self._group_order_rng = random.Random()
         self._raw_generations_path = self.workdir.generate.path / "raw_generations.jsonl"
         self._flexible_metrics_path = self.workdir.generate.path / "flexible_timeseries_metrics.json"
@@ -844,7 +835,7 @@ class TimeseriesBackend(VllmBackend):
     ) -> _ResponseOutcome:
         """Check one post-processed response and cut its accepted rows at the series' end.
 
-        Rows generated after the series' end (an accepted flexible stop, the
+        Rows generated after the series' end (an accepted flexible stop, or the
         stop timestamp) are not accepted; ``_retain_single_valid_response``
         discards them. When data actions or post-processed checks reject a
         tentative flexible stop, the rows after it are invalidated, since the
@@ -882,8 +873,10 @@ class TimeseriesBackend(VllmBackend):
         Rows past the target are kept, as grouped generation keeps a group's
         rows past its target, so the series can end slightly above it.
         """
-        target = self._series_record_target
-        return target is not None and bool(records) and state.total_valid_records + len(records) >= target
+        target = self._target_records
+        if target is None or self._group_column != PSEUDO_GROUP_COLUMN or not records:
+            return False
+        return state.total_valid_records + len(records) >= target
 
     def _split_at_stop_timestamp(self, records: list[ParsedRecord]) -> tuple[list[ParsedRecord], bool]:
         """Cut accepted rows at the stop timestamp.
@@ -915,9 +908,10 @@ class TimeseriesBackend(VllmBackend):
         responses, so a tie never loses the stop. When no response has an
         accepted row, they keep the first response that jumped past the stop.
         Flexible groups keep the first response whose accepted rows end with the
-        final-row marker or reach the single-series ``num_records`` target, otherwise the
-        first response with any accepted row. Choosing the most rows in flexible mode would favor responses that
-        continue past the point where the group should end.
+        final-row marker or reach a single series' ``num_records``, otherwise the
+        first response with any accepted row. Choosing the most rows in flexible
+        mode would favor responses that continue past the point where the group
+        should end.
 
         Args:
             outcomes: Validated outcomes from ``_evaluate_responses``.
@@ -1418,7 +1412,7 @@ class TimeseriesBackend(VllmBackend):
             batch: The batch containing results for this group.
             accepted_records: Retained records that passed data actions.
             invalid_fraction_threshold: Threshold for invalid fraction.
-            termination_reason: Flexible or single-series record-cap stop reason, when detected.
+            termination_reason: Flexible or single-series ``num_records`` stop reason, when detected.
             reached_stop: Whether the kept sample reached or passed the stop
                 timestamp, including rows discarded past it. The group completes
                 only when its accepted rows also reach the last timestamp in
@@ -1655,8 +1649,9 @@ class TimeseriesBackend(VllmBackend):
         )
 
         while True:
+            completed_records = self._completed_group_records()
             while len(active_states) < max_groups_per_batch and admission.should_admit(
-                active_states, self._completed_group_records()
+                active_states, completed_records
             ):
                 state = self._init_group_state(admission.pop())
                 self._sequence_group_states[state.group_id] = state
@@ -1858,8 +1853,8 @@ class TimeseriesBackend(VllmBackend):
     ) -> int:
         """Position of the last row at or before the series' end.
 
-        That is just before ``past_stop_record``, the first row past the stop
-        timestamp even if data actions rejected it, or otherwise the last accepted row.
+        That is just before the first row past the stop timestamp, even if data
+        actions rejected it, or otherwise the last accepted row.
         """
         positions = {id(record): index for index, record in enumerate(records)}
         if past_stop_record is not None and id(past_stop_record) in positions:
@@ -1878,12 +1873,9 @@ class TimeseriesBackend(VllmBackend):
         accepted final-row marker or the maximum source-group length.
 
         Note:
-            An explicit ``config.generation.num_records`` is a target. A single
-            ungrouped series stops once its accepted rows reach it. For grouped
-            data, randomly drawn groups are generated in full until their rows
-            reach it. Rows already accepted are kept, so the output can slightly
-            exceed it. The status is ``COMPLETE`` when the target is
-            reached and ``INCOMPLETE`` otherwise. With ``"auto"``, every group is
+            An explicit ``config.generation.num_records`` sets the output size
+            (see Record Target in the class docstring), and the status is
+            ``COMPLETE`` when it is reached. With ``"auto"``, every group is
             generated and the status is ``COMPLETE`` only when every group
             finishes. Rows from failed groups are always discarded. Groups are
             the same as those seen during training in

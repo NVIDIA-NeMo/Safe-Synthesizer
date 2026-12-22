@@ -215,12 +215,10 @@ class GenerateParameters(Parameters, BaseModel):
         Field(
             title="num_records",
             description=(
-                "Number of records to generate. Must be positive. Supports 'auto', which generates "
-                f"{DEFAULT_NUM_RECORDS} records for tabular data and every training group's full sequence "
-                "for time series. For time series, an explicit value must not exceed the number of "
-                "training rows: a single series stops once its rows reach it, and for grouped data, "
-                "randomly chosen groups are generated in full until their rows reach it. Rows already "
-                "generated are kept, so the output can slightly exceed it."
+                "Number of records to generate. Must be positive. 'auto' generates "
+                f"{DEFAULT_NUM_RECORDS} records for tabular data and every training group in full for "
+                "time series. For time series, an explicit value must not exceed the number of training "
+                "rows, and the output can slightly exceed it because rows already generated are kept."
             ),
         ),
     ] = AUTO_STR

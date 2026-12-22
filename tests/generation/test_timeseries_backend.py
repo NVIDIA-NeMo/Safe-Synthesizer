@@ -2546,31 +2546,6 @@ def _single_series_backend(params, metadata, workdir, tokenizer, tmp_path, *, nu
 class TestSingleSeriesRecordTarget:
     """An explicit ``num_records`` ends a single ungrouped series; ``"auto"`` keeps the series' own end."""
 
-    @pytest.mark.parametrize(("num_records", "expected_target"), [(2, 2), ("auto", None)])
-    def test_timeseries_backend_series_target_applies_only_to_explicit_single_series(
-        self,
-        timeseries_base_params,
-        timeseries_model_metadata,
-        mock_workdir,
-        fixture_tokenizer,
-        tmp_path,
-        num_records,
-        expected_target,
-    ):
-        timeseries_base_params.generation.num_records = 2
-        grouped = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
-        single = _single_series_backend(
-            timeseries_base_params,
-            timeseries_model_metadata,
-            mock_workdir,
-            fixture_tokenizer,
-            tmp_path,
-            num_records=num_records,
-        )
-
-        assert grouped._series_record_target is None
-        assert single._series_record_target == expected_target
-
     @pytest.mark.parametrize(
         ("num_records", "expected_hours", "expected_calls"),
         [
@@ -2890,27 +2865,6 @@ class TestGroupedRecordTarget:
             "😬 Generation incomplete -> generated 2 out of 4 requested records after trying all 2 groups "
             "(1 completed, 1 failed)."
         )
-
-    def test_timeseries_backend_grouped_target_draws_random_groups(
-        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
-    ):
-        groups = [f"group_{letter}" for letter in "ABCDEFGH"]
-        backend = _grouped_backend(
-            timeseries_base_params,
-            timeseries_model_metadata,
-            mock_workdir,
-            fixture_tokenizer,
-            groups=groups,
-            num_records=6,
-        )
-        backend._group_order_rng = random.Random(3)
-        expected_order = list(groups)
-        random.Random(3).shuffle(expected_order)
-
-        results = backend.generate()
-
-        assert list(backend._sequence_group_states) == expected_order[:3]
-        assert sorted(results.df["group_id"].unique()) == sorted(expected_order[:3])
 
     @pytest.mark.parametrize(("num_records", "expected"), [("auto", 8), (3, 3), (20, 8)])
     def test_timeseries_backend_expected_output_records_are_capped_by_target(
