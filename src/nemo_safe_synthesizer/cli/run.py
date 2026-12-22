@@ -30,7 +30,6 @@ from .utils import (
     PathT,
     common_setup,
     data_source_extension,
-    fetch_data_source_for_replacement,
 )
 from .wandb_setup import publish_evaluation_report
 
@@ -347,7 +346,6 @@ def _run_validate_and_render(
     settings: CLISettings,
     workdir: Workdir,
     config: SafeSynthesizerParameters,
-    data: pd.DataFrame,
 ) -> None:
     """Run preflight in validate mode and render the resulting report.
 
@@ -378,6 +376,11 @@ def _run_validate_and_render(
     from ..preflight import get_registry
 
     if nss.preflight_report is not None:
+        import pandas as pd
+
+        # Preflight runs after the data source is loaded, so the builder holds it as a DataFrame.
+        data = nss._data_source
+        assert isinstance(data, pd.DataFrame)
         render_preflight_report(
             nss.preflight_report,
             registry=get_registry(),
@@ -494,7 +497,7 @@ def run(
             ).with_data_source(df)
 
             if validate:
-                _run_validate_and_render(nss, settings=settings, workdir=workdir, config=config, data=df)
+                _run_validate_and_render(nss, settings=settings, workdir=workdir, config=config)
                 return
 
             try:
@@ -527,21 +530,17 @@ def run_replace_pii(
     """Plan or apply PII replacement to the full input dataset."""
     _set_cli_deployment_type_default()
     settings = _settings_from_run_kwargs(kwargs)
-    run_logger, config, _, workdir = common_setup(
-        settings=settings,
-        phase="replace_pii",
-        skip_wandb=True,
-        load_data=False,
-    )
-
     try:
+        # A CSV source keeps its bytes, so the output's unchanged cells are parsed from the same read.
+        run_logger, config, data_source, workdir = common_setup(
+            settings=settings,
+            phase="replace_pii",
+            skip_wandb=True,
+        )
         with traced_user("SafeSynthesizer"):
             from ..sdk.library_builder import SafeSynthesizer
 
-            # A CSV source keeps its bytes, so the output's unchanged cells are parsed from the same read.
-            data_source = fetch_data_source_for_replacement(settings)
-            if data_source is None:
-                raise UserError("Input data is required to plan or apply PII replacement.")
+            assert data_source is not None
             config_output_path = workdir.run_dir / RESOLVED_CONFIG_FILENAME
             nss = SafeSynthesizer(
                 config=config,
@@ -618,7 +617,7 @@ def run_train(
             ).with_data_source(df)
 
             if validate:
-                _run_validate_and_render(nss, settings=settings, workdir=workdir, config=config, data=df)
+                _run_validate_and_render(nss, settings=settings, workdir=workdir, config=config)
                 return
 
             nss.process_data().train()

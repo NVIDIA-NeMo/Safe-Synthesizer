@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
@@ -33,69 +34,60 @@ INPUT_DATA_TOO_SMALL_ERROR = (
 logger = get_logger(__name__)
 
 DataFrameOptionalTuple = tuple[pd.DataFrame, pd.DataFrame | None]
+RowPositions = tuple[np.ndarray, np.ndarray | None]
 
 
-def naive_train_test_split(
-    input_df: pd.DataFrame, test_size: float | int, random_state: int | None = None
-) -> DataFrameOptionalTuple:
-    """Split the input dataframe into training and test sets with a random shuffle.
+def naive_train_test_split(n_rows: int, test_size: float | int, random_state: int | None = None) -> RowPositions:
+    """Pick random training and test rows out of ``n_rows`` rows.
 
-    Thin wrapper around ``sklearn.model_selection.train_test_split`` that
-    resets the index on both resulting dataframes.
+    Uses ``sklearn.model_selection.train_test_split`` on the row positions, which picks
+    the same rows in the same order as it would on a table of ``n_rows`` rows.
 
     Args:
-        input_df: Input dataframe to split.
+        n_rows: Number of rows to split.
         test_size: Number of rows (int) or fraction (float) to hold out.
         random_state: Seed for reproducibility.
 
     Returns:
-        Tuple of ``(training_df, test_df)``, or ``(training_df, None)`` if the
-        split produces no test set.
+        Tuple of ``(training_positions, test_positions)``, or ``(all_positions, None)``
+        when ``test_size`` is 0.
     """
+    positions = np.arange(n_rows)
     if test_size == 0:
-        return input_df.reset_index(drop=True), None
-
-    training_df, test_df = train_test_split(input_df, test_size=test_size, random_state=random_state)
-    if test_df is None:
-        return training_df, None
-    else:
-        return training_df.reset_index(drop=True), test_df.reset_index(drop=True)
+        return positions, None
+    training, test = train_test_split(positions, test_size=test_size, random_state=random_state)
+    return training, test
 
 
 def grouped_train_test_split(
-    input_df: pd.DataFrame,
-    test_size: float,
-    group_by: str,
-    random_state: int | None = None,
-    setting: str = "data.holdout",
-) -> DataFrameOptionalTuple:
-    """Split the input dataframe so that all rows sharing a group stay in the same fold.
+    groups: pd.Series, test_size: float, random_state: int | None = None, setting: str = "data.holdout"
+) -> RowPositions:
+    """Pick training and test rows so that all rows sharing a group stay on the same side.
 
     ``GroupShuffleSplit`` holds out ``test_size`` of the groups, rounded up to
     whole groups. Of 20 candidate splits, the one whose row count is closest to
     ``test_size`` of the rows is kept, which matters when groups differ in size.
 
     Args:
-        input_df: Input dataframe to split.
+        groups: The group column, one value per row; its name is the column name.
         test_size: Fraction of groups to hold out, in ``(0, 1)``.
-        group_by: Column name whose values define the groups.
         random_state: Seed for reproducibility.
         setting: Config setting that ``test_size`` comes from, named in error messages.
 
     Returns:
-        Tuple of ``(training_df, test_df)``, or ``(input_df, None)`` if no valid
-        grouped split could be produced.
+        Tuple of ``(training_positions, test_positions)``, or ``(all_positions, None)``
+        if no valid grouped split could be produced.
 
     Raises:
-        ParameterError: If ``test_size`` is not in ``(0, 1)``, if it would
-            leave no group for training, or if the ``group_by`` column is not
-            present in ``df``.
-        DataError: If the ``group_by`` column contains missing values.
+        ParameterError: If ``test_size`` is not in ``(0, 1)`` or would leave no
+            group for training.
+        DataError: If ``groups`` contains missing values.
     """
     if not 0 < test_size < 1:
         raise ParameterError(f"{setting} must be a fraction in (0, 1) to split grouped data, got {test_size}.")
-    check_groupby_column(input_df, group_by)
-    n_groups = input_df[group_by].nunique()
+    group_by = str(groups.name)
+    check_groupby_column(groups.to_frame(name=group_by), group_by)
+    n_groups = groups.nunique()
     # GroupShuffleSplit rounds the test groups up and trains on the rest.
     if n_groups - math.ceil(test_size * n_groups) < 1:
         raise ParameterError(
@@ -104,20 +96,15 @@ def grouped_train_test_split(
         )
 
     splitter = GroupShuffleSplit(test_size=test_size, n_splits=20, random_state=random_state)
-    split = splitter.split(input_df, groups=input_df[group_by])
-    training_df, test_df = pd.DataFrame(), pd.DataFrame()
-    aim_num_records = round(len(input_df) * test_size)
-    for train_idx, test_idx in split:
-        if len(training_df) == 0:
-            training_df = input_df.iloc[train_idx]
-            test_df = input_df.iloc[test_idx]
-        elif abs(len(test_df) - aim_num_records) > abs(len(input_df.iloc[test_idx]) - aim_num_records):
-            training_df = input_df.iloc[train_idx]
-            test_df = input_df.iloc[test_idx]
-    if len(test_df) == 0:
+    aim_num_records = round(len(groups) * test_size)
+    best: tuple[np.ndarray, np.ndarray] | None = None
+    for train_idx, test_idx in splitter.split(np.zeros(len(groups)), groups=groups):
+        if best is None or abs(len(best[1]) - aim_num_records) > abs(len(test_idx) - aim_num_records):
+            best = (train_idx, test_idx)
+    if best is None or len(best[1]) == 0:
         logger.info("Failed to do grouped train/test split. Proceeding with original dataframe.")
-        return input_df, None
-    return training_df.reset_index(drop=True), test_df.reset_index(drop=True)
+        return np.arange(len(groups)), None
+    return best
 
 
 class Holdout:
@@ -178,20 +165,17 @@ class Holdout:
         check_groupby_column(input_df, self.group_by)
 
         if self.group_by:
-            training_df, test_df = grouped_train_test_split(
-                input_df=input_df,
-                test_size=holdout,
-                group_by=self.group_by,
-                random_state=self.random_state,
+            training, test = grouped_train_test_split(
+                input_df[self.group_by], test_size=holdout, random_state=self.random_state
             )
         else:
             holdout_rows = int(len(input_df) * holdout)
             if holdout_rows < MIN_HOLDOUT:
                 raise ValueError(HOLDOUT_TOO_SMALL_ERROR)
-            training_df, test_df = naive_train_test_split(
-                input_df=input_df,
-                test_size=holdout_rows,
-                random_state=self.random_state,
+            training, test = naive_train_test_split(
+                len(input_df), test_size=holdout_rows, random_state=self.random_state
             )
 
+        training_df = input_df.iloc[training].reset_index(drop=True)
+        test_df = None if test is None else input_df.iloc[test].reset_index(drop=True)
         return (training_df, test_df)

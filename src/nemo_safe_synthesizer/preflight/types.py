@@ -61,6 +61,7 @@ import pandas as pd
 if TYPE_CHECKING:
     from ..config.inference_environment import InferenceEnvironment
     from ..config.parameters import SafeSynthesizerParameters
+    from ..data_processing.dataset_profile import DatasetProfile
     from ..llm.metadata import ModelMetadata
 
 __all__ = [
@@ -187,6 +188,11 @@ class PreflightContext:
     data: pd.DataFrame
     config: SafeSynthesizerParameters
     metadata: ModelMetadata
+    dataset_profile: DatasetProfile
+    """The job's dataset profile, made from the full input at load.
+
+    The token budget check writes dates with its patterns, as training does.
+    """
     inference: InferenceEnvironment | None = None
     """PII planning inference settings passed in code, which replace the ``NSS_INFERENCE_*`` variables."""
 
@@ -217,6 +223,8 @@ class DataFrameView:
 
     config: SafeSynthesizerParameters
     data: pd.DataFrame
+    dataset_profile: DatasetProfile
+    """The dataset profile made at load, as in ``PreflightContext.dataset_profile``."""
 
 
 @dataclass(frozen=True)
@@ -231,3 +239,5 @@ class MetadataView:
     config: SafeSynthesizerParameters
     data: pd.DataFrame
     metadata: ModelMetadata
+    dataset_profile: DatasetProfile
+    """The dataset profile made at load, as in ``PreflightContext.dataset_profile``."""

@@ -499,8 +499,40 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- CSV path (SDK): `.with_data_source("data.csv")` -- loaded via `pd.read_csv`; for non-CSV formats, load into a DataFrame first
+- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
+
+### Column types
+
+When it loads the data, Safe Synthesizer gives each column one of these value types:
+
+| Value type | Values |
+| ---------- | ------ |
+| empty | Every value is missing. |
+| integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
+| decimal | Plain decimal numbers with at most 15 significant digits. Values are written back with the column's most decimal places. For example, `12.5` in a column with `12.50` is written back as `12.50`. |
+| datetime | Dates, date-times or times of day in one format, such as `2024-01-15`, `1/2/1980` or `11:25:00`. Each value must be written back exactly as it appeared. |
+| text | Anything else, such as names, free text and ZIP codes like `02054`. Lists and dicts from JSONL or Parquet become JSON text, such as `["a","b"]`. The synthetic data has them as text. |
+
+Values from a CSV are written back as they appeared. For example, `02054` stays `02054`, and
+an integer column with blanks is not written as `12345.0`. Empty cells count as missing. So do
+the strings `pd.read_csv` treats as missing, such as `N/A`, `NA`, `None` and `nan`. Spaces
+around a number or date are ignored, so a file written with `, ` between fields reads correctly.
+
+A date such as `01/02/2024` can be read day first or month first. If every value in a column
+could be either, the column stays text. To read it as dates, set `data.locale`: `en_US` reads
+month first and `de_DE` day first. *Changes in #861.* If a column's dates have different UTC
+offsets, it also stays text.
+
+PII replacement never changes a column's type. A date column stays a date column and keeps its
+format. An integer column's replacement pattern must write integers, such as `######`.
+
+A DataFrame passed to `.with_data_source(df)` keeps its numeric, date and boolean columns. Only
+its text columns are read with the rules above. The synthetic data has the input's dtypes,
+including `category`. If a generated column has a blank or a value its dtype can't hold, it comes
+back as `Int64` or `Float64`. For example, an `int8` column that gets the value `700` comes back
+as `Int64`. To have every column typed by these rules, load it with
+`pd.read_csv(path, dtype=str)`. *Changes in #861.*
 
 ### Grouping and Ordering
 
@@ -1164,10 +1196,9 @@ safe-synthesizer run --config config.yaml --data-source data.csv --run-path ./my
 │   ├── evaluation_report_data.json  # evaluation results as JSON
 │   └── evaluation_metrics.json      # machine-readable metrics
 ├── dataset/
-│   ├── training.csv
-│   ├── test.csv
-│   ├── validation.csv               # when training.validation_ratio > 0
-│   └── transformed_training.csv     # when PII replacement transforms the data
+│   ├── training.parquet
+│   ├── test.parquet
+│   └── transformed_training.parquet # when PII replacement transforms the data
 └── logs/
     └── <phase>.jsonl                # e.g. end_to_end.jsonl or train.jsonl
 ```

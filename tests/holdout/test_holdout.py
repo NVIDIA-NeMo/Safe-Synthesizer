@@ -85,10 +85,23 @@ def test_zero_holdout(df):
     assert test is None
 
 
-def test_naive_train_test_split_zero_int_test_size(df):
-    train, test = naive_train_test_split(input_df=df, test_size=0)
-    assert len(train) == 200
+def test_naive_train_test_split_zero_int_test_size():
+    train, test = naive_train_test_split(200, test_size=0)
+    assert train.tolist() == list(range(200))
     assert test is None
+
+
+def test_split_helpers_pick_the_same_rows_as_splitting_the_frame():
+    """Pin the rows and their order that splitting the whole frame picked, so seeded runs keep their split."""
+    groups = pd.Series([i // 2 for i in range(20)], name="g")
+
+    train, test = naive_train_test_split(20, test_size=5, random_state=7)
+    assert train.tolist() == [0, 18, 6, 13, 19, 10, 14, 8, 16, 9, 12, 7, 3, 4, 15]
+    assert test is not None and test.tolist() == [1, 17, 2, 5, 11]
+
+    train, test = grouped_train_test_split(groups, test_size=0.3, random_state=3)
+    assert train.tolist() == [0, 1, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18, 19]
+    assert test is not None and test.tolist() == [2, 3, 8, 9, 10, 11]
 
 
 def test_does_group_by_holdout(df):
@@ -131,22 +144,22 @@ def test_group_by_holdout_holds_out_the_requested_fraction_of_groups(
 @pytest.mark.parametrize("test_size", [0, 1, 20])
 def test_grouped_train_test_split_requires_a_fraction(df, test_size):
     with pytest.raises(ParameterError, match="fraction"):
-        grouped_train_test_split(df, test_size=test_size, group_by="big_cat")
+        grouped_train_test_split(df["big_cat"], test_size=test_size)
 
 
 @pytest.mark.parametrize(("n_groups", "test_size"), [(1, 0.05), (2, 0.95), (10, 0.95)])
 def test_grouped_train_test_split_rejects_a_fraction_that_leaves_no_training_group(n_groups, test_size):
     data = pd.DataFrame({"group": np.repeat(np.arange(n_groups), 20), "value": np.arange(n_groups * 20)})
     with pytest.raises(ParameterError, match="leaves no group for training"):
-        grouped_train_test_split(data, test_size=test_size, group_by="group")
+        grouped_train_test_split(data["group"], test_size=test_size)
 
 
 def test_grouped_train_test_split_names_the_setting_in_errors():
     data = pd.DataFrame({"group": np.zeros(20), "value": np.arange(20)})
     with pytest.raises(ParameterError, match=r"^data\.holdout of 0\.05 holds out all 1 groups"):
-        grouped_train_test_split(data, test_size=0.05, group_by="group")
+        grouped_train_test_split(data["group"], test_size=0.05)
     with pytest.raises(ParameterError, match=r"^training\.validation_ratio of 0\.1 holds out all 1 groups"):
-        grouped_train_test_split(data, test_size=0.1, group_by="group", setting="training.validation_ratio")
+        grouped_train_test_split(data["group"], test_size=0.1, setting="training.validation_ratio")
 
 
 def test_raises_on_group_by_holdout_with_bad_column(df):

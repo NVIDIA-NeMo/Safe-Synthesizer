@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing_extensions import override
 
+from ...data_processing.dataset_profile import datetimes_to_text
 from ..base import IssueCollector, MetadataCheck
 from ..types import MetadataView
 from ._helpers import check_group_budget, check_sampled_record_budget, check_schema_prompt_budget
@@ -47,8 +48,9 @@ class TokenBudgetCheck(MetadataCheck):
 
     @override
     def check(self, ctx: MetadataView, collector: IssueCollector) -> None:
-        data = ctx.data
         config = ctx.config
+        # Measure dates as training writes them, with their patterns, not as datetimes.
+        data = datetimes_to_text(ctx.data, ctx.dataset_profile)
         metadata = ctx.metadata
         if metadata.tokenizer is None:
             collector.warning(

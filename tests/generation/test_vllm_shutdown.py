@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.generation import vllm_backend as vllm_backend_mod
 from nemo_safe_synthesizer.generation.vllm_backend import VllmBackend
 
@@ -44,8 +45,15 @@ def backend(_mock_vllm_cleanup, fixture_session_cache_dir):
     mock_workdir.schema_file.parent.mkdir(parents=True, exist_ok=True)
     mock_workdir.schema_file.write_text('{"properties": {"col_a": {"type": "string"}}}')
     mock_workdir.adapter_path = None
+    # No saved training split, so no saved dataset profile.
+    mock_workdir.source_dataset.training = fixture_session_cache_dir / "no_training.parquet"
 
-    return VllmBackend(config=mock_config, model_metadata=mock_metadata, workdir=mock_workdir)
+    return VllmBackend(
+        config=mock_config,
+        model_metadata=mock_metadata,
+        workdir=mock_workdir,
+        dataset_profile=DatasetProfile(columns=[]),
+    )
 
 
 class TestTeardownIdempotency:

@@ -65,7 +65,8 @@ class TimeSeriesParameters(Parameters):
                 "(e.g., '%Y-%m-%d %H:%M:%S', '%m/%d/%Y'), or "
                 "(2) 'elapsed_seconds' for numeric (int/float) timestamps representing seconds "
                 "as an increasing counter (e.g., 0, 60, 120 for 1-minute intervals). "
-                "If not provided, the format will be inferred from the data."
+                "If not provided, the format value type detection found at load is used; a timestamp column it "
+                "didn't read as dates needs one."
             ),
         ),
     ] = None

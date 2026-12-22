@@ -513,12 +513,11 @@ check of its own.
 | `preflight.check_crash` | error | (crashing check) | A check raised an unexpected exception; the issue's `check` field names the crashing check and other checks continued running |
 | `column_not_found` | error | `columns.groupby` / `columns.orderby` / `columns.mia_excluded` | Required column missing from dataset, or input DataFrame uses unsupported MultiIndex columns |
 | `column_nulls` | error | `columns.groupby` / `columns.orderby` | Required column contains null values |
-| `duplicate_columns` | error | `timeseries.shape` | Duplicate column names; rename or remove them |
 | `pseudo_column_collision` | error | `columns.pseudo` | Dataset contains reserved internal column name, or input DataFrame uses unsupported MultiIndex columns |
 | `constant_column` | warning | `columns.constant` | Column has only one unique value |
 | `timestamp_not_found` | error | `timeseries.timestamp` | Timestamp column missing, or input DataFrame uses unsupported MultiIndex columns |
 | `timestamp_nulls` | error | `timeseries.timestamp` | Timestamp column has nulls |
-| `timestamp_format_mismatch` | error | `timeseries.shape` | Timestamp format could not be inferred or the configured format does not match the timestamp values |
+| `timestamp_format_mismatch` | error | `timeseries.shape` | The timestamp values don't share one date format, or don't match the configured format. *Changes in #861.* |
 | `timestamp_parse_failed` | error | `timeseries.shape` | One or more timestamp values could not be parsed with the inferred or configured timestamp format |
 | `timestamp_elapsed_non_numeric` | error | `timeseries.shape` | `timestamp_format='elapsed_seconds'` was configured for a non-numeric timestamp column |
 | `timestamp_elapsed_invalid` | error | `timeseries.shape` | `timestamp_format='elapsed_seconds'` was configured for boolean or infinite timestamp values |

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -59,21 +59,6 @@ def compute_max_new_tokens(
     ``max_seq_length - len(schema_prompt_ids) - 2 * NUM_SPECIAL_TOKENS``.
     """
     return max_seq_length - len(schema_prompt_ids) - 2 * NUM_SPECIAL_TOKENS
-
-
-def tokenize_record(row: pd.Series, tokenizer: Any) -> list[int]:
-    """Tokenize a single record using the same JSONL serialization as the assembler.
-
-    Args:
-        row: A single DataFrame row.
-        tokenizer: HuggingFace tokenizer instance.
-
-    Returns:
-        Token IDs for the record (no special tokens).
-    """
-    jsonl = records_to_jsonl(pd.DataFrame([row.to_dict()]))
-    record_text = extract_records_from_jsonl_string(jsonl)[0]
-    return tokenizer.encode(record_text + "\n", add_special_tokens=False)
 
 
 def tokenize_records(

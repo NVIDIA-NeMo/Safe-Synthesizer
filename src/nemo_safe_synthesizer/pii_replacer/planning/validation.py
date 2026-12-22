@@ -20,6 +20,7 @@ from ...config.replace_pii import (
     PiiReplacementPlan,
 )
 from ...config.time_series import TimeSeriesParameters
+from ...data_processing.actions.dates import strftime_extra, strptime_extra
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
 from ..replacement.collisions import all_distinct
@@ -61,8 +62,8 @@ def _strftime_pattern_error(pattern: str) -> str | None:
     try:
         # Use an aware probe so timezone directives such as ``%z`` and ``%Z``
         # render values that can be parsed back with the same format.
-        rendered = datetime(2001, 2, 3, 4, 5, 6, tzinfo=timezone.utc).strftime(pattern)
-        datetime.strptime(rendered, pattern)
+        rendered = strftime_extra(datetime(2001, 2, 3, 4, 5, 6, tzinfo=timezone.utc), pattern)
+        strptime_extra(rendered, pattern)
     # strptime compiles the format to a regex; a repeated directive such as
     # "%d %d" fails that compile with re.error rather than ValueError.
     except (ValueError, re.error) as exc:
@@ -231,7 +232,7 @@ def _iter_pattern_issues(
 
 def _parses_datetime(value: str, pattern: str) -> bool:
     try:
-        datetime.strptime(value, pattern)
+        strptime_extra(value, pattern)
     except (ValueError, re.error):
         return False
     return True

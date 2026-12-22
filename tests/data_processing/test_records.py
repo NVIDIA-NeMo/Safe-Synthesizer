@@ -19,8 +19,7 @@ from nemo_safe_synthesizer.data_processing.record_utils import (
     extract_and_validate_timeseries_records,
     extract_groups_from_jsonl_string,
     extract_records_from_jsonl_string,
-    is_safe_for_float_conversion,
-    normalize_dataframe,
+    records_to_dataframe,
 )
 from nemo_safe_synthesizer.data_processing.records.json_record import flatten
 from nemo_safe_synthesizer.data_processing.records.json_types import is_json_object, is_json_value
@@ -55,30 +54,6 @@ def test_json_type_guards_reject_non_finite_numbers(value: str):
     response = extract_and_validate_records('{"value": ' + value + "}", {"type": "object"})
     assert response.valid_records == []
     assert response.errors == [("Object contains a value that is not valid JSON", "Invalid JSON value")]
-
-
-def test_is_safe_for_float_conversion():
-    # Test with safe values
-    assert is_safe_for_float_conversion(100) is True
-    assert is_safe_for_float_conversion(100.0) is True
-    assert is_safe_for_float_conversion(-100) is True
-    assert is_safe_for_float_conversion(0) is True
-
-    # Test with values at the edge of float64
-    max_safe = sys.float_info.max
-    assert is_safe_for_float_conversion(max_safe) is True
-    assert is_safe_for_float_conversion(-max_safe) is True
-
-    # Test with unsafe values
-    unsafe_value = 10**309  # This is way beyond float64's capacity
-    assert is_safe_for_float_conversion(unsafe_value) is False
-    assert is_safe_for_float_conversion(-unsafe_value) is False
-
-    # Test with non-numeric values
-    assert is_safe_for_float_conversion("100") is True  # strings are considered safe
-    assert is_safe_for_float_conversion(None) is True
-    assert is_safe_for_float_conversion([]) is True
-    assert is_safe_for_float_conversion({}) is True
 
 
 def test_check_record_for_large_numbers():
@@ -143,7 +118,7 @@ def test_extract_and_validate_records_with_invalid_records_with_large_numbers(
     assert len(result.invalid_records) == 1
     assert len(result.errors) == 1
     assert len(result.errors[0]) == 2
-    assert "is too large to convert to float64" in result.errors[0][0]
+    assert "is too large to store as a 64-bit integer" in result.errors[0][0]
     assert result.errors[0][1] == "Float Conversion"
 
 
@@ -255,7 +230,7 @@ def _run_csv_writer(df: pd.DataFrame):
     df.to_csv(output, index=False)
 
 
-def test_normalize_dataframe_invalid_unicode():
+def test_records_to_dataframe_invalid_unicode():
     # LLMs will sometimes produce invalid unicode or surrogates, we want to make
     # sure we don't crash in these situations. Our approach is just to drop the
     # bad unicode.
@@ -264,15 +239,13 @@ def test_normalize_dataframe_invalid_unicode():
     )
     expected_clean_text = "text with valid unicode literals like 😀, !, € and invalid ones like this, "
     text_in_json_str = f'{{"some_key": "{text}"}}'
-    stub_df = pd.DataFrame(
-        [
-            dict(text="just some stream of text", label=np.nan),
-            dict(text=text, label="good"),
-            dict(text=text_in_json_str, label="average"),
-        ]
-    )
+    records = [
+        dict(text="just some stream of text", label=np.nan),
+        dict(text=text, label="good"),
+        dict(text=text_in_json_str, label="average"),
+    ]
 
-    normalized_df = normalize_dataframe(stub_df)
+    normalized_df = records_to_dataframe(records)
     assert math.isnan(normalized_df.iloc[0]["label"])
     assert normalized_df.iloc[0]["text"] == "just some stream of text"
     assert normalized_df.iloc[1]["label"] == "good"
@@ -283,7 +256,7 @@ def test_normalize_dataframe_invalid_unicode():
     _run_csv_writer(normalized_df)
 
 
-def test_normalize_dataframe_invalid_unicode_pandas_na():
+def test_records_to_dataframe_invalid_unicode_pandas_na():
     # LLMs will sometimes produce invalid unicode or surrogates, we want to make
     # sure we don't crash in these situations. Our approach is just to drop the
     # bad unicode.
@@ -292,15 +265,13 @@ def test_normalize_dataframe_invalid_unicode_pandas_na():
     )
     expected_clean_text = "text with valid unicode literals like 😀, !, € and invalid ones like this, "
     text_in_json_str = f'{{"some_key": "{text}"}}'
-    stub_df = pd.DataFrame(
-        [
-            dict(text="just some stream of text", label=pd.NA),
-            dict(text=text, label="good"),
-            dict(text=text_in_json_str, label="average"),
-        ]
-    )
+    records = [
+        dict(text="just some stream of text", label=pd.NA),
+        dict(text=text, label="good"),
+        dict(text=text_in_json_str, label="average"),
+    ]
 
-    normalized_df = normalize_dataframe(stub_df)
+    normalized_df = records_to_dataframe(records)
     assert math.isnan(normalized_df.iloc[0]["label"])
     assert normalized_df.iloc[0]["text"] == "just some stream of text"
     assert normalized_df.iloc[1]["label"] == "good"
@@ -311,39 +282,38 @@ def test_normalize_dataframe_invalid_unicode_pandas_na():
     _run_csv_writer(normalized_df)
 
 
-def test_normalize_dataframe_carriage_return():
+def test_records_to_dataframe_carriage_return():
     # Embedded carriage returns, newlines, and combinations should be preserved.
-    df = pd.DataFrame(
-        [
-            dict(text="regular string", count=105, label=np.nan),
-            dict(text="embedded\nnewline", count=10, label="newline"),
-            dict(text="""embedded\rcarriage return""", count=3, label="carriage return"),
-            dict(
-                text="embedded\\rescaped carriage return",
-                count=1,
-                label="carriage return",
-            ),
-            dict(text="embedded\r\ncarriage return and newline", count=8, label="both"),
-        ]
-    )
-    normalized_df = normalize_dataframe(df)
-    pd.testing.assert_frame_equal(df, normalized_df)
+    records = [
+        dict(text="regular string", count=105, label=np.nan),
+        dict(text="embedded\nnewline", count=10, label="newline"),
+        dict(text="""embedded\rcarriage return""", count=3, label="carriage return"),
+        dict(
+            text="embedded\\rescaped carriage return",
+            count=1,
+            label="carriage return",
+        ),
+        dict(text="embedded\r\ncarriage return and newline", count=8, label="both"),
+    ]
+    normalized_df = records_to_dataframe(records)
+    # Values keep their parsed types in object columns; apply_value_types types them later.
+    pd.testing.assert_frame_equal(pd.DataFrame(records).astype(object), normalized_df)
 
     # Ensure the normalized DataFrame writes successfully using our csv writer.
     _run_csv_writer(normalized_df)
 
 
-def test_normalize_dataframe_carriage_return_repro(
+def test_records_to_dataframe_carriage_return_repro(
     fixture_embedded_carriage_return_dataframe,
 ):
     # In RDS-1082, we observed prod and dev failures related to embedded
     # carriage returns, but resulting in a different error (possible malformed
     # input file, versus wrong sized DataFrame) than the manually created
-    # DataFrame in test_normalize_dataframe_carriage_return. Here we directly
+    # DataFrame in test_records_to_dataframe_carriage_return. Here we directly
     # test a minimal DataFrame from one such failure. The difference is probably
     # around dtypes and how the DataFrames used in NavFT are created via json,
     # instead of from csv or manually.
-    normalized_df = normalize_dataframe(fixture_embedded_carriage_return_dataframe)
+    normalized_df = records_to_dataframe(fixture_embedded_carriage_return_dataframe.to_dict("records"))
 
     # The normalization changes some of the dtypes in this example, so we don't
     # check for equality before and after. We just want to make sure the
