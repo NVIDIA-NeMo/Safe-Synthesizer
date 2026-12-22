@@ -111,6 +111,10 @@ class SafeSynthesizerSummary(NSSBaseModel):
         description="How closely lagged self-correlation in synthetic time-series sequences matches the training sequences.",
     )
 
+    rolling_stats_similarity_score: float | None = Field(
+        default=None,
+        description="How closely the local average and spread of synthetic time-series sequences change over time like the training sequences.",
+    )
     window_membership_inference_protection_score: float | None = Field(
         default=None,
         description=(
@@ -217,6 +221,7 @@ class SafeSynthesizerSummary(NSSBaseModel):
             "eval/text_semantic_similarity_score": self.text_semantic_similarity_score,
             "eval/text_structure_similarity_score": self.text_structure_similarity_score,
             "eval/autocorrelation_similarity_score": self.autocorrelation_similarity_score,
+            "eval/rolling_stats_similarity_score": self.rolling_stats_similarity_score,
             "eval/window_membership_inference_protection_score": self.window_membership_inference_protection_score,
             "eval/success": 1
             if self.data_privacy_score is not None

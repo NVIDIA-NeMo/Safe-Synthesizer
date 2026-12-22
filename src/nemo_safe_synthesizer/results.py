@@ -53,6 +53,7 @@ _REPORT_SCORE_FIELDS: dict[str, str] = {
     "text_semantic_similarity_score": "Text Semantic Similarity",
     "text_structure_similarity_score": "Text Structure Similarity",
     "autocorrelation_similarity_score": "Autocorrelation Similarity",
+    "rolling_stats_similarity_score": "Rolling Stats Similarity",
     "window_membership_inference_protection_score": "Window Membership Inference Protection",
     "data_privacy_score": "Data Privacy Score",
     "membership_inference_protection_score": "Membership Inference Protection",

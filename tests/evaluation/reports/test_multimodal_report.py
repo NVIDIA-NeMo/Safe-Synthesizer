@@ -20,6 +20,7 @@ from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity impo
 from nemo_safe_synthesizer.evaluation.components.data_privacy_score import DataPrivacyScore
 from nemo_safe_synthesizer.evaluation.components.membership_inference_protection import MembershipInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay, PIIReplayData
+from nemo_safe_synthesizer.evaluation.components.rolling_stats_similarity import RollingStatsSimilarity
 from nemo_safe_synthesizer.evaluation.components.text_semantic_similarity import TextSemanticSimilarity
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
@@ -311,22 +312,40 @@ def test_time_series_report_summarizes_all_profiles_in_one_chart_row() -> None:
 
 
 def test_time_series_components_drive_the_rendered_time_series_panel() -> None:
-    frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
+    frame = pd.DataFrame({"time": range(1200), "value": np.sin(np.arange(1200) / 5)})
 
     report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
 
     context = _context(report)
     cards = context["time_series_cards"]
-    assert cards == [_card(context, "autocorrelation-similarity")]
-    assert cards[0]["card_id"] == "autocorrelation-similarity"
+    card_ids = [card["card_id"] for card in cards]
+    assert cards[0] == _card(context, "autocorrelation-similarity")
     assert cards[0]["template"] == "jinja/components/autocorrelation_similarity.j2"
     assert cards[0]["score_colored_traces"] is True
-    assert _context(report)["with_time_series"] is True
+    assert _card(context, "rolling-stats-similarity") in cards
+    assert card_ids.index("autocorrelation-similarity") < card_ids.index("rolling-stats-similarity")
+    assert context["with_time_series"] is True
     output = render_report(report)
     assert output is not None
     assert 'id="autocorrelation-similarity"' in output
     assert "Measures whether numeric columns change over time like the training data" in output
     assert 'class="time-series-charts" data-score-colored-traces' in output
+    rolling_card = output[output.index('id="rolling-stats-similarity"') :]
+    assert output.index('id="autocorrelation-similarity"') < output.index('id="rolling-stats-similarity"')
+    assert "Measures whether the local average and spread of numeric columns change over time" in rolling_card
+    assert "Training median local average" in rolling_card
+
+
+def test_rolling_stats_card_says_when_the_dataset_is_too_small() -> None:
+    frame = pd.DataFrame({"time": range(60), "value": np.sin(np.arange(60) / 5)})
+
+    output = render_report(MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config()))
+
+    assert output is not None
+    rolling_card = " ".join(output[output.index('id="rolling-stats-similarity"') :].split())
+    assert (
+        "needs at least 1,000 data points (training rows x numeric columns), and this dataset has 60." in rolling_card
+    )
 
 
 def test_time_series_cards_are_split_by_report_section() -> None:
@@ -347,6 +366,7 @@ def test_time_series_report_runs_only_listed_components(monkeypatch: pytest.Monk
     report = MultimodalReport.from_dataframes(frame, frame.copy(), config=_time_series_config())
 
     assert not any(isinstance(component, AutocorrelationSimilarity) for component in report.components)
+    assert not any(isinstance(component, RollingStatsSimilarity) for component in report.components)
     assert _context(report)["time_series_cards"] == []
     assert _context(report)["data_privacy_time_series_cards"] == []
     assert _context(report)["with_time_series"] is False

@@ -53,6 +53,10 @@ __all__ = [
     "Projection",
     "REPORT_DATA_SCHEMA_VERSION",
     "ReportDataModel",
+    "RollingStatsCounts",
+    "RollingStatsDetails",
+    "RollingStatsProfile",
+    "RollingStatsSimilarityMetric",
     "Scores",
     "SkippedComparison",
     "TextSemanticMetric",
@@ -229,14 +233,14 @@ class TimeSeriesMetric(Metric):
 
 
 class GroupSelectionPolicy(StrEnum):
-    """How groups were chosen for autocorrelation similarity."""
+    """How groups were chosen for a pair metric such as autocorrelation or rolling stats similarity."""
 
     ALL_SHARED_GROUPS = "all_shared_groups"
     SEEDED_RANDOM_SAMPLE = "seeded_random_sample"
 
 
 class AutocorrelationEvaluationMode(StrEnum):
-    """Whether autocorrelation is compared per group or over one global sequence."""
+    """Whether a pair metric, autocorrelation or rolling stats similarity, compares per group or one global sequence."""
 
     PER_GROUP = "per_group"
     GLOBAL = "global"
@@ -344,6 +348,80 @@ class AutocorrelationSimilarityMetric(TimeSeriesMetric):
     """Autocorrelation similarity, with the profiles it compares."""
 
     details: AutocorrelationDetails = Field(description="Profiles, skipped pairs, and summaries.")
+
+
+class RollingStatsProfile(ReportDataModel):
+    """Training and synthetic segment averages of the local average and spread of one column in one group."""
+
+    group: str | None = Field(description="Group label, or null for one global sequence.")
+    column: str = Field(description="Column name.")
+    window: int = Field(description="Rolling window, capped at half the shorter sequence and at least 3.")
+    segment_count: int = Field(description="Segments compared, 10 unless the sequence has fewer rolling values.")
+    error: float = Field(description="Share of the segment structure that differs beyond chance, from 0 to 1.")
+    similarity: float = Field(description="1 minus `error`.")
+    reason: str | None = Field(description="Why the pair scores 0, such as a constant synthetic sequence, or null.")
+    training_level: list[float | None] = Field(
+        description="Training local average per segment, in training standard deviations, or null where undefined."
+    )
+    synthetic_level: list[float | None] = Field(
+        description="Synthetic local average per segment, or null where undefined or the pair scores 0."
+    )
+    training_spread: list[float | None] = Field(
+        description="Training local spread per segment, or null where undefined."
+    )
+    synthetic_spread: list[float | None] = Field(
+        description="Synthetic local spread per segment, or null where undefined or the pair scores 0."
+    )
+
+
+class RollingStatsCounts(ReportDataModel):
+    """How many groups, columns, and pairs were compared."""
+
+    groups: int = Field(description="Groups evaluated.")
+    shared_groups: int = Field(description="Groups in both the training and synthetic data.")
+    omitted_shared_groups: int = Field(description="Shared groups left out by sampling.")
+    columns: int = Field(description="Columns evaluated.")
+    evaluated_profiles: int = Field(description="Group and column pairs compared.")
+    skipped: int = Field(description="Group and column pairs left out.")
+
+
+class RollingStatsDetails(ReportDataModel):
+    """Rolling statistics profiles and summaries; null or empty where the metric stopped before them."""
+
+    evaluation_mode: AutocorrelationEvaluationMode | None = Field(
+        description="'per_group' or 'global', or null when no pair could be compared."
+    )
+    timestamp_column: str | None = Field(description="Column the values are ordered by, or null.")
+    group_column: str | None = Field(description="Column that separates sequences, or null.")
+    window_size: int | None = Field(description="Configured rolling window, or null.")
+    min_points: int | None = Field(description="Configured fewest values a training sequence needs, or null.")
+    data_points: int | None = Field(
+        description="Training rows times evaluated numeric columns, or null when no column was selected."
+    )
+    low_data_warning: bool = Field(
+        description="Whether the score rests on fewer data points than the metric needs for a steady score."
+    )
+    counts: RollingStatsCounts | None = Field(description="Counts, or null.")
+    group_selection: GroupSelection | None = Field(description="Group selection, or null.")
+    per_group: list[GroupSimilarity] = Field(description="Similarity by group.")
+    per_column: list[ColumnSimilarity] = Field(description="Similarity by column.")
+    profiles: list[RollingStatsProfile] = Field(description="Compared group and column pairs.")
+    skipped: list[SkippedComparison] = Field(
+        description=(
+            "Group and column pairs left out, at most the first 12 the report lists; `counts.skipped` is the total."
+        )
+    )
+    excluded_columns: list[str] = Field(
+        description="Numeric training columns left out because the synthetic data lacks them or has non-numeric values."
+    )
+    groups_only_in_training_count: int = Field(description="Groups found only in the training data.")
+    groups_only_in_synthetic_count: int = Field(description="Groups found only in the synthetic data.")
+
+
+class RollingStatsSimilarityMetric(TimeSeriesMetric):
+    """Rolling stats similarity, with the segment profiles it compares."""
+
+    details: RollingStatsDetails = Field(description="Profiles, skipped pairs, and summaries.")
 
 
 class WindowCounts(ReportDataModel):
@@ -465,6 +543,9 @@ class Metrics(ReportDataModel):
     )
     window_membership_inference_protection: WindowMembershipInferenceMetric | None = Field(
         description="Window Membership Inference Protection."
+    )
+    rolling_stats_similarity: RollingStatsSimilarityMetric | None = Field(
+        default=None, description="Rolling Stats Similarity."
     )
 
 
