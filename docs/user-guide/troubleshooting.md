@@ -411,7 +411,7 @@ Several defaults may not match your expectations:
 | `training.validation_ratio` | `0.0` | No validation split by default |
 | `data.holdout` | `0.05` | 5% of records held out for evaluation. The holdout grows with the dataset, so lower this value to train on more of a large dataset |
 | `data.random_state` | `None` | Auto-generates a random seed -- set this value explicitly if you need reproducibility |
-| `generation.num_records` | `1000` | May be too small for production use |
+| `generation.num_records` | `"auto"` | Generates 1000 tabular records, which may be too small for production use; time series generates every training group |
 
 ### Auto-Resolved Parameters
 

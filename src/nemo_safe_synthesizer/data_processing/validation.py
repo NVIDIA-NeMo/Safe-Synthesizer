@@ -170,3 +170,19 @@ def check_timestamp_column(data: pd.DataFrame, timestamp_column: str) -> None:
     """
     check_column_present(data, timestamp_column, role="Timestamp")
     check_column_has_no_nulls(data, timestamp_column, role="Timestamp")
+
+
+def check_timeseries_num_records(num_records: int | str, num_training_rows: int) -> None:
+    """Validate that an explicit time-series ``num_records`` does not exceed the training rows.
+
+    ``"auto"`` always passes, since it generates every training group's full sequence.
+
+    Raises:
+        ParameterError: If ``num_records`` is a number larger than ``num_training_rows``.
+    """
+    if not isinstance(num_records, int) or num_records <= num_training_rows:
+        return
+    raise ParameterError(
+        f"generation.num_records is {num_records}, but the training data has {num_training_rows} rows. "
+        "For time series, num_records can't exceed the number of training rows."
+    )

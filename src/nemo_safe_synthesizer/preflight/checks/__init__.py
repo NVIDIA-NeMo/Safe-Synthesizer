@@ -24,6 +24,7 @@ from .dataframe import (
     OrderbyColumnCheck,
     PseudoColumnCheck,
     TimeSeriesDataShapeCheck,
+    TimeSeriesNumRecordsCheck,
     TimeSeriesValueColumnCheck,
     TimestampColumnCheck,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "OversamplingCheck",
     "PseudoColumnCheck",
     "TimeSeriesDataShapeCheck",
+    "TimeSeriesNumRecordsCheck",
     "TimeSeriesValueColumnCheck",
     "TimestampColumnCheck",
     "TokenBudgetCheck",
@@ -75,6 +77,7 @@ _CORE_CHECKS: tuple[PreflightCheck, ...] = (
     TimestampColumnCheck(),
     TimeSeriesValueColumnCheck(),
     TimeSeriesDataShapeCheck(),
+    TimeSeriesNumRecordsCheck(),
     # METADATA
     VRAMHeadroomCheck(),
     TokenBudgetCheck(),

@@ -157,6 +157,7 @@ def test_dow_jones_index_dataset(
 
     assert result.synthetic_data is not None, "Synthetic data should be generated"
     # When group by is used, we don't currently truncate the synthetic data to the number of records specified in the config.
+    assert isinstance(config.generation.num_records, int)
     assert result.synthetic_data.shape[0] >= config.generation.num_records
     assert result.synthetic_data.shape[1] == df.shape[1]
     assert result.summary.timing.training_time_sec is not None and result.summary.timing.training_time_sec > 0, (

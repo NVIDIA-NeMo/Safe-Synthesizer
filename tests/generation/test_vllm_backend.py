@@ -17,7 +17,7 @@ from nemo_safe_synthesizer.config import (
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.config.generate import ValidationParameters
-from nemo_safe_synthesizer.defaults import DEFAULT_SAMPLING_PARAMETERS
+from nemo_safe_synthesizer.defaults import DEFAULT_NUM_RECORDS, DEFAULT_SAMPLING_PARAMETERS
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.generation.processors import TabularDataProcessor
 from nemo_safe_synthesizer.generation.vllm_observability import GenerationObservability
@@ -166,6 +166,21 @@ def create_backend(config, model_metadata, schema, workdir):
         from nemo_safe_synthesizer.generation.vllm_backend import VllmBackend
 
         return VllmBackend(config=config, model_metadata=model_metadata, workdir=workdir)
+
+
+class TestNumRecords:
+    """Tests for resolving ``generation.num_records`` in tabular generation."""
+
+    def test_auto_uses_default_num_records(self, base_params, mock_model_metadata, mock_schema, mock_workdir):
+        base_params.generation.num_records = "auto"
+        backend = create_backend(base_params, mock_model_metadata, mock_schema, mock_workdir)
+
+        assert backend._num_records == DEFAULT_NUM_RECORDS
+
+    def test_explicit_value_is_used(self, base_params, mock_model_metadata, mock_schema, mock_workdir):
+        backend = create_backend(base_params, mock_model_metadata, mock_schema, mock_workdir)
+
+        assert backend._num_records == 100
 
 
 class TestBuildStructuredOutputParams:
