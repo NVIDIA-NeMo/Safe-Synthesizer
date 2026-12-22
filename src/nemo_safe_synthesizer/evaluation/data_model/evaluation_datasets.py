@@ -159,6 +159,8 @@ class EvaluationDatasets(BaseModel):
 
         Returns:
             The training, synthetic and test frames, and a profile of every training column.
+
+        Removed in #853: evaluation takes typed frames and the profile.
         """
         training, profile = build_profile(training, dataset_profile)
         synthetic = apply_value_types(synthetic, profile)

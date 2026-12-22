@@ -357,6 +357,7 @@ class DatasetProfile(BaseModel):
 PROFILE_METADATA_KEY = b"nemo_safe_synthesizer.dataset_profile"
 """Parquet schema metadata key under which ``DatasetProfile.stored_form`` is saved."""
 
+# Removed in #861: the whole decided profile is saved with the training split.
 _STORED_COLUMN_FIELDS = ("name", "value_type", "pattern", "utc_offset", "input_dtype", "from_text")
 
 

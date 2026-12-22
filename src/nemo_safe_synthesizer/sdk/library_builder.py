@@ -709,6 +709,8 @@ class SafeSynthesizer(ConfigBuilder):
 
         The dataset profile saves a DATETIME column's strftime format after checking that it reads and prints
         back every value, so time series no longer guesses the format from the first timestamp.
+
+        Removed in #861: time series takes the timestamp format only from data.columns.
         """
         config = self._nss_config
         if config is None:

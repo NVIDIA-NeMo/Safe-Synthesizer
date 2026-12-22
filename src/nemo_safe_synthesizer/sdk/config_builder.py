@@ -378,7 +378,10 @@ def _read_csv_text(source: CsvSource) -> tuple[pd.DataFrame, MissingText | None]
 
 
 def _asks_for_typed_read(load_args: Mapping[str, Any]) -> bool:
-    """Return whether CSV load options set how pandas types or reads values, which a text read ignores."""
+    """Return whether CSV load options set how pandas types or reads values, which a text read ignores.
+
+    Removed in #861: CSV load options that make pandas type values are rejected.
+    """
     if any(option in load_args for option in ("dtype", "converters", "parse_dates", "true_values", "false_values")):
         return True
     return load_args.get("decimal", ".") != "." or load_args.get("thousands") is not None

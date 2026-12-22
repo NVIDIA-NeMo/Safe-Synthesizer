@@ -87,6 +87,7 @@ class _StructuredResponse(BaseModel):
 
 # The entity types the planner may answer with: every one but ``other``, the column profile's "no known
 # meaning", which the planner answers with no entity type instead. Only the schema sent to the LLM changes.
+# Removed in #866: LLM classification revises the rules' answer and must pick a type, OTHER included.
 _PlannerEntityType = Annotated[
     EntityType,
     WithJsonSchema(

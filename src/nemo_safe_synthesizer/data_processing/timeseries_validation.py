@@ -313,6 +313,8 @@ def _convert_timestamps(
     A job keeps a DATETIME timestamp column as datetimes, so they are used as they are. Only a
     timestamp column of text, which value type detection didn't read as dates, is parsed, with
     the ``timestamp_format`` the user set.
+
+    Removed in #861: time series reads the timestamp column's type from the profile.
     """
     if len(df) == 0:
         raise TimeSeriesDataValidationError(

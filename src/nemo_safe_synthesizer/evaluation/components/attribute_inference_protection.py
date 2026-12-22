@@ -37,6 +37,8 @@ def _nominal_columns(df: pd.DataFrame) -> list[str]:
     """Return the columns the attack treats as labels, compared by exact match.
 
     Dates count as labels, as they did when evaluation read them as text.
+
+    Removed in #853: privacy attacks read column roles from the profile.
     """
     return df.select_dtypes(include=["object", "category", "bool", "datetime", "datetimetz"]).columns.tolist()
 
