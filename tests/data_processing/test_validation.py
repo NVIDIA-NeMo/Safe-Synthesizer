@@ -7,6 +7,7 @@ import pytest
 from nemo_safe_synthesizer.data_processing.validation import (
     check_groupby_column,
     check_orderby_column,
+    check_timeseries_num_records,
     check_timestamp_column,
 )
 from nemo_safe_synthesizer.errors import DataError, ParameterError
@@ -87,3 +88,13 @@ def test_multiindex_columns_are_rejected_with_actionable_message() -> None:
         check_groupby_column(df, "ts")
     with pytest.raises(ParameterError, match="MultiIndex"):
         check_timestamp_column(df, "ts")
+
+
+@pytest.mark.parametrize("num_records", ["auto", 1, 3])
+def test_check_timeseries_num_records_passes_up_to_training_rows(num_records: int | str) -> None:
+    check_timeseries_num_records(num_records, num_training_rows=3)
+
+
+def test_check_timeseries_num_records_raises_above_training_rows() -> None:
+    with pytest.raises(ParameterError, match="num_records is 4, but the training data has 3 rows"):
+        check_timeseries_num_records(4, num_training_rows=3)

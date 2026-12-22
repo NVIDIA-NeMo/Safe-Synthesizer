@@ -260,7 +260,7 @@ for the full API reference.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `generation.num_records` | `1000` | Number of synthetic records to generate | Match or exceed input dataset size for best quality |
+| `generation.num_records` | `"auto"` | Number of synthetic records to generate; `"auto"` generates 1000 tabular records, or every training group's full sequence for time series | Tabular: match or exceed input dataset size for best quality. Time series: must not exceed the training row count; caps a single series, and for grouped data, generates whole, randomly chosen groups until the target is reached, so output can slightly exceed it |
 | `generation.temperature` | `0.9` | Sampling temperature; lower values produce more predictable, less varied output | 0.7--1.1 typical; lower if output is noisy, higher if too repetitive |
 | `generation.top_p` | `1.0` | Nucleus sampling probability | Leave at 1.0; lower (e.g. 0.9) to reduce tail tokens |
 | `generation.repetition_penalty` | `1.0` | Penalty for repeated tokens; increase slightly if generation produces repetitive output | 1.0--1.15 typical; start at 1.05 if repetition is a problem |

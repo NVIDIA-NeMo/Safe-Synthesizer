@@ -31,8 +31,9 @@ from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
 )
+from ..config.types import AUTO_STR
 from ..data_processing.dataset import relax_numeric_bounds
-from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
+from ..defaults import DEFAULT_NUM_RECORDS, DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
 from ..generation.batch import Batch
@@ -647,6 +648,12 @@ class VllmBackend(GeneratorBackend):
 
         return batch
 
+    @property
+    def _num_records(self) -> int:
+        """Records tabular generation targets: ``generation.num_records``, or the default when it is ``"auto"``."""
+        num_records = self.config.generation.num_records
+        return DEFAULT_NUM_RECORDS if num_records == AUTO_STR else num_records
+
     def _log_batch_timing_and_progress(
         self,
         batch: Batch,
@@ -668,8 +675,8 @@ class VllmBackend(GeneratorBackend):
             "records_per_second": round(records_per_second, 2),
             "duration_seconds": round(duration, 2),
             "valid_records_generated": batches.num_valid_records,
-            "target_records": self.config.generation.num_records,
-            "progress_fraction": round(batches.num_valid_records / self.config.generation.num_records, 4),
+            "target_records": num_records,
+            "progress_fraction": round(batches.num_valid_records / num_records, 4),
         }
         if batch.total_completion_tokens > 0 and duration > 0:
             progress_data["tokens_per_second"] = round(batch.total_completion_tokens / duration, 1)
@@ -739,6 +746,7 @@ class VllmBackend(GeneratorBackend):
         bracket around the loop.
         """
         generation_start = time.monotonic()
+        num_records = self._num_records
         need_special_token_outputs = not isinstance(self.processor, TabularDataProcessor)
         sampling_kwargs = dict(
             temperature=self.config.generation.temperature,
@@ -759,7 +767,7 @@ class VllmBackend(GeneratorBackend):
 
         # The batches object collects batches and keeps track of the stopping condition.
         batches = GenerationBatches(
-            target_num_records=self.config.generation.num_records,
+            target_num_records=num_records,
             invalid_fraction_threshold=self.config.generation.invalid_fraction_threshold,
             patience=self.config.generation.patience,
             data_actions_fn=data_actions_fn,
@@ -768,10 +776,10 @@ class VllmBackend(GeneratorBackend):
         with heartbeat(
             "Generation",
             logger_name=__name__,
-            target_records=self.config.generation.num_records,
+            target_records=num_records,
             progress_note=("Long stretches with no new records are normal."),
         ):
-            while batches.num_valid_records < self.config.generation.num_records:
+            while batches.num_valid_records < num_records:
                 # Generate a batch from prompts and process the responses.
                 num_prompts = batches.get_next_num_prompts()
                 start_time = time.perf_counter()
@@ -788,7 +796,7 @@ class VllmBackend(GeneratorBackend):
                 self._log_batch_timing_and_progress(
                     batch=batch,
                     duration=duration,
-                    num_records=self.config.generation.num_records,
+                    num_records=num_records,
                     num_valid_records=batches.num_valid_records,
                     batches=batches,
                 )
@@ -803,7 +811,7 @@ class VllmBackend(GeneratorBackend):
         batches.log_status()
 
         max_num_records = (
-            self.config.generation.num_records
+            num_records
             if self.config.data.group_training_examples_by is None and batches.status == GenerationStatus.COMPLETE
             else None
         )

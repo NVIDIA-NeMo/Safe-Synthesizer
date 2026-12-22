@@ -23,9 +23,11 @@ from nemo_safe_synthesizer.config.evaluate import (
     TimeSeriesEvaluationParameters,
     TimeSeriesMetricParameters,
 )
+from nemo_safe_synthesizer.config.generate import GenerateParameters
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.config.training import TrainingHyperparams
+from nemo_safe_synthesizer.config.types import AutoIntParam
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.llm.utils import ModelRef
@@ -49,6 +51,7 @@ from nemo_safe_synthesizer.preflight import (
     PseudoColumnCheck,
     SmallDatasetCheck,
     TimeSeriesDataShapeCheck,
+    TimeSeriesNumRecordsCheck,
     TimeSeriesValueColumnCheck,
     TimestampColumnCheck,
     TokenBudgetCheck,
@@ -1125,6 +1128,32 @@ class TestTimeSeriesDataShapeCheck:
         error = next(issue for issue in issues if issue.code == "duplicate_columns")
         assert error.severity == "error"
         assert "Rename or remove duplicate columns" in error.message
+
+
+@pytest.mark.unit
+class TestTimeSeriesNumRecordsCheck:
+    _DF = pd.DataFrame({"value": [1, 2, 3]})
+
+    @staticmethod
+    def _make_config(num_records: AutoIntParam) -> SafeSynthesizerParameters:
+        return SafeSynthesizerParameters(
+            time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
+            generation=GenerateParameters(num_records=num_records),
+        )
+
+    def test_disabled_when_not_timeseries(self, default_config):
+        assert TimeSeriesNumRecordsCheck().enabled(make_ctx(config=default_config)) is False
+
+    @pytest.mark.parametrize("num_records", ["auto", 3])
+    def test_num_records_up_to_training_rows_reports_no_issues(self, num_records):
+        issues = TimeSeriesNumRecordsCheck().run(make_ctx(config=self._make_config(num_records), data=self._DF))
+
+        assert issues == []
+
+    def test_num_records_above_training_rows_reports_error(self):
+        issues = TimeSeriesNumRecordsCheck().run(make_ctx(config=self._make_config(4), data=self._DF))
+
+        assert [(issue.code, issue.severity) for issue in issues] == [("num_records_exceeds_training_rows", "error")]
 
 
 @pytest.mark.unit
