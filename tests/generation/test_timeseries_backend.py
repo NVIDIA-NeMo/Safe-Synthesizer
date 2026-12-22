@@ -2834,13 +2834,35 @@ class TestGroupedRecordTarget:
             patience=1,
         )
 
-        results = backend.generate()
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            results = backend.generate()
 
         assert results.status == GenerationStatus.COMPLETE
         assert results.num_valid_records == 4
         assert sorted(results.df["group_id"].unique()) == ["group_A", "group_C"]
         assert backend._sequence_group_states["group_B"].failed
         assert backend.llm.generate.call_count == 2
+        mock_logger.warning.assert_called_once_with(
+            "Discarding rows from failed time-series groups.",
+            extra={"failed_groups": 1, "started_groups": 3, "failed_group_ordinals": [2]},
+        )
+
+    def test_timeseries_backend_grouped_progress_excludes_failed_group_rows(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        timeseries_base_params.generation.num_records = 4
+        backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+        completed = backend._init_group_state("group_A")
+        completed.completed, completed.total_valid_records = True, 1
+        failed = backend._init_group_state("group_B")
+        failed.failed, failed.total_valid_records = True, 3
+        backend._sequence_group_states = {"group_A": completed, "group_B": failed}
+        batches = MagicMock(spec=GenerationBatches, num_valid_records=4)
+
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            backend._log_parallel_batch_summary([], {}, batches, duration=1.0, effective_samples_per_prompt=5)
+
+        assert _logged_table(mock_logger, "Overall Progress")["progress_fraction"] == 0.25
 
     def test_timeseries_backend_grouped_target_reports_shortfall_after_trying_every_group(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
