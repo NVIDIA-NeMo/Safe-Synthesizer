@@ -516,7 +516,7 @@ class SafeSynthesizer(ConfigBuilder):
             )
         return self
 
-    @traced("SafeSynthesizer.plan_pii_replacement", category=LogCategory.RUNTIME)
+    @traced("SafeSynthesizer.plan_pii_replacement", category=LogCategory.RUNTIME, level="INFO")
     def plan_pii_replacement(self, output_path: Path | str | None = None) -> ReplacePiiConfig:
         """Resolve a PII plan and its dependency mappings from the full input dataframe.
 
