@@ -1203,10 +1203,10 @@ class TimeseriesBackend(VllmBackend):
         failed_states = [state for state in self._sequence_group_states.values() if state.failed]
         if failed_states:
             logger.warning(
-                "Discarding rows from failed time-series groups; generation is incomplete.",
+                "Discarding rows from failed time-series groups.",
                 extra={
                     "failed_groups": len(failed_states),
-                    "total_groups": len(self._sequence_group_states),
+                    "started_groups": len(self._sequence_group_states),
                     "failed_group_ordinals": [state.group_ordinal for state in failed_states],
                 },
             )
@@ -1565,7 +1565,8 @@ class TimeseriesBackend(VllmBackend):
         total_expected_records = self._compute_total_expected_records()
         if self._target_records is not None:
             overall_data["target_records"] = self._target_records
-            overall_data["progress_fraction"] = round(batches.num_valid_records / self._target_records, 4)
+            kept_records = sum(state.total_valid_records for state in states if not state.failed)
+            overall_data["progress_fraction"] = round(kept_records / self._target_records, 4)
         elif total_expected_records > 0 and not self._flexible_timeseries:
             overall_data["expected_records"] = total_expected_records
 
