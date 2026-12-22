@@ -5,12 +5,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import secrets
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Set
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -27,16 +26,21 @@ from ...config.replace_pii import (
     ReplacePiiConfig,
 )
 from ...config.types import AUTO_STR
-from ...data_processing.column_classification import classify_columns, row_counter_columns
+from ...data_processing.column_classification import (
+    classify_columns,
+    row_counter_columns,
+    settled_by_rules,
+)
 from ...data_processing.column_settings import (
     Classification,
+    allowed_entity_types,
     check_column_names,
     columns_to_read_as_text,
     replacement_plan,
     resolve_column_settings,
     with_sampler_values,
 )
-from ...data_processing.dataset_profile import DatasetProfile, read_as_text
+from ...data_processing.dataset_profile import ColumnProfile, DatasetProfile, read_as_text
 from ...errors import ParameterError
 from ...observability import get_logger
 from .dependency_mappings import (
@@ -56,7 +60,6 @@ if TYPE_CHECKING:
     from .llm import LLMPlanEnhancer
 
 __all__ = [
-    "ColumnProfile",
     "PlanCompletion",
     "PlanDiscoveryInput",
     "PlanEnhancer",
@@ -64,46 +67,41 @@ __all__ = [
     "resolve_columns",
 ]
 
-MAX_PROFILE_SAMPLES = 8
-MAX_PROFILE_SAMPLE_LENGTH = 128
-
-
-@dataclass(frozen=True, slots=True)
-class ColumnProfile:
-    """Bounded descriptive evidence about one column for plan discovery."""
-
-    column_name: str
-    dtype: str
-    non_null_count: int
-    unique_count: int
-    unique_ratio: float
-    samples: tuple[str, ...]
+CODED_ENTITY_TYPES = frozenset({EntityType.GENDER, EntityType.ETHNIC_BACKGROUND})
+"""Entity types whose integer values are codes, such as 0 and 1, that only the user can map to sampler values."""
 
 
 @dataclass(frozen=True, slots=True)
 class PlanDiscoveryInput:
     """The columns LLM classification sees.
 
-    ``column_profiles`` describes the columns; only those in ``classify`` are classified, or every
-    one when it is None. ``group_column`` is context for the whole table: a configured column
-    means replacements stay consistent within each group.
+    ``profile`` describes every column: its value type, pattern and counts. LLM classification
+    revises ``rule_classifications``, rule-based classification's answers, for the columns in
+    ``classify``; ``fixed_value_types`` names the columns whose value type the user set.
+    ``group_column`` is context for the whole table: a configured column means replacements stay
+    consistent within each group.
     """
 
     dataframe: pd.DataFrame
+    profile: DatasetProfile
     group_column: str | None
     protected_columns: frozenset[str]
-    column_profiles: tuple[ColumnProfile, ...]
-    classify: frozenset[str] | None = None
+    classify: frozenset[str]
+    rule_classifications: Mapping[str, EntityType] = field(default_factory=dict)
+    fixed_value_types: frozenset[str] = frozenset()
 
     @property
-    def profiles_to_classify(self) -> tuple[ColumnProfile, ...]:
-        """The profiles of the columns LLM classification decides.
+    def columns_to_classify(self) -> tuple[ColumnProfile, ...]:
+        """The profiles of the columns LLM classification revises, in profile order."""
+        return tuple(column for column in self.profile.columns if column.name in self.classify)
 
-        Removed in #866: replaced by ``columns_to_classify``, which reads the dataset profile.
+    def allowed_entity_types(self, column: ColumnProfile) -> frozenset[EntityType]:
+        """Return the entity types ``column`` can have, as ``column_settings.allowed_entity_types`` says.
+
+        For example, an INTEGER column read from a CSV can be ``phone_number``, unless the user set its
+        value type, while an ``int64`` column of a DataFrame can't.
         """
-        if self.classify is None:
-            return self.column_profiles
-        return tuple(profile for profile in self.column_profiles if profile.column_name in self.classify)
+        return allowed_entity_types(column, fixed_value_type=column.name in self.fixed_value_types)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,10 +115,9 @@ class PlanCompletion:
 
     dataframe: pd.DataFrame
     plan: PiiReplacementPlan
-    entity_types: Mapping[str, EntityType]
-    """Every column's resolved entity type, which gives the dependency candidates."""
-    column_profiles: tuple[ColumnProfile, ...]
-    """The profiles of the columns in ``propose_patterns``."""
+    profile: DatasetProfile
+    """The profile with every column's resolved entity type, which gives the dependency sources, and the evidence
+    for the columns in ``propose_patterns``."""
     propose_patterns: frozenset[str] = frozenset()
     select_dependencies: frozenset[str] = frozenset()
 
@@ -129,8 +126,12 @@ class PlanEnhancer(ABC):
     """Internal seam for LLM classification; ``LLMPlanEnhancer`` is the real one, and tests pass fakes."""
 
     @abstractmethod
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
-        """Return the entity type of each column in ``discovery_input.classify``, or None for no known entity."""
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
+        """Return LLM classification's answers for the columns in ``discovery_input.classify``.
+
+        That is each column's entity type, ``other`` when none fits, and, for an ID or free-text
+        column, whether its values may contain personal information (``Classification.replace``).
+        """
 
     @abstractmethod
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -147,43 +148,6 @@ class DependencyMappingDiscoverer(Protocol):
         catalog: Mapping[EntityType, tuple[str, ...]],
     ) -> DataToSamplerValueMapping:
         """Return sparse mappings for non-identity dependency values."""
-
-
-def _stable_samples(series: pd.Series) -> tuple[str, ...]:
-    """Pick a bounded set of distinct raw column values for discovery.
-
-    Nulls are removed, values are converted to truncated strings, and duplicate
-    strings are collapsed. Content hashes assign each distinct value a stable
-    priority, so reordering dataframe rows does not change which values are
-    selected. The selected values are returned in dataframe order.
-    """
-    # astype(str) writes values as pattern validation reads them: a datetime column of midnights as
-    # "1980-01-02", not str(Timestamp)'s "1980-01-02 00:00:00".
-    values = list(dict.fromkeys(value[:MAX_PROFILE_SAMPLE_LENGTH] for value in series.dropna().astype(str).tolist()))
-    # Rank distinct values by content to choose a row-order-independent subset,
-    # then present that subset in first-occurrence dataframe order. The hashes
-    # select values deterministically; they do not anonymize the returned text.
-    selected = set(sorted(values, key=lambda value: hashlib.sha256(value.encode()).digest())[:MAX_PROFILE_SAMPLES])
-    return tuple(value for value in values if value in selected)
-
-
-def _profile_columns(df: pd.DataFrame) -> tuple[ColumnProfile, ...]:
-    profiles: list[ColumnProfile] = []
-    for column in df.columns:
-        non_null = df[column].dropna().astype(str)
-        non_null_count = len(non_null)
-        unique_count = int(non_null.nunique(dropna=True))
-        profiles.append(
-            ColumnProfile(
-                column_name=column,
-                dtype=str(df[column].dtype),
-                non_null_count=non_null_count,
-                unique_count=unique_count,
-                unique_ratio=unique_count / non_null_count if non_null_count else 0.0,
-                samples=_stable_samples(df[column]),
-            )
-        )
-    return tuple(profiles)
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,18 +179,24 @@ def resolve_columns(
     enhancer: PlanEnhancer | None = None,
     mapping_discoverer: DependencyMappingDiscoverer | None = None,
     sampler_value_catalog: Mapping[EntityType, tuple[str, ...]] | None = None,
-    check_pattern_coverage: bool = True,
     inference: InferenceEnvironment | None = None,
 ) -> ResolvedColumns:
     """Resolve every column's settings from ``data.columns``, classification and the data.
 
     1. Rule-based classification (``data_processing.column_classification``) for the columns whose
-       ``entity_type`` is ``auto``, on every run, then LLM classification for them unless ``use_llm``
-       is false. Where LLM classification names an entity, its answer wins. A row counter, such as
-       ``Unnamed: 0``, is never sent to the LLM and keeps the rule answer, so it is never replaced
-       as an ID. Changes in #866.
-       Before LLM classification starts, a typed column whose rule answer its value type can't
-       hold, such as an int64 ``zip``, raises (``columns_to_read_as_text``).
+       ``entity_type`` is ``auto``, on every run, then LLM classification, which revises the rules'
+       answers, unless ``use_llm`` is false. Before LLM classification starts, a typed column whose
+       rule answer its value type can't hold, such as an int64 ``zip``, raises
+       (``columns_to_read_as_text``). LLM classification reads each column's value type, pattern
+       and counts from ``profile``, the rules' entity type and a few sample values, and its answer
+       wins where it differs. It skips the columns the rules settle from the profile alone
+       (``settled_by_rules``: decimal, JSON, empty and time-of-day columns), and row counters, such
+       as ``Unnamed: 0``, which keep the rule answer, so a row counter is never replaced as an ID.
+       For a ``unique_identifier`` or ``free_text`` column whose ``replace`` is ``auto``, LLM
+       classification also answers whether its values may contain personal information, and column
+       settings take that answer as its ``replace``; without LLM classification such columns are
+       replaced. A debug log line names which source decided each column's entity type: the user,
+       the rules or the LLM.
     2. A column read from text whose entity type needs TEXT, such as a phone number read as
        INTEGER, is read as text again (``columns_to_read_as_text``), and
        ``data_processing.column_settings.resolve_column_settings`` decides every other field. An
@@ -237,7 +207,9 @@ def resolve_columns(
        replaced TEXT column that lacks one and takes one, repairs a proposal that doesn't fit the
        data, and, with PII replacement on, selects the dependencies of the replaced columns whose ``depends_on`` is
        ``auto``. The settings take the patterns and dependencies the plan ends with.
-    4. With PII replacement on, the plan is checked against the data, the sampler is chosen
+    4. With PII replacement on, an INTEGER gender or ethnic_background column must have the
+       ``sampler_values`` the user set, before any mapping is asked for. Then each pattern the user
+       set on a TEXT column is checked against the data (``validate_plan``), the sampler is chosen
        (Faker with a warning when ``replace_pii.sampler`` is unset and the Nemotron-Personas data
        for the locale is missing), and each conditioning column's ``sampler_values`` gets
        built-in entries for common spellings, keeping any entry the user set for the same value,
@@ -259,12 +231,13 @@ def resolve_columns(
         enhancer: LLM classification seam; defaults to the LLM ``column_classification`` configures.
         mapping_discoverer: Value-mapping seam; defaults to the same LLM.
         sampler_value_catalog: Sampler values per entity type; loaded from the sampler when omitted.
-        check_pattern_coverage: Require each pattern to cover at least 99% of ``df``'s values.
         inference: Inference settings passed in code, in place of the ``NSS_INFERENCE_*`` variables.
 
     Raises:
         ParameterError: If ``data.columns`` names a column the data lacks, settings break a banned
-            combination, the plan doesn't fit the data, or a conditioning value has no sampler match.
+            combination, a pattern the user set on a TEXT column breaks its grammar, an INTEGER
+            gender or ethnic_background column leaves ``sampler_values`` ``auto`` with PII
+            replacement on, or a conditioning value has no sampler match.
     """
     data_config = config.data
     user = data_config.columns
@@ -274,7 +247,8 @@ def resolve_columns(
     auto_columns = data_config.columns_to_classify(column.name for column in profile.columns)
     replacing = config.replace_pii is not None
     group_column = data_config.group_training_examples_by
-    classification = Classification(classify_columns(df, profile, group_column=group_column, columns=auto_columns))
+    rules = classify_columns(df, profile, group_column=group_column, columns=auto_columns)
+    classification = Classification(rules)
     columns_to_read_as_text(profile, user, classification)  # raises for a typed column the rules make text
     with ExitStack() as stack:
 
@@ -290,35 +264,50 @@ def resolve_columns(
             return LLMPlanEnhancer(config.column_classification, settings=settings)
 
         classify = (
-            auto_columns - row_counter_columns(df, group_column=group_column)
-            if llm_allowed and auto_columns
+            frozenset(name for name in auto_columns if not settled_by_rules(profile[name]))
+            - row_counter_columns(df, group_column=group_column)
+            if llm_allowed
             else frozenset()
         )
         used_llm = bool(classify)
         if used_llm:
-            entity_types = (enhancer or llm()).classify(
+            answers = (enhancer or llm()).classify(
                 PlanDiscoveryInput(
                     dataframe=df,
+                    profile=profile,
                     group_column=group_column,
                     protected_columns=protected,
-                    column_profiles=_profile_columns(df),
+                    rule_classifications=rules,
                     classify=classify,
+                    fixed_value_types=frozenset(
+                        name for name, settings in user.items() if settings.value_type != AUTO_STR
+                    ),
                 )
             )
             classification = Classification(
                 entity_types={
                     **classification.entity_types,
-                    **{
-                        name: entity_type
-                        for name, entity_type in entity_types.items()
-                        if name in classify and entity_type is not None
-                    },
-                }
+                    **{name: entity_type for name, entity_type in answers.entity_types.items() if name in classify},
+                },
+                replace={name: value for name, value in answers.replace.items() if name in classify},
             )
         elif not llm_allowed and auto_columns:
             logger.user.info(
                 "LLM classification is off; entity types come from rules and data.columns",
                 extra={"columns": len(auto_columns)},
+            )
+        _log_classification_sources(profile, auto_columns, Classification(rules), classification)
+        if replacing and (
+            kept := sorted(
+                name
+                for name, value in classification.replace.items()
+                if not value and not isinstance(data_config.settings_for(name).replace, bool)
+            )
+        ):
+            logger.user.info(
+                "LLM classification found ID or free-text columns whose values hold no personal information, so "
+                "they aren't replaced; set replace: true in data.columns to replace one",
+                extra={"columns": kept},
             )
         if as_text := columns_to_read_as_text(profile, user, classification):
             logger.user.info(
@@ -336,8 +325,10 @@ def resolve_columns(
             timestamp_column=data_config.timestamp_column,
             replacing=replacing,
         )
+        if replacing:
+            _require_sampler_values_for_codes(settings)
         plan = replacement_plan(settings)
-        if llm_allowed and (completion := _plan_completion(df, settings, user, plan, replacing=replacing)):
+        if llm_allowed and (completion := _plan_completion(df, decided, settings, user, plan, replacing=replacing)):
             plan = (enhancer or llm()).complete_plan(completion)
             settings = _with_plan_patterns(settings, plan, completion.propose_patterns)
             if replacing:
@@ -350,8 +341,11 @@ def resolve_columns(
             df,
             plan,
             data_config=data_config,
-            check_pattern_coverage=check_pattern_coverage,
-            warn_on_low_pattern_coverage=True,
+            check_patterns={
+                name
+                for name, column in user.items()
+                if column.pattern not in (AUTO_STR, None) and settings[name].value_type == ValueType.TEXT
+            },
         )
         locale = data_config.replacement_locale
         replace_pii, sampler_name = _with_available_sampler(replace_pii, locale, plan)
@@ -393,8 +387,36 @@ def resolve_columns(
     return ResolvedColumns(settings=settings, profile=decided, replace_pii=replace_pii, used_llm=used_llm, df=df)
 
 
+def _require_sampler_values_for_codes(settings: Mapping[str, ColumnSettings]) -> None:
+    """Raise when an INTEGER gender or ethnic_background column leaves ``sampler_values`` ``auto``.
+
+    Integer codes such as 0 and 1 don't say which sampler value they stand for, so neither the
+    built-in spellings nor the LLM may guess them. Only the value type matters, not the values, and
+    the check holds whether or not a replaced column depends on the column. A TEXT column, such as
+    one holding F and M, still gets built-in entries and LLM entries.
+
+    Raises:
+        ParameterError: Naming each such column and how to set its ``sampler_values``.
+    """
+    columns = [
+        name
+        for name, column in settings.items()
+        if column.entity_type in CODED_ENTITY_TYPES
+        and column.value_type == ValueType.INTEGER
+        and column.sampler_values == AUTO_STR
+    ]
+    if columns:
+        raise ParameterError(
+            f"data.columns: {', '.join(map(repr, columns))} hold integer codes for gender or ethnic background, "
+            "whose meaning can't be inferred. Set sampler_values on each such column, mapping every code to the "
+            'sampler values it stands for, such as sampler_values: {"0": [male], "1": [female]}. Quote the '
+            "codes, since sampler_values keys are text."
+        )
+
+
 def _plan_completion(
     df: pd.DataFrame,
+    profile: DatasetProfile,
     settings: Mapping[str, ColumnSettings],
     user: Mapping[str, ColumnSettings],
     plan: PiiReplacementPlan,
@@ -425,8 +447,7 @@ def _plan_completion(
     return PlanCompletion(
         dataframe=df,
         plan=plan,
-        entity_types={name: EntityType(cast(str, column.entity_type)) for name, column in settings.items()},
-        column_profiles=_profile_columns(df.loc[:, [column for column in df.columns if column in propose]]),
+        profile=profile,
         propose_patterns=propose,
         select_dependencies=select,
     )
@@ -441,6 +462,36 @@ def _with_plan_patterns(
         name: column.model_copy(update={"pattern": patterns[name]}) if name in patterns else column
         for name, column in settings.items()
     }
+
+
+def _log_classification_sources(
+    profile: DatasetProfile, auto_columns: frozenset[str], rules: Classification, final: Classification
+) -> None:
+    """Log at debug level which source decided each column's entity type: ``user``, ``rules`` or ``llm``.
+
+    ``llm`` means LLM classification changed the rules' answer; where it agreed, or didn't run, the
+    source is ``rules``. An entity type the column's value type can't hold makes a column read from
+    text be read as text again (``columns_to_read_as_text``), or else raises. Where LLM
+    classification answered whether an ID or free-text column may contain personal information,
+    the line also gives that answer as ``llm_replace``.
+    """
+    for column in profile.columns:
+        name = column.name
+        if name not in auto_columns:
+            logger.debug("Column entity type set by the user", extra={"column": name, "source": "user"})
+            continue
+        rule = rules.entity_types.get(name, EntityType.OTHER)
+        entity_type = final.entity_types.get(name, EntityType.OTHER)
+        logger.debug(
+            "Column entity type decided",
+            extra={
+                "column": name,
+                "entity_type": entity_type.value,
+                "source": "rules" if entity_type is rule else "llm",
+                "rule_entity_type": rule.value,
+                **({"llm_replace": final.replace[name]} if name in final.replace else {}),
+            },
+        )
 
 
 def _with_plan_dependencies(

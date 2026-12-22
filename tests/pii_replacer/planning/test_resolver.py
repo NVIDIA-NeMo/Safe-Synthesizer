@@ -3,6 +3,7 @@
 
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -20,7 +21,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
-from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
+from nemo_safe_synthesizer.data_processing.column_settings import Classification, replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import InferenceSettings
@@ -30,6 +31,7 @@ from nemo_safe_synthesizer.pii_replacer.planning import (
     PlanEnhancer,
     resolve_columns,
 )
+from nemo_safe_synthesizer.pii_replacer.planning.llm import _column_samples
 
 from ..conftest import FakeLocalServer
 
@@ -45,23 +47,25 @@ class ScriptedClassifier(PlanEnhancer):
 
     def __init__(
         self,
-        entity_types: Mapping[str, EntityType | None] | None = None,
+        entity_types: Mapping[str, EntityType] | None = None,
         plan: PiiReplacementPlan | None = None,
         *,
         servers: list[FakeLocalServer] | None = None,
+        replace: Mapping[str, bool] | None = None,
     ) -> None:
         self.entity_types = dict(entity_types or {})
+        self.replace = dict(replace or {})
         self.plan = plan or PiiReplacementPlan()
         self.servers = servers
         self.inputs: list[PlanDiscoveryInput] = []
         self.completions: list[PlanCompletion] = []
         self.running_during: dict[str, bool] = {}
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
         self.inputs.append(discovery_input)
         if self.servers:
             self.running_during["classify"] = self.servers[-1].running
-        return dict(self.entity_types)
+        return Classification(entity_types=self.entity_types, replace=self.replace)
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
         self.completions.append(completion)
@@ -102,7 +106,7 @@ class RecordingMapper:
 
 
 class FailingClassifier(PlanEnhancer):
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
         raise AssertionError("LLM classification must not run")
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -166,7 +170,7 @@ class TestResolveColumns:
         assert resolved.used_llm
         assert resolved.settings["name"].entity_type is EntityType.FULL_NAME
         assert resolved.settings["name"].replace is True
-        # The LLM found no entity in patient_id, so the rule answer stands: an ID that repeats a little.
+        # The scripted LLM answers only name and email, so patient_id keeps the rule answer: an ID that repeats a little.
         assert resolved.settings["patient_id"].entity_type is EntityType.UNIQUE_IDENTIFIER
         assert resolved.profile["email"].entity_type is EntityType.EMAIL
         assert _targets(replacement_plan(resolved.settings)) == ["patient_id", "name", "email"]
@@ -202,6 +206,21 @@ class TestResolveColumns:
         assert resolved.settings["name"].replace is True
         assert all("name" not in completion.propose_patterns for completion in classifier.completions)
         assert resolved.settings["name"].pattern is None
+
+    def test_a_value_type_the_user_set_limits_the_llm_entity_types(self) -> None:
+        # Read from a CSV, the INTEGER column could be read as text again for a text-only entity type, unless the
+        # user set its value type.
+        dataframe, profile = read_columns(pd.DataFrame({"contact": ["5550100000", "5550100001"]}), from_text=True)
+        classifier = ScriptedClassifier({})
+
+        resolve_columns(dataframe, profile, _config({"contact": {"value_type": "integer"}}), enhancer=classifier)
+
+        discovery_input = classifier.inputs[0]
+        assert discovery_input.fixed_value_types == {"contact"}
+        assert EntityType.PHONE_NUMBER not in discovery_input.allowed_entity_types(profile["contact"])
+        assert EntityType.PHONE_NUMBER in replace(discovery_input, fixed_value_types=frozenset()).allowed_entity_types(
+            profile["contact"]
+        )
 
     def test_every_entity_type_set_starts_no_llm(
         self, fixture_patient_df: pd.DataFrame, fixture_fake_local_servers: list[FakeLocalServer]
@@ -414,6 +433,104 @@ class TestResolveColumns:
         assert resolved.settings["ref"].pattern == "CUST-10[01]###"
         assert resolved.settings["code"].pattern == "CUST-######"
 
+    def test_llm_answer_wins_where_it_differs_from_the_rules(self) -> None:
+        dataframe = pd.DataFrame(
+            {"email": [f"user{row}@example.com" for row in range(6)], "doctor": ["Ada Byron", "Grace Hopper"] * 3}
+        )
+        classifier = ScriptedClassifier({"email": EntityType.OTHER, "doctor": EntityType.FULL_NAME})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        rules = classifier.inputs[0].rule_classifications
+        assert (rules["email"], rules["doctor"]) == (EntityType.EMAIL, EntityType.OTHER)
+        # ``other`` from the LLM wins over the rules' email too.
+        assert resolved.settings["email"].entity_type is EntityType.OTHER
+        assert resolved.settings["email"].replace is False
+        assert resolved.settings["doctor"].entity_type is EntityType.FULL_NAME
+        assert _targets(replacement_plan(resolved.settings)) == ["doctor"]
+
+    def test_an_llm_text_entity_type_reads_a_csv_integer_column_as_text(self) -> None:
+        phones = [str(5550100000 + row) for row in range(6)]
+        dataframe, profile = read_columns(pd.DataFrame({"contact": phones}), from_text=True)
+        classifier = ScriptedClassifier({"contact": EntityType.PHONE_NUMBER})
+
+        resolved = resolve_columns(dataframe, profile, _config(), enhancer=classifier)
+
+        assert classifier.inputs[0].profile["contact"].value_type == ValueType.INTEGER
+        assert resolved.settings["contact"].value_type == ValueType.TEXT
+        assert resolved.df["contact"].tolist() == phones
+
+    def test_an_llm_text_entity_type_on_a_typed_integer_column_is_an_error(self) -> None:
+        dataframe = pd.DataFrame({"contact": [5550100000 + row for row in range(6)]})
+        classifier = ScriptedClassifier({"contact": EntityType.PHONE_NUMBER})
+
+        with pytest.raises(ParameterError, match="classified as phone_number, which needs value type text"):
+            resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+    def test_columns_only_other_fits_are_not_sent_to_the_llm(self) -> None:
+        # A time of day is never a date of birth, so a column of times can only be other too.
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "name": ["Ada", "Grace", "Alan"],
+                    "price": ["1.5", "2.25", "3.0"],
+                    "blank": [None, None, None],
+                    "birth_time": ["08:30:00", "11:25:00", "23:05:00"],
+                }
+            ),
+            from_text=True,
+        )
+        classifier = ScriptedClassifier({"name": EntityType.FIRST_NAME, "birth_time": EntityType.DATE_OF_BIRTH})
+
+        resolved = resolve_columns(dataframe, profile, _config(), enhancer=classifier)
+
+        assert profile["birth_time"].is_time_only()
+        assert classifier.inputs[0].classify == {"name"}
+        assert [column.name for column in classifier.inputs[0].columns_to_classify] == ["name"]
+        for name in ("price", "blank", "birth_time"):
+            assert resolved.settings[name].entity_type is EntityType.OTHER
+        assert resolved.settings["birth_time"].value_type == ValueType.DATETIME
+
+    def test_a_json_column_is_not_sent_to_the_llm_and_stays_other(self) -> None:
+        # JSON text has spaces, so without the skip the LLM could call it free_text.
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "name": ["Ada", "Grace", "Alan"],
+                    "tags": ['["admin", "staff"]', '["guest"]', '{"role": "staff"}'],
+                }
+            ),
+            from_text=True,
+        )
+        classifier = ScriptedClassifier({"name": EntityType.FIRST_NAME, "tags": EntityType.FREE_TEXT})
+
+        resolved = resolve_columns(dataframe, profile, _config(), enhancer=classifier)
+
+        assert profile["tags"].holds_json
+        assert classifier.inputs[0].classify == {"name"}
+        assert resolved.settings["tags"].entity_type is EntityType.OTHER
+
+    def test_a_debug_log_names_who_decided_each_entity_type(self, caplog: pytest.LogCaptureFixture) -> None:
+        dataframe = pd.DataFrame(
+            {
+                "email": [f"user{row}@example.com" for row in range(6)],
+                "doctor": ["Ada Byron", "Grace Hopper"] * 3,
+                "ward": ["A", "B"] * 3,
+            }
+        )
+        classifier = ScriptedClassifier({"email": EntityType.EMAIL, "doctor": EntityType.FULL_NAME})
+        config = _config({"ward": {"entity_type": "other"}})
+
+        with caplog.at_level(logging.DEBUG):
+            resolve_columns(dataframe, _profile(dataframe), config, enhancer=classifier)
+
+        sources = {
+            record.column: (record.source, getattr(record, "rule_entity_type", None))
+            for record in caplog.records
+            if hasattr(record, "source") and hasattr(record, "column")
+        }
+        assert sources == {"email": ("rules", "email"), "doctor": ("llm", "other"), "ward": ("user", None)}
+
     def test_unmatched_dependency_values_error_names_sampler_values(self) -> None:
         dataframe = pd.DataFrame({"first_name": ["Ada", "Sam"], "sex": ["female", "Q"]})
         config = _config(
@@ -476,7 +593,7 @@ class TestResolveColumns:
                 fixture_patient_df, _profile(fixture_patient_df), _config({"nmae": {"replace": False}}, use_llm=False)
             )
 
-    def test_profiles_select_a_stable_bounded_set_in_dataframe_order(self) -> None:
+    def test_samples_are_a_stable_bounded_set_in_dataframe_order(self) -> None:
         dataframe = pd.DataFrame(
             {
                 "patient_id": [index // 2 for index in range(12)],
@@ -492,12 +609,10 @@ class TestResolveColumns:
         resolve_columns(shuffled, _profile(shuffled), config, enhancer=classifier)
 
         first_input, second_input = classifier.inputs
-        first_profiles = {profile.column_name: profile for profile in first_input.column_profiles}
-        second_profiles = {profile.column_name: profile for profile in second_input.column_profiles}
         assert first_input.group_column == "patient_id"
         assert first_input.protected_columns == frozenset({"event_index"})
-        first_samples = first_profiles["name"].samples
-        second_samples = second_profiles["name"].samples
+        first_samples = _column_samples(first_input.dataframe["name"], first_input.profile["name"])
+        second_samples = _column_samples(second_input.dataframe["name"], second_input.profile["name"])
         assert len(first_samples) == 8
         assert set(first_samples) == set(second_samples)
         assert first_samples == tuple(value for value in dataframe["name"] if value in set(first_samples))
@@ -549,7 +664,7 @@ class TestResolveColumnsWithLocalServer:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         class BrokenClassifier(PlanEnhancer):
-            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
                 raise RuntimeError("inference failed")
 
             def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
@@ -677,3 +792,146 @@ class TestMappingMatchesTheSampler:
 
         with pytest.raises(ParameterError, match="used because no Nemotron-Personas data was found"):
             resolve_columns(_PEOPLE, _profile(_PEOPLE), config)
+
+
+class TestIntegerCodes:
+    """With PII replacement on, an INTEGER gender or ethnic_background column needs the sampler_values the user set."""
+
+    @pytest.mark.parametrize(
+        ("columns", "use_llm", "classifier"),
+        [
+            pytest.param({"sex": {"entity_type": "gender"}}, False, None, id="user"),
+            pytest.param({}, False, None, id="rules"),
+            pytest.param({}, True, ScriptedClassifier({"sex": EntityType.ETHNIC_BACKGROUND}), id="llm"),
+        ],
+    )
+    def test_auto_sampler_values_fail_whichever_source_set_the_entity_type(
+        self, columns: dict[str, dict[str, object]], use_llm: bool, classifier: PlanEnhancer | None
+    ) -> None:
+        # No column depends on sex: the check doesn't need a dependency.
+        dataframe = pd.DataFrame(
+            {"email": ["ada@example.com", "alan@example.com", "sam@example.com"], "sex": [0, 1, 0]}
+        )
+        config = _config(columns, use_llm=use_llm)
+
+        with pytest.raises(ParameterError, match=r"'sex' hold integer codes.*Set sampler_values"):
+            resolve_columns(
+                dataframe,
+                _profile(dataframe),
+                config,
+                enhancer=classifier,
+                mapping_discoverer=FailingClassifier(),
+                sampler_value_catalog=_GENDER_CATALOG,
+            )
+
+    def test_fails_before_the_llm_is_asked_for_a_mapping(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [0, 1, 0]})
+        config = _config(
+            {"first_name": {"entity_type": "first_name", "depends_on": ["sex"]}, "sex": {"entity_type": "gender"}}
+        )
+
+        # FailingClassifier raises AssertionError if the mapping is asked for, so a ParameterError shows it wasn't.
+        with pytest.raises(ParameterError, match="integer codes"):
+            resolve_columns(
+                dataframe,
+                _profile(dataframe),
+                config,
+                mapping_discoverer=FailingClassifier(),
+                sampler_value_catalog=_GENDER_CATALOG,
+            )
+
+    def test_set_sampler_values_map_the_codes(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [1, 0, 1]})
+        config = _config(
+            {
+                "first_name": {"entity_type": "first_name", "depends_on": ["sex"]},
+                "sex": {"entity_type": "gender", "sampler_values": {"0": ["male"], "1": ["female"]}},
+            },
+            use_llm=False,
+        )
+
+        resolved = resolve_columns(
+            dataframe,
+            _profile(dataframe),
+            config,
+            mapping_discoverer=FailingClassifier(),
+            sampler_value_catalog=_GENDER_CATALOG,
+        )
+
+        assert replacement_plan(resolved.settings).data_to_sampler_value_mapping["sex"] == {
+            "0": ["male"],
+            "1": ["female"],
+        }
+
+    def test_replacement_off_skips_the_check(self) -> None:
+        dataframe = pd.DataFrame({"first_name": ["Ada", "Alan", "Sam"], "sex": [0, 1, 0]})
+        config = _config({"sex": {"entity_type": "gender"}}, replace_pii=None, use_llm=False)
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config)
+
+        assert resolved.settings["sex"].sampler_values == "auto"
+
+
+class TestReplaceWhenPersonal:
+    """For an ID or free-text column whose replace is auto, LLM classification decides whether it may hold PII."""
+
+    @staticmethod
+    def _dataframe() -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "patient_id": ["P1", "P2", "P3"],
+                "receipt_number": ["R1", "R2", "R3"],
+                "notes": ["Ada called about her visit", "Grace asked for a refill", "Alan missed his appointment"],
+                "description": ["A soft cotton shirt", "A blue wool hat for winter", "A pair of red running shoes"],
+            }
+        )
+
+    def test_the_llm_answer_is_replace_unless_the_user_set_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        dataframe = self._dataframe()
+        classifier = ScriptedClassifier(
+            {
+                "patient_id": EntityType.UNIQUE_IDENTIFIER,
+                "receipt_number": EntityType.UNIQUE_IDENTIFIER,
+                "notes": EntityType.FREE_TEXT,
+                "description": EntityType.FREE_TEXT,
+            },
+            replace={"patient_id": True, "receipt_number": False, "notes": True, "description": False},
+        )
+        config = _config({"description": {"replace": True}})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), config, enhancer=classifier)
+
+        assert {name: column.replace for name, column in resolved.settings.items()} == {
+            "patient_id": True,
+            "receipt_number": False,
+            "notes": True,
+            "description": True,
+        }
+        assert sorted(_targets(replacement_plan(resolved.settings))) == ["description", "notes", "patient_id"]
+        kept_logs = [record for record in caplog.records if "hold no personal information" in record.getMessage()]
+        assert [getattr(record, "columns", None) for record in kept_logs] == [["receipt_number"]]
+        llm_replace = {
+            getattr(record, "column", None): getattr(record, "llm_replace", None)
+            for record in caplog.records
+            if hasattr(record, "llm_replace")
+        }
+        assert llm_replace == {"patient_id": True, "receipt_number": False, "notes": True, "description": False}
+
+    def test_an_answer_for_a_column_that_ends_up_other_is_ignored(self) -> None:
+        # A row counter isn't sent to the LLM, so it keeps the rules' answer and gets no replace answer.
+        dataframe = pd.DataFrame({"Unnamed: 0": [2, 0, 1], "name": ["Ada", "Grace", "Alan"]})
+        classifier = ScriptedClassifier({"Unnamed: 0": EntityType.UNIQUE_IDENTIFIER}, replace={"Unnamed: 0": True})
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(), enhancer=classifier)
+
+        assert resolved.settings["Unnamed: 0"].entity_type == EntityType.OTHER
+        assert resolved.settings["Unnamed: 0"].replace is False
+
+    def test_without_the_llm_id_and_free_text_columns_are_replaced(self) -> None:
+        dataframe = self._dataframe()
+
+        resolved = resolve_columns(dataframe, _profile(dataframe), _config(use_llm=False))
+
+        assert resolved.settings["receipt_number"].entity_type == EntityType.UNIQUE_IDENTIFIER
+        assert resolved.settings["receipt_number"].replace is True

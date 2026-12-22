@@ -15,6 +15,7 @@ from nemo_safe_synthesizer.config.columns import SETTING_FIELDS, ColumnSettings,
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.column_settings import (
     Classification,
+    allowed_entity_types,
     check_column_names,
     columns_to_read_as_text,
     fill_allowed_values,
@@ -258,6 +259,25 @@ class TestResolve:
             assert (settings[name].value_type, profile[name].value_type) == (ValueType.TEXT, ValueType.TEXT)
             assert list(df[name]) == written
         assert (settings["phone"].entity_type, settings["phone"].replace) == (EntityType.PHONE_NUMBER, True)
+
+    def test_allowed_entity_types_follow_the_value_type_and_how_it_was_read(self):
+        frame = pd.DataFrame({"n": ["5551230000", "5551230001"], "t": ["08:30:00", "11:25:00"]})
+        _, from_csv = read_columns(frame, from_text=True)
+        _, typed = read_columns(pd.DataFrame({"n": [5551230000, 5551230001]}), from_text=False)
+        integer_types = {
+            EntityType.UNIQUE_IDENTIFIER,
+            EntityType.GENDER,
+            EntityType.ETHNIC_BACKGROUND,
+            EntityType.OTHER,
+        }
+
+        assert allowed_entity_types(typed["n"]) == integer_types
+        assert allowed_entity_types(from_csv["n"]) == frozenset(EntityType)
+        assert allowed_entity_types(from_csv["n"], fixed_value_type=True) == integer_types
+        # A time of day read from a CSV is read as text again to be a date of birth, so it may be one.
+        assert from_csv["t"].is_time_only()
+        assert EntityType.DATE_OF_BIRTH in allowed_entity_types(from_csv["t"])
+        assert EntityType.DATE_OF_BIRTH not in allowed_entity_types(from_csv["t"], fixed_value_type=True)
 
     def test_an_id_or_coded_gender_stays_integer(self):
         classification = Classification(entity_types={"id": EntityType.UNIQUE_IDENTIFIER, "sex": EntityType.GENDER})

@@ -158,17 +158,23 @@ another column's `depends_on`.
 | `first_name`, `middle_name`, `last_name`, `full_name` | Yes | Name template |
 | `email` | Yes | Name template |
 | `phone_number` | Yes | Character mask |
-| `credit_debit_card`, `api_key`, `unique_identifier` | Yes, unless `replace` is false | Character mask |
+| `credit_debit_card`, `api_key` | Yes | Character mask |
+| `unique_identifier` | Yes, when it may hold personal information | Character mask |
 | `date_of_birth` | Yes, shifted by days or weeks | Date format |
 | `street_address`, `national_id`, `ipv4`, `ipv6` | Yes | None |
-| `free_text` | PII inside the text, unless `replace` is false | None |
+| `free_text` | PII inside the text, when the column may hold personal information | None |
 | `gender`, `ethnic_background`, `organization` | Kept | None |
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
 `unique_identifier` covers any ID of a person or a record, such as a patient,
 account, order or transaction number. `free_text` covers notes, reviews and
-any other free-form text, with or without PII.
+any other free-form text, with or without PII. These two are replaced only
+when their values may contain personal information. If you leave `replace` as
+`auto`, LLM classification decides this for each column. A customer ID or a
+column of notes is replaced. An order number or a column of category labels is
+kept. Without LLM classification, every ID and free-text column is replaced.
+Set `replace` in `data.columns` to decide yourself.
 
 Dates have no entity type; a date column has the `datetime` value type. The
 one exception is `date_of_birth`, which is replaced.
@@ -300,6 +306,21 @@ data:
         Black or African American: [black]
 ```
 
+Some gender or ethnicity columns hold integer codes, like `0` and `1`. Only
+you know what the codes mean. With PII replacement on, such a column must set
+`sampler_values`, even when no other column depends on it. Otherwise the run
+stops before replacement. Quote the codes, because `sampler_values` keys are
+text:
+
+```yaml
+data:
+  columns:
+    sex:
+      sampler_values:
+        "0": [male]
+        "1": [female]
+```
+
 Each list allows any of the sampler values it names. The saved settings add
 the common spellings the run mapped to the entries you set, so they list every
 mapping replacement used; an entry you set wins over a common spelling for the
@@ -428,8 +449,9 @@ Parts of replacement were built and tuned for English text and US conventions:
 
 ## Classification LLM
 
-LLM classification decides the entity type of every column you leave `auto`,
-proposes patterns, chooses dependencies, and maps values. *Changes in #866.* It runs whether PII
+LLM classification decides the entity type of every column you leave
+`auto`, decides whether ID and free-text columns are replaced, proposes
+patterns, chooses dependencies, and maps values. It runs whether PII
 replacement is on or off, and its settings are in the top-level
 `column_classification` section. It doesn't run when
 `column_classification.use_llm` is false or in a `--validate` run. It also

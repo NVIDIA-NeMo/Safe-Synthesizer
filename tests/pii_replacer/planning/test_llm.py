@@ -15,6 +15,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from nemo_safe_synthesizer.config.column_classification import ColumnClassificationParameters
+from nemo_safe_synthesizer.config.columns import ValueType
 from nemo_safe_synthesizer.config.data import DataParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
@@ -26,7 +27,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiReplacementPlan,
     is_columns_to_replace_type,
 )
-from nemo_safe_synthesizer.data_processing.column_settings import replacement_plan
+from nemo_safe_synthesizer.data_processing.column_settings import Classification, replacement_plan
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
 from nemo_safe_synthesizer.pii_replacer.llm_client import TransientInferenceError, resolve_inference_settings
@@ -45,12 +46,12 @@ from nemo_safe_synthesizer.pii_replacer.planning.llm import (
     RETRY_MAX_DELAY_SECONDS,
     _aligned_samples,
     _bounded_batches,
+    _column_batches,
+    _column_payload,
     _exclusive_dependency_rule,
     _json_bytes,
-    _profile_batches,
     _submitted_names,
 )
-from nemo_safe_synthesizer.pii_replacer.planning.resolver import _profile_columns
 from nemo_safe_synthesizer.pii_replacer.planning.validation import get_protected_columns, validate_plan
 
 
@@ -118,13 +119,13 @@ class FixedEnhancer(PlanEnhancer):
     def __init__(self, plan: PiiReplacementPlan) -> None:
         self.plan = plan
 
-    def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
-        found: dict[str, EntityType | None] = {}
+    def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
+        found: dict[str, EntityType] = {}
         for spec in self.plan.columns_to_replace:
             found.setdefault(spec.column_name, spec.entity_type)
             for dependency in spec.depends_on:
                 found.setdefault(dependency.column_name, dependency.entity_type)
-        return found
+        return Classification(entity_types=found)
 
     def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
         return self.plan
@@ -139,42 +140,55 @@ def resolve_plan(
 ) -> PiiReplacementPlan:
     """Classify every column with ``enhancer``, complete the plan built from the answers, and check it, as resolution does.
 
-    Every replaced column whose entity type takes a pattern gets one proposed, and, with ``replacing``,
+    Every replaced TEXT column whose entity type takes a pattern gets one proposed, and, with ``replacing``,
     every replaced column gets its dependencies selected.
     """
     protected = get_protected_columns(data_config)
+    profile = _profile(dataframe)
     answers = enhancer.classify(
         PlanDiscoveryInput(
             dataframe=dataframe,
+            profile=profile,
             group_column=data_config.group_training_examples_by,
             protected_columns=protected,
-            column_profiles=_profile_columns(dataframe),
+            classify=frozenset(column.name for column in profile.columns),
         )
     )
-    entity_types = {str(name): answers.get(str(name)) or EntityType.OTHER for name in dataframe.columns}
+    entity_types = {column.name: answers.entity_types.get(column.name, EntityType.OTHER) for column in profile.columns}
+    profile = profile.model_copy(
+        update={
+            "columns": [
+                column.model_copy(update={"entity_type": entity_types[column.name]}) for column in profile.columns
+            ]
+        }
+    )
+    # An ID or free-text column whose values the LLM found hold no personal information is kept, as column
+    # settings decide.
+    kept = {name for name, value in answers.replace.items() if not value}
     plan = PiiReplacementPlan(
         columns_to_replace=[
             PiiColumnPlan(column_name=name, entity_type=entity_type)
             for name, entity_type in entity_types.items()
-            if is_columns_to_replace_type(entity_type) and name not in protected
+            if is_columns_to_replace_type(entity_type) and name not in protected | kept
         ]
     )
     targets = [spec.column_name for spec in plan.columns_to_replace]
-    propose = frozenset(name for name in targets if ENTITY_BY_TYPE[entity_types[name]].pattern_syntax is not None)
+    propose = frozenset(
+        name
+        for name in targets
+        if profile[name].value_type == ValueType.TEXT and ENTITY_BY_TYPE[entity_types[name]].pattern_syntax is not None
+    )
     if targets:
         plan = enhancer.complete_plan(
             PlanCompletion(
                 dataframe=dataframe,
                 plan=plan,
-                entity_types=entity_types,
-                column_profiles=_profile_columns(
-                    dataframe.loc[:, [name for name in dataframe.columns if name in propose]]
-                ),
+                profile=profile,
                 propose_patterns=propose,
                 select_dependencies=frozenset(targets) if replacing else frozenset(),
             )
         )
-    validate_plan(dataframe, plan, data_config=data_config)
+    validate_plan(dataframe, plan, data_config=data_config, check_patterns=set())
     return plan
 
 
@@ -187,16 +201,26 @@ def _local_config(*, max_workers: int = 8) -> ColumnClassificationParameters:
 
 
 def _classifications(
-    entities: Mapping[str, str | None],
+    entities: Mapping[str, str],
     *,
     patterns: Mapping[str, str] | None = None,
     pattern_responses: Sequence[str | Exception] = (),
+    replace: Mapping[str, bool] | None = None,
 ) -> ClassificationScript:
-    """Script a classification reply and the patterns its batch's patterns request returns."""
+    """Script a classification reply and the patterns its batch's patterns request returns.
+
+    ``replace`` gives the model's answer for the columns it names; the others answer without the key.
+    """
+    replace = replace or {}
     response = json.dumps(
         {
             "classifications": [
-                {"column_name": column, "entity_type": entity_type} for column, entity_type in entities.items()
+                {
+                    "column_name": column,
+                    "entity_type": entity_type,
+                    **({"replace": replace[column]} if column in replace else {}),
+                }
+                for column, entity_type in entities.items()
             ]
         }
     )
@@ -249,9 +273,9 @@ class TestClassificationBatching:
         captured: list[PlanDiscoveryInput] = []
 
         class CapturingClassifier(PlanEnhancer):
-            def classify(self, discovery_input: PlanDiscoveryInput) -> dict[str, EntityType | None]:
+            def classify(self, discovery_input: PlanDiscoveryInput) -> Classification:
                 captured.append(discovery_input)
-                return {}
+                return Classification()
 
             def complete_plan(self, completion: PlanCompletion) -> PiiReplacementPlan:
                 return completion.plan
@@ -261,7 +285,7 @@ class TestClassificationBatching:
             DataParameters(),
             enhancer=CapturingClassifier(),
         )
-        batches = _profile_batches(captured[0].column_profiles)
+        batches = _column_batches([_column_payload(captured[0], column) for column in captured[0].columns_to_classify])
 
         assert len(batches) > 1
         assert len(batches[0]) == MAX_BATCH_ENTRIES
@@ -509,15 +533,17 @@ class TestLLMPlanEnhancer:
         classification_payload = json.loads(classification_messages[1]["content"])
         assert classification_payload["discovery_context"] == {"group_column": None}
         assert '"classifications":[{"column_name":' in classification_messages[0]["content"]
-        assert set(classification_payload["column_profiles"][0]) == {
+        assert set(classification_payload["columns"][0]) == {
             "column_name",
-            "dtype",
+            "value_type",
             "non_null_count",
+            "null_count",
             "unique_count",
-            "unique_ratio",
+            "singleton_count",
+            "mean_spaces",
             "samples",
         }
-        assert set(classification_payload) == {"discovery_context", "entity_catalog", "column_profiles"}
+        assert set(classification_payload) == {"discovery_context", "entity_catalog", "columns"}
         assert "heuristic" not in classification_messages[0]["content"]
         assert "disposition" not in json.dumps(classification_model.model_json_schema())
 
@@ -581,6 +607,128 @@ class TestLLMPlanEnhancer:
             in dependency_messages[0]["content"]
         )
 
+    def test_each_column_shows_its_profile_and_the_rules_answer(self) -> None:
+        # Dates are shown as the input wrote them. Both columns were parsed from text, so they can be read as
+        # text again and every entity type fits them: neither lists allowed_entity_types.
+        dataframe, profile = read_columns(
+            pd.DataFrame({"dob": ["01/15/1980", "02/20/1975"], "customer_id": ["1001", "1002"]}), from_text=True
+        )
+        rules = {
+            "dob": EntityType.DATE_OF_BIRTH,
+            "customer_id": EntityType.UNIQUE_IDENTIFIER,
+        }
+        enhancer, transport = _enhancer(
+            [_classifications({"dob": "date_of_birth", "customer_id": "unique_identifier"})]
+        )
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+                classify=frozenset(map(str, dataframe.columns)),
+            )
+        )
+
+        payload = json.loads(transport.calls[0][0][1]["content"])
+        counts = {"non_null_count": 2, "null_count": 0, "unique_count": 2, "singleton_count": 2}
+        assert payload["columns"] == [
+            {
+                "column_name": "dob",
+                "value_type": "datetime",
+                "pattern": "%m/%d/%Y",
+                **counts,
+                "rule_entity_type": "date_of_birth",
+                "samples": ["01/15/1980", "02/20/1975"],
+            },
+            {
+                "column_name": "customer_id",
+                "value_type": "integer",
+                **counts,
+                "rule_entity_type": "unique_identifier",
+                "samples": ["1001", "1002"],
+            },
+        ]
+        assert classified.entity_types == {
+            "dob": EntityType.DATE_OF_BIRTH,
+            "customer_id": EntityType.UNIQUE_IDENTIFIER,
+        }
+
+    def test_only_the_columns_to_classify_are_sent(self) -> None:
+        dataframe, profile = read_columns(
+            pd.DataFrame({"name": ["Ada Byron", "Grace Hopper"], "weight": ["50.5", "60.25"]}), from_text=True
+        )
+        rules = {name: EntityType.OTHER for name in ("name", "weight")}
+        enhancer, transport = _enhancer([_classifications({"name": "full_name"})])
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+                classify=frozenset({"name"}),
+            )
+        )
+
+        assert [column["column_name"] for column in json.loads(transport.calls[0][0][1]["content"])["columns"]] == [
+            "name"
+        ]
+        assert classified.entity_types == {"name": EntityType.FULL_NAME}
+
+    def test_replace_answers_are_kept_for_id_and_free_text_columns(self) -> None:
+        dataframe, profile = read_columns(
+            pd.DataFrame(
+                {
+                    "patient_id": ["P1", "P2"],
+                    "receipt_number": ["R1", "R2"],
+                    "notes": ["Ada called about her visit", "Grace asked for a refill today"],
+                    "description": ["A soft cotton shirt with long sleeves", "A blue wool hat for cold days"],
+                    "user_email": ["ada@example.com", "grace@example.com"],
+                }
+            ),
+            from_text=True,
+        )
+        names = list(dataframe.columns)
+        rules = {name: EntityType.OTHER for name in names}
+        enhancer, _ = _enhancer(
+            [
+                _classifications(
+                    {
+                        "patient_id": "unique_identifier",
+                        "receipt_number": "unique_identifier",
+                        "notes": "free_text",
+                        "description": "free_text",
+                        "user_email": "email",
+                    },
+                    replace={
+                        "patient_id": True,
+                        "receipt_number": False,
+                        "notes": True,
+                        "description": False,
+                        "user_email": False,
+                    },
+                )
+            ]
+        )
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                rule_classifications=rules,
+                classify=frozenset(names),
+            )
+        )
+
+        # An answer for another entity type, such as the email's, is ignored.
+        assert classified.replace == {"patient_id": True, "receipt_number": False, "notes": True, "description": False}
+
     def test_types_and_patterns_are_separate_requests(self) -> None:
         dataframe = pd.DataFrame(
             {
@@ -593,7 +741,7 @@ class TestLLMPlanEnhancer:
         enhancer, transport = _enhancer(
             [
                 _classifications(
-                    {"phone": "phone_number", "email": "email", "ssn": "national_id", "visits": None},
+                    {"phone": "phone_number", "email": "email", "ssn": "national_id", "visits": "other"},
                     patterns={"phone": "&#-%#"},
                 )
             ]
@@ -606,9 +754,16 @@ class TestLLMPlanEnhancer:
             "email": None,
             "ssn": None,
         }
-        type_messages, _ = transport.calls[0]
-        assert "NSS decides on its own which columns to replace" in type_messages[0]["content"]
-        assert "pattern" not in type_messages[0]["content"]
+        type_messages, type_model = transport.calls[0]
+        assert (
+            "for IDs and free text, whether its values may contain personal information" in type_messages[0]["content"]
+        )
+        # The classification request asks for no patterns; that is the patterns request's job.
+        assert set(type_model.model_json_schema()["$defs"]["_ProposedClassification"]["properties"]) == {
+            "column_name",
+            "entity_type",
+            "replace",
+        }
         type_payload = json.loads(type_messages[1]["content"])
         assert all(set(entity) == {"entity_type", "description"} for entity in type_payload["entity_catalog"])
         assert all(entity["description"] for entity in type_payload["entity_catalog"])
@@ -679,7 +834,7 @@ class TestLLMPlanEnhancer:
                         "event_index": "unique_identifier",
                         "first_name": "first_name",
                         "sex": "gender",
-                        "weight": None,
+                        "weight": "other",
                     }
                 ),
                 _dependency_selection(),
@@ -838,7 +993,7 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({" phone": ["555-0100"], "visits ": [3]})
         patterns = json.dumps({"patterns": [{"column_name": "phone ", "pattern": "###-####"}]})
         enhancer, transport = _enhancer(
-            [_classifications({"phone": "phone_number", "visits": None}, pattern_responses=[patterns])]
+            [_classifications({"phone": "phone_number", "visits": "other"}, pattern_responses=[patterns])]
         )
 
         plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
@@ -859,12 +1014,108 @@ class TestLLMPlanEnhancer:
     def test_submitted_names(self, submitted: list[str], returned: list[str], expected: list[str]) -> None:
         assert _submitted_names(submitted, returned) == expected
 
+    def test_a_typed_column_lists_the_entity_types_its_value_type_allows(self) -> None:
+        dataframe = pd.DataFrame({"amount": [1001, 1002], "note": ["a b", "c d"]})
+        enhancer, transport = _enhancer([_classifications({"amount": "other", "note": "other"})])
+
+        enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=_profile(dataframe),
+                group_column=None,
+                protected_columns=frozenset(),
+                classify=frozenset(map(str, dataframe.columns)),
+            )
+        )
+
+        amount, note = json.loads(transport.calls[0][0][1]["content"])["columns"]
+        assert amount["allowed_entity_types"] == ["unique_identifier", "gender", "ethnic_background", "other"]
+        assert "allowed_entity_types" not in note
+
+    def test_an_entity_type_a_typed_column_cant_hold_keeps_the_rule_answer(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dataframe = pd.DataFrame({"account": [1001, 1002]})
+        rules = {"account": EntityType.UNIQUE_IDENTIFIER}
+        enhancer, transport = _enhancer([_classifications({"account": "phone_number"}, replace={"account": False})])
+
+        with caplog.at_level(logging.INFO):
+            classified = enhancer.classify(
+                PlanDiscoveryInput(
+                    dataframe=dataframe,
+                    profile=_profile(dataframe),
+                    group_column=None,
+                    protected_columns=frozenset(),
+                    rule_classifications=rules,
+                    classify=frozenset(map(str, dataframe.columns)),
+                )
+            )
+
+        assert list(classified.entity_types.values()) == [EntityType.UNIQUE_IDENTIFIER]
+        # The replace answer was given for an entity type the column can't hold, so it is dropped.
+        assert classified.replace == {}
+        assert len(transport.calls) == 1
+        assert "they keep the rules' answer" in caplog.text
+
+    def test_an_entity_type_a_typed_column_cant_hold_becomes_other_without_a_rule_answer(self) -> None:
+        dataframe = pd.DataFrame({"amount": [1001, 1002]})
+        enhancer, transport = _enhancer([_classifications({"amount": "phone_number"})])
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=_profile(dataframe),
+                group_column=None,
+                protected_columns=frozenset(),
+                classify=frozenset(map(str, dataframe.columns)),
+            )
+        )
+
+        assert list(classified.entity_types.values()) == [EntityType.OTHER]
+        assert len(transport.calls) == 1
+
+    def test_a_column_read_from_text_may_get_a_text_only_entity_type(self) -> None:
+        dataframe, profile = read_columns(pd.DataFrame({"phone": ["5551234567", "5559876543"]}), from_text=True)
+        enhancer, transport = _enhancer([_classifications({"phone": "phone_number"})])
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                classify=frozenset(map(str, dataframe.columns)),
+            )
+        )
+
+        assert profile["phone"].value_type == ValueType.INTEGER
+        assert list(classified.entity_types.values()) == [EntityType.PHONE_NUMBER]
+        assert len(transport.calls) == 1
+
+    def test_a_column_read_from_text_with_a_value_type_the_user_set_is_typed(self) -> None:
+        dataframe, profile = read_columns(pd.DataFrame({"phone": ["5551234567", "5559876543"]}), from_text=True)
+        enhancer, transport = _enhancer([_classifications({"phone": "phone_number"})])
+
+        classified = enhancer.classify(
+            PlanDiscoveryInput(
+                dataframe=dataframe,
+                profile=profile,
+                group_column=None,
+                protected_columns=frozenset(),
+                fixed_value_types=frozenset({"phone"}),
+                classify=frozenset(map(str, dataframe.columns)),
+            )
+        )
+
+        assert list(classified.entity_types.values()) == [EntityType.OTHER]
+        assert len(transport.calls) == 1
+
     def test_missing_classification_retries_with_validation_feedback(self) -> None:
         dataframe = pd.DataFrame({"name": ["Ada"], "email": ["ada@example.com"]})
         enhancer, transport = _enhancer(
             [
-                _classifications({"name": None}),
-                _classifications({"name": None, "email": None}),
+                _classifications({"name": "other"}),
+                _classifications({"name": "other", "email": "other"}),
             ]
         )
 
@@ -885,12 +1136,12 @@ class TestLLMPlanEnhancer:
         duplicate = json.dumps(
             {
                 "classifications": [
-                    {"column_name": "name", "entity_type": None},
-                    {"column_name": "name", "entity_type": None},
+                    {"column_name": "name", "entity_type": "other"},
+                    {"column_name": "name", "entity_type": "other"},
                 ]
             }
         )
-        enhancer, transport = _enhancer([duplicate, _classifications({"name": None, "email": None})])
+        enhancer, transport = _enhancer([duplicate, _classifications({"name": "other", "email": "other"})])
 
         plan = resolve_plan(
             dataframe,
@@ -992,11 +1243,11 @@ class TestLLMPlanEnhancer:
         ("entity_type", "pattern"),
         [
             pytest.param("street_address", "### Main St", id="entity-without-pattern-syntax"),
-            pytest.param(None, "### Main St", id="unclassified-column"),
+            pytest.param("other", "### Main St", id="other-column"),
             pytest.param("street_address", "  ", id="blank-pattern"),
         ],
     )
-    def test_pattern_the_column_cannot_use_is_ignored(self, entity_type: str | None, pattern: str) -> None:
+    def test_pattern_the_column_cannot_use_is_ignored(self, entity_type: str, pattern: str) -> None:
         dataframe = pd.DataFrame({"address": ["123 Main St"]})
         enhancer, transport = _enhancer([_classifications({"address": entity_type}, patterns={"address": pattern})])
 
@@ -1011,7 +1262,7 @@ class TestLLMPlanEnhancer:
 
     def test_patterns_request_is_skipped_when_no_column_takes_a_pattern(self) -> None:
         dataframe = pd.DataFrame({"ssn": ["123-45-6789"], "visits": [3]})
-        enhancer, transport = _enhancer([_classifications({"ssn": "national_id", "visits": None})])
+        enhancer, transport = _enhancer([_classifications({"ssn": "national_id", "visits": "other"})])
 
         plan = resolve_plan(dataframe, DataParameters(), enhancer=enhancer)
 
@@ -1148,9 +1399,9 @@ class TestLLMPlanEnhancer:
         dataframe = pd.DataFrame({"name": ["Ada"], "email": ["ada@example.com"]})
         enhancer, transport = _enhancer(
             [
-                _classifications({"name": None}),
+                _classifications({"name": "other"}),
                 TransientInferenceError("temporary"),
-                _classifications({"name": None, "email": None}),
+                _classifications({"name": "other", "email": "other"}),
             ]
         )
 
@@ -1188,11 +1439,13 @@ class TestLLMPlanEnhancer:
 
     def test_logs_exclude_samples_prompts_and_responses(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG)
-        dataframe = pd.DataFrame({"phone": ["+1-415-555-0100", "+1-212-555-0199"], "secret": ["raw-private-value"] * 2})
+        dataframe = pd.DataFrame(
+            {"phone": ["+1-415-555-0100", "+1-212-555-0199"], "private_note": ["raw-private-value"] * 2}
+        )
         enhancer, transport = _enhancer(
             [
                 '{"classifications": "raw-response-text"}',
-                _classifications({"phone": "phone_number", "secret": None}, patterns={"phone": "literal"}),
+                _classifications({"phone": "phone_number", "private_note": "other"}, patterns={"phone": "literal"}),
                 json.dumps({"pattern": "raw-repair-1"}),
                 json.dumps({"pattern": "raw-repair-2"}),
                 json.dumps({"pattern": "raw-repair-3"}),
@@ -1403,7 +1656,7 @@ class TestInferencePassedInCode:
         monkeypatch.setenv("NSS_INFERENCE_KEY", "env-key")  # pragma: allowlist secret
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
         monkeypatch.setenv("NSS_INFERENCE_TIMEOUT", "soon")
-        requests = _gateway(monkeypatch, _classifications({"notes": None}).response)
+        requests = _gateway(monkeypatch, _classifications({"notes": "other"}).response)
 
         dataframe = pd.DataFrame({"notes": ["hello"]})
         resolve_columns(dataframe, _profile(dataframe), SafeSynthesizerParameters(), inference=GATEWAY_INFERENCE)
@@ -1415,7 +1668,7 @@ class TestInferencePassedInCode:
 
     def test_classification_without_replacement_uses_the_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NSS_INFERENCE_LOCAL_PROFILE", "gpt-oss-120b")
-        requests = _gateway(monkeypatch, _classifications({"notes": None}).response)
+        requests = _gateway(monkeypatch, _classifications({"notes": "other"}).response)
         dataframe = pd.DataFrame({"notes": ["hello"]})
 
         resolve_columns(
@@ -1460,8 +1713,20 @@ class TestInferencePassedInCode:
 
 
 @pytest.mark.unit
+def _typed_profile(entity_types: Mapping[str, EntityType]) -> DatasetProfile:
+    """Return a profile of one-row text columns with the given resolved entity types."""
+    profile = _profile(pd.DataFrame({name: ["x"] for name in entity_types}))
+    return profile.model_copy(
+        update={
+            "columns": [
+                column.model_copy(update={"entity_type": entity_types[column.name]}) for column in profile.columns
+            ]
+        }
+    )
+
+
 class TestDependencyOptions:
-    """The sources each target may depend on come from the plan and the resolved entity types."""
+    """The sources each target may depend on come from the plan and the profile's resolved entity types."""
 
     def test_sources_follow_the_catalog_relationships(self) -> None:
         entity_types = {
@@ -1476,7 +1741,7 @@ class TestDependencyOptions:
             ]
         )
 
-        options = llm_module._dependency_options(plan, entity_types, {"email", "first_name"})
+        options = llm_module._dependency_options(plan, _typed_profile(entity_types), {"email", "first_name"})
 
         assert options == {
             "email": {EntityType.FIRST_NAME: ["first_name"], EntityType.ORGANIZATION: ["company"]},
@@ -1488,13 +1753,13 @@ class TestDependencyOptions:
         entity_types = {"email": EntityType.EMAIL, "first_name": EntityType.FIRST_NAME}
         plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
 
-        assert llm_module._dependency_options(plan, entity_types, {"email"}) == {}
+        assert llm_module._dependency_options(plan, _typed_profile(entity_types), {"email"}) == {}
 
     def test_selected_sources_become_the_targets_dependencies(self) -> None:
-        entity_types = {"email": EntityType.EMAIL, "company": EntityType.ORGANIZATION}
         plan = PiiReplacementPlan(columns_to_replace=[PiiColumnPlan(column_name="email", entity_type=EntityType.EMAIL)])
+        company = ConditioningColumn(column_name="company", entity_type=EntityType.ORGANIZATION)
 
-        result = llm_module._with_dependencies(plan, {"email": ["company"]}, entity_types)
+        result = llm_module._with_dependencies(plan, {"email": [company]})
 
         (dependency,) = result.columns_to_replace[0].depends_on
         assert (dependency.column_name, dependency.entity_type) == ("company", EntityType.ORGANIZATION)
@@ -1508,4 +1773,12 @@ class TestDependencyOptions:
         )
 
         with pytest.raises(ValidationError, match="mutually exclusive conditioner groups"):
-            llm_module._with_dependencies(plan, {"email": ["first", "full"]}, entity_types)
+            llm_module._with_dependencies(
+                plan,
+                {
+                    "email": [
+                        ConditioningColumn(column_name=name, entity_type=entity_types[name])
+                        for name in ("first", "full")
+                    ]
+                },
+            )
