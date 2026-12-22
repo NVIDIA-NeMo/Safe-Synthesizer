@@ -62,6 +62,11 @@ docs/conf.py
 !docs/**/_snippets/**/*.log
 docs/**/_snippets/**/*.tgz
 
+# Fern reading pages generated from tutorial notebooks.
+# Keep the authored tutorial index.
+/docs/tutorials/*.mdx
+!/docs/tutorials/index.mdx
+
 # artifacts from running Jupyter notebooks
 .ipynb_checkpoints/
 

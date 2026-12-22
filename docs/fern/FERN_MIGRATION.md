@@ -16,7 +16,7 @@ for how to run and use Fern.
 5. PR to generate API reference pages and include them in the docs.
    Include [SDGR-110](https://linear.app/nvidia/issue/SDGR-110/replace-sphinx-roles-in-docstrings-when-docs-move-to-fern)
    to replace Sphinx roles in docstrings or convert them to links in the API generator.
-6. PR to improve notebook handling and rendering.
+6. DONE in [notebook authoring (#862)](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/862) and [Fern notebook rendering (#863)](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/863) - Improve and consolidate notebook rendering.
 7. PR to configure production publishing and release versioning.
 8. Make Fern docs public by requesting publication in `cdd-fern`.
 9. Update links to the approved `nvidia.docs` location, including repository
@@ -38,9 +38,9 @@ team has confirmed the URLs and provisioned the preview token. Production
 publishing and frozen Fern release versions are not configured.
 
 The API Reference entry is omitted pending generated API pages; inline Python
-symbol names currently have no API links. Tutorial notebooks have static MDX
-companions, but their handling and rendering need further work. Historical
-versions remain on GitHub Pages.
+symbol names currently have no API links. Fern check, serve, and preview
+generate gitignored tutorial MDX from the runnable notebooks without executing
+cells or including saved outputs. Historical versions remain on GitHub Pages.
 
 ## Required during migration: update both formats
 
