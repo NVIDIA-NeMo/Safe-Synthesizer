@@ -10,15 +10,15 @@ them by these names:
 - Value type detection (``read_columns``, in this module): reads the raw text and sets ``value_type``, the
   format ``pattern`` and the counts in ``stats``.
 - Rule-based classification: sets ``entity_type`` from rules on the values and the column name.
-- LLM classification: sets ``entity_type`` with an LLM.
+- LLM classification: revises ``entity_type``; where it answers, its answer wins.
 - Column flags: sets ``categorical`` and ``evaluate_quality``.
 
 Each step skips a field the user set in ``data.columns`` (see ``config.columns``), and
 ``data_processing.column_settings`` combines the steps. The decided profile is saved with the
 training split, from which ``read_saved_profile`` rebuilds it for a resumed run.
 
-This module holds value type detection (``read_columns``) and the column flags (``finalize_profile``).
-Rule-based classification is ``_rule_entity_type``, with one rule, for free text. Changes in #865.
+This module holds value type detection (``read_columns``) and the column flags (``finalize_profile``);
+``column_classification`` holds rule-based classification.
 
 Value type detection decides the value type from the text of the cells. A CSV is read with every cell as text
 (``CsvSource.read_text``), and each column is converted on its own. Spaces around a number or
@@ -130,6 +130,7 @@ __all__ = [
     "convert_replaced_columns",
     "converts_text",
     "datetimes_to_text",
+    "few_distinct_values",
     "finalize_profile",
     "format_datetimes",
     "format_for_output",
@@ -157,9 +158,6 @@ DEFAULT_MISSING_TEXT = frozenset(
     }
 )  # fmt: skip
 """Cell texts ``pd.read_csv`` reads as missing by default, besides the empty cell."""
-
-FREE_TEXT_MIN_MEAN_SPACES = 2
-"""Rule-based classification: a TEXT column whose values average more spaces than this is free text."""
 
 ALWAYS_CATEGORICAL_ENTITY_TYPES = frozenset(
     {EntityType.GENDER, EntityType.ETHNIC_BACKGROUND, EntityType.STATE, EntityType.COUNTRY}
@@ -240,7 +238,9 @@ class ColumnProfile(BaseModel):
         default=EntityType.OTHER,
         description=(
             "What the column means, such as 'full_name', 'unique_identifier' or 'gender'; 'other' when no "
-            "known meaning applies. A value set in data.columns wins."
+            "known meaning applies. Set by rule-based classification from the column's name and values, such "
+            "as free text for values averaging at least 1 space in a column without few distinct values, and revised by LLM classification when it "
+            "runs. A value set in data.columns wins."
         ),
     )
     categorical: bool = Field(
@@ -570,9 +570,8 @@ def finalize_profile(
     ``settings`` are the column settings decided so far, by column name, as
     ``data_processing.column_settings.resolve_column_settings`` passes them. A field there that
     holds a value, a ``pattern`` the user set included, is copied to the profile. A column without
-    an entity type there gets one from rule-based classification (``_rule_entity_type``): a TEXT
-    column whose values average more than 2 spaces is ``free_text``, and a column no rule matches
-    is ``other``.
+    an entity type there keeps the profile's, as rule-based classification
+    (``column_classification.classify_columns``) set it, or ``other``.
 
     A column without a ``replace`` setting is replaced when PII replacement replaces its entity
     type, or rewrites the PII in it, as for ``free_text``.
@@ -611,7 +610,7 @@ def finalize_profile(
     columns = []
     for column in profile.columns:
         user = settings.get(column.name) or ColumnSettings()
-        entity_type = EntityType(user.entity_type) if user.entity_type != AUTO_STR else _rule_entity_type(column)
+        entity_type = EntityType(user.entity_type) if user.entity_type != AUTO_STR else column.entity_type
         replace = user.replace if isinstance(user.replace, bool) else is_columns_to_replace_type(entity_type)
         override = user.categorical if isinstance(user.categorical, bool) else None
         if override is None and isinstance(user.enum_values, list):
@@ -634,7 +633,8 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
     """Return ``df`` with the text columns ``profile`` lacks converted, and a profile of every column.
 
     Columns ``profile`` lacks, or every column when there is no profile, get value type detection
-    (``read_columns``) and column flags (``finalize_profile``). Text columns are read with the
+    (``read_columns``), rule-based classification (``column_classification.classify_columns``),
+    with no group column, and column flags (``finalize_profile``). Text columns are read with the
     text rules, so a column of numbers written as text is INTEGER or DECIMAL. Used when
     evaluation runs on DataFrames outside a full job, or on columns it derives after load.
 
@@ -652,12 +652,18 @@ def build_profile(df: pd.DataFrame, profile: DatasetProfile | None = None) -> tu
     built = DatasetProfile(columns=[])
     result = df
     if missing:
+        # Rule-based classification reads profiles, so it imports this module; import it here.
+        from .column_classification import classify_columns
+
         converted, read = read_columns(df[missing], from_text=False)
-        built = finalize_profile(read)
+        converted.columns = [str(name) for name in converted.columns]
+        rules = classify_columns(converted, read)
+        classified = [column.model_copy(update={"entity_type": rules[column.name]}) for column in read.columns]
+        built = finalize_profile(read.model_copy(update={"columns": classified}))
         result = df.copy(deep=False)
         for name in missing:
             if converts_text(built[str(name)]):
-                result[name] = converted[name]
+                result[name] = converted[str(name)]
     columns = []
     for name in df.columns:
         column = profile.get(str(name)) if profile is not None else None
@@ -672,22 +678,6 @@ def converts_text(column: ColumnProfile) -> bool:
     values are compared as its type. Other columns' values already fit their type, or stay text.
     """
     return column.from_text and column.value_type in (ValueType.INTEGER, ValueType.DECIMAL, ValueType.DATETIME)
-
-
-def _rule_entity_type(column: ColumnProfile) -> EntityType:
-    """Return a column's entity type from rule-based classification, or ``other`` when no rule matches.
-
-    Used for the columns whose entity type is neither set by the user nor decided by LLM
-    classification: a TEXT column whose values average more than 2 spaces is free text, and any
-    other column is ``other``.
-
-    Removed in #865: columns are classified by rules on every run.
-    """
-    if column.stats is None:
-        raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
-    if column.value_type == ValueType.TEXT and column.stats.mean_spaces > FREE_TEXT_MIN_MEAN_SPACES:
-        return EntityType.FREE_TEXT
-    return EntityType.OTHER
 
 
 def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: bool, override: bool | None) -> bool:
@@ -705,6 +695,21 @@ def _is_categorical(column: ColumnProfile, *, entity_type: EntityType, replace: 
         return False
     if entity_type in ALWAYS_CATEGORICAL_ENTITY_TYPES:
         return True
+    return few_distinct_values(column)
+
+
+def few_distinct_values(column: ColumnProfile) -> bool:
+    """Return whether a column has few distinct values, by the counts value type detection made.
+
+    With ``n`` non-blank values: at most ``√n`` distinct values and at most ``∛n`` values that
+    appear once. Blanks count neither as a value nor toward ``n``. It reads only the counts, not
+    any column setting or entity type. Rule-based classification never calls a column with few
+    distinct values free text, and the column flags use the same test as their last categorical
+    rule (rule 3 in ``finalize_profile``).
+
+    Raises:
+        InternalError: If the profile was rebuilt from a saved run, which keeps no counts.
+    """
     stats = column.stats
     if stats is None:
         raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")

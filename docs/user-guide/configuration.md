@@ -419,7 +419,7 @@ column_classification:
 |-------|--------------|--------|
 | `value_type` | Detected from the values | `text`, `integer`, `decimal`, `datetime` or `empty`; a ZIP code with a leading zero stays `text` |
 | `entity_type` | Rule-based classification, then LLM classification | What the column means: `first_name`, `full_name`, `email`, `phone_number`, `unique_identifier`, `free_text`, `gender`, `state`, `other` and the other [entity types](customize-pii-replacement.md#entity-types) |
-| `pattern` | Detected for dates and numbers; inferred for names and IDs | The format of the column's values. A `datetime` column takes a strftime format, like `"%m/%d/%Y"`. An `integer` or `decimal` column takes a Unicode number pattern, like `"$#,##0.00"`. A replaced text column takes a name template, like `"{Last}, {First}"`, or a character mask, like `"PT-######"`. `null` means none, except on a `datetime` column |
+| `pattern` | Detected for dates and numbers; read from the values for IDs, card and phone numbers; otherwise proposed by the LLM | The format of the column's values. A `datetime` column takes a strftime format, like `"%m/%d/%Y"`. An `integer` or `decimal` column takes a Unicode number pattern, like `"$#,##0.00"`. A replaced text column takes a name template, like `"{Last}, {First}"`, or a character mask, like `"PT-######"`. `null` means none, except on a `datetime` column |
 | `categorical` | From the entity type and the counts of distinct values; never for the time-series timestamp column | `true` makes generation keep to `enum_values` and evaluation compare each value's share; a categorical column takes no bounds |
 | `replace` | From the entity type: names and contact details are replaced; context such as gender or state is kept | Whether PII replacement replaces the column, or rewrites the PII in free text |
 | `evaluate_quality` | Scores categorical, number and free-text columns; skips IDs, names, other short text and dates. *Changes in #867.* | Whether the quality metrics score the column; `true` on a `datetime` column that isn't categorical is an error, because no metric scores those yet |
@@ -520,14 +520,24 @@ changed field's new place or what replaced it:
 ## Column Classification
 
 `column_classification` sets how Safe Synthesizer decides each column's entity
-type. Rule-based classification always runs; LLM classification then decides
-every column whose `entity_type` is `auto`. *Changes in #865.* It runs whether
-PII replacement is on or off, because entity types also decide which columns
-are categorical and which are scored.
+type. Safe Synthesizer infers the entity type of each column whose
+`entity_type` is `auto`. Rules run first, then an LLM, which you can turn off.
+Both run whether PII replacement is on or off, because entity types also
+decide which columns are categorical and which are scored.
+
+The rules need no LLM and only fire on clear evidence. They find email
+addresses, IP addresses and card numbers by their values. They also read
+clear column names, such as `first_name`, `zip_code`, `ssn` or `patient_id`.
+Notes, reviews and other text with spaces are `free_text`. Any other column is
+`other` until LLM classification revises it.
+
+Safe Synthesizer reads a character mask from the values of each ID, API key,
+card and phone number column, for example `CUST-10[01]###`. Replacements then
+keep the column's format. When no single mask fits, the LLM proposes one.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | With `false`, set the `entity_type` of any PII column the rules miss in `data.columns` |
+| `column_classification.use_llm` | `true` | `false` uses rule-based classification only and starts no LLM | With `false`, set the `entity_type` of each PII column the rules miss in `data.columns`. The rules find common PII by its values or a clear column name, but miss a `doctor` column of names, for example |
 | `column_classification.model_id` | `null` | Classification model. Without an endpoint, it picks a local model; the default is Nemotron 3.5 Lightning | With `NSS_INFERENCE_ENDPOINT`, set this, `NSS_INFERENCE_MODEL`, or `--inference-model-id` |
 | `column_classification.max_workers` | `8` | Concurrent classification requests | Leave at default; lower it if a hosted service rate-limits requests |
 

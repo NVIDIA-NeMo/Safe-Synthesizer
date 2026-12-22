@@ -16,6 +16,7 @@ from .advisory import (
     KeptPiiCheck,
     OversamplingCheck,
     SmallDatasetCheck,
+    UndeclaredPiiCheck,
 )
 from .dataframe import (
     ConstantColumnCheck,
@@ -52,6 +53,7 @@ __all__ = [
     "TimeSeriesDataShapeCheck",
     "TimeSeriesValueColumnCheck",
     "TimestampColumnCheck",
+    "UndeclaredPiiCheck",
     "TokenBudgetCheck",
     "VRAMHeadroomCheck",
     "_CORE_CHECKS",
@@ -84,4 +86,5 @@ _CORE_CHECKS: tuple[PreflightCheck, ...] = (
     SmallDatasetCheck(),
     OversamplingCheck(),
     KeptPiiCheck(),
+    UndeclaredPiiCheck(),
 )

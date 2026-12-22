@@ -14,17 +14,18 @@ import pandas as pd
 from ...config.data import DataParameters
 from ...config.replace_pii import (
     ENTITY_BY_TYPE,
+    MIN_PATTERN_COVERAGE,
     EntityType,
     PatternSyntax,
     PiiColumnPlan,
     PiiReplacementPlan,
 )
 from ...data_processing.actions.dates import strftime_extra, strptime_extra
+from ...data_processing.character_masks import compile_character_mask, mask_capacity_shortfall
 from ...errors import InternalError, ParameterError
 from ...observability import get_logger
-from ..replacement.collisions import all_distinct
-from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES, MaskSpace
-from .patterns import compile_character_mask, compile_name_pattern
+from ..replacement.identifier_space import MASK_ALLOCATED_ENTITY_TYPES
+from .patterns import compile_name_pattern
 
 logger = get_logger(__name__)
 
@@ -39,10 +40,6 @@ __all__ = [
     "validate_plan",
     "value_matches_pattern",
 ]
-
-# A column has one pattern, so it must describe nearly every value; the small
-# tolerance only absorbs stray malformed cells.
-MIN_PATTERN_COVERAGE = 0.99
 
 
 def get_protected_columns(data_config: DataParameters) -> frozenset[str]:
@@ -175,29 +172,27 @@ def _pattern_coverage(df: pd.DataFrame, spec: PiiColumnPlan) -> float | None:
 
 
 def identifier_mask_capacity_issue(df: pd.DataFrame, spec: PiiColumnPlan) -> str | None:
-    """Return an issue when an identifier mask is too small to keep a distinct column's replacements distinct.
+    """Return an issue when an identifier mask is too small to give each distinct value its own replacement.
 
-    Replacements must stay distinct only when the column's original values are all distinct. Each also
-    differs from its own original, so the mask needs more values than the column has. Replacement still
-    succeeds with a smaller mask, but some replacements repeat. Automatic planning uses this to drop an
-    LLM-proposed mask in favor of an unpatterned replacement with more room.
+    The rule is ``mask_capacity_shortfall``'s, as for masks read from the values: the mask needs more
+    values than the column has distinct non-blank values, whether or not rows repeat. Replacement still
+    succeeds with a smaller mask, but different originals share a replacement. Automatic planning uses
+    this to drop an LLM-proposed mask in favor of an unpatterned replacement with more room.
 
     Example:
-        Pattern ``"USER-#"`` has 10 values; a column holding the 10 distinct values ``"USER-0"`` through
-        ``"USER-9"`` returns an issue, while a column where values repeat does not.
+        Pattern ``"USER-#"`` has 10 values; a column holding ``"USER-0"`` through ``"USER-9"``, once
+        each or repeated, returns an issue.
     """
     pattern = spec.pattern
     if pattern is None or spec.entity_type not in _DISTINCT_MASK_ENTITY_TYPES or spec.column_name not in df.columns:
         return None
-    values = df[spec.column_name].dropna().astype(str).tolist()
-    if not all_distinct(values):
+    shortfall = mask_capacity_shortfall(pattern, df[spec.column_name].dropna().astype(str))
+    if shortfall is None:
         return None
-    # Replacements must differ ignoring letter case, so count the values that still differ without it.
-    if (size := MaskSpace.from_pattern(pattern).folded_size) > len(values):
-        return None
+    size, distinct = shortfall
     return (
         f"column {spec.column_name!r}: pattern {pattern!r} has {size} values that differ ignoring case, too few to give each of "
-        f"the column's {len(values)} distinct values its own replacement"
+        f"the column's {distinct} distinct values its own replacement"
     )
 
 

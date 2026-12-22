@@ -113,21 +113,22 @@ out is inferred.
   ```
 
 - **Run without an LLM.** Set `column_classification.use_llm: false`. Only
-  rule-based classification runs, so set the `entity_type` of any PII column it
-  misses yourself:
+  rule-based classification runs. It finds common PII by its values or a clear
+  column name, as [Column Classification](configuration.md#column-classification)
+  describes. Set the `entity_type` of each PII column it misses yourself, such
+  as a `doctor` column of names:
 
   ```yaml
   column_classification:
     use_llm: false
   data:
     columns:
-      full_name:
-        entity_type: full_name
+      doctor:
+        entity_type: full_name         # the rules don't know this name
         pattern: "{First} {Last}"
-      email:
-        entity_type: email
-        pattern: "{f}.{last}@{domain}"
-        depends_on: [full_name]
+      doctor_email:
+        pattern: "{f}.{last}@{domain}" # the rules find emails by their values
+        depends_on: [doctor]
   ```
 
 Setting a column's entity type stops the LLM from classifying it. The LLM can
@@ -165,6 +166,10 @@ another column's `depends_on`.
 | `city`, `state`, `zipcode`, `country` | Kept | None |
 | `other` | Kept | None |
 
+`unique_identifier` covers any ID of a person or a record, such as a patient,
+account, order or transaction number. `free_text` covers notes, reviews and
+any other free-form text, with or without PII.
+
 Dates have no entity type; a date column has the `datetime` value type. The
 one exception is `date_of_birth`, which is replaced.
 
@@ -172,7 +177,8 @@ one exception is `date_of_birth`, which is replaced.
 numbers and ZIP codes are kept as text. A CSV column of phone numbers, like
 `5551234567`, is written back exactly. A typed column of such values is a
 configuration error. This happens when you set its `value_type`, or pass it as
-an `int64` DataFrame or Parquet column. Set its `value_type: text` in
+an `int64` DataFrame or Parquet column. For example, an `int64` `zip` column of
+values like `2139` stops the run with this error. Set its `value_type: text` in
 `data.columns`, or load it as text with `df["phone"].astype(str)`. Don't set
 the column to `other` to avoid the error, because that skips replacement and
 leaves the real values in the data.
@@ -217,6 +223,11 @@ produces values like `pmc-482913`:
   ranges, so `CUST-10[01]###` starts with `CUST-100` or `CUST-101`.
 - `\` makes the next token or bracket literal, so `\#` writes `#`. A `]` without
   an opening `[` is rejected; write it as `\]`.
+
+When an ID, API key, card or phone number column's `pattern` is `auto`, Safe
+Synthesizer reads a mask from its values. If no mask fits, an ID keeps each
+value's layout with random letters and digits. For example, `CUST-100037`
+becomes a value like `QXRZ-482910`.
 
 A phone number keeps its country code and its area code, or a mobile number's
 network prefix, and gets random digits for the rest, so `(415) 555-2671`
