@@ -455,8 +455,13 @@ def fixture_mock_processor_without_valid_records():
 
 @pytest.fixture
 def fixture_lmsys_chat_non_english_dataset(stub_datasets_dir) -> pd.DataFrame:
-    """LMSYS chat sample with non-English conversations."""
-    return load_test_dataframe("lmsys_chat_non_english_sample.jsonl", stub_datasets_dir)
+    """LMSYS chat sample with non-English conversations, with its lists and dicts as JSON text, as a job stores them."""
+    from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
+
+    stored, _ = read_columns(
+        load_test_dataframe("lmsys_chat_non_english_sample.jsonl", stub_datasets_dir), from_text=False
+    )
+    return stored
 
 
 @pytest.fixture
@@ -489,11 +494,11 @@ def fixture_lmsys_dataset_jsonl_and_schema(
 ) -> tuple[str, dict]:
     """LMSYS non-English chat dataset serialized as JSONL with its inferred JSON schema."""
     from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
     from nemo_safe_synthesizer.data_processing.record_utils import records_to_jsonl
 
-    return records_to_jsonl(fixture_lmsys_chat_non_english_dataset), make_json_schema(
-        fixture_lmsys_chat_non_english_dataset
-    )
+    df = fixture_lmsys_chat_non_english_dataset
+    return records_to_jsonl(df), make_json_schema(*build_profile(df))
 
 
 @pytest.fixture
@@ -504,8 +509,9 @@ def fixture_valid_iris_dataset_jsonl_and_schema(
     from io import StringIO
 
     from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+    from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 
     sample_df = pd.DataFrame(fixture_iris_dataset[:5])
     str_buffer = StringIO()
     sample_df.to_json(str_buffer, orient="records", lines=True)
-    return str_buffer.getvalue(), make_json_schema(sample_df)
+    return str_buffer.getvalue(), make_json_schema(*build_profile(sample_df))

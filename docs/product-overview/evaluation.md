@@ -48,6 +48,25 @@ SQS comprises five metrics:
 
 The first three metrics apply to numeric and categorical columns; the last two apply to free-text columns. We calculate overall SQS as a weighted average of the five scores based on the number of numeric, categorical, and text columns. We show metrics with no applicable columns as N/A.
 
+### Which Columns Are Scored
+
+*Changes in #867.*
+
+Each column gets one type. Generation and evaluation both use it, so a column's training and synthetic copies are always treated alike.
+
+- Categorical: the column has few distinct values for its size. With n non-blank values, it has at most √n distinct values. At most ∛n of them appear only once. A replaced column is never categorical. A column stored as pandas `category` in the input always is. Otherwise, unique identifiers, free text, and empty columns never are. Gender, ethnic background, state, and country columns always are. Generation uses only values seen in training. The metrics compare how often each value appears.
+- Numeric: other whole-number and decimal columns. The metrics compare histograms.
+- Free text: text columns that hold sentences or longer text, or that the PII replacement plan marks as free text. The text metrics score them. *Changes in #867.*
+
+By default, the quality metrics don't score:
+
+- empty columns, and JSON columns that aren't categorical;
+- identifier-like columns, which hold IDs, phone numbers, national ID numbers, card numbers, API keys, IP addresses, or dates of birth;
+- other text columns that aren't categorical, like names and codes; *Changes in #867.*
+- date and time columns that aren't categorical.
+
+The privacy metrics still use these columns. Identifier columns are found only when PII replacement runs. Without it, a column of numeric IDs is scored as numeric. *Changes in #865.*
+
 ### Column Correlation Stability
 
 We compute correlations for every numeric and categorical column pair in the training and synthetic data, then average the absolute differences. Lower average difference = higher score.

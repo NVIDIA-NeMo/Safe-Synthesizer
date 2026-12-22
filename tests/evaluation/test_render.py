@@ -11,7 +11,8 @@ pytest.importorskip(
 
 from nemo_safe_synthesizer.config.evaluate import DEFAULT_RECORD_COUNT
 from nemo_safe_synthesizer.evaluation.render import render_report
-from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
+
+from .conftest import profiled_report
 
 
 @pytest.mark.slow
@@ -22,7 +23,7 @@ def test_render(
     fixture_skip_privacy_metrics_config,
     fixture_column_statistics,
 ):
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df_10k,
         synthetic=fixture_synthetic_df_10k,
         test=fixture_test_df,
@@ -53,7 +54,7 @@ def test_render_dp_enabled(
     fixture_dp_enabled_config,
     fixture_column_statistics,
 ):
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df_5k,
         synthetic=fixture_synthetic_df_5k,
         test=fixture_test_df,
@@ -79,7 +80,7 @@ def test_render_dp_not_enabled(
     fixture_dp_not_enabled_config,
     fixture_column_statistics,
 ):
-    report = MultimodalReport.from_dataframes(
+    report = profiled_report(
         training=fixture_training_df_5k,
         synthetic=fixture_synthetic_df_5k,
         test=fixture_test_df,

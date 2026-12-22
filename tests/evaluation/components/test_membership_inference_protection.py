@@ -15,6 +15,7 @@ import logging
 
 from nemo_safe_synthesizer.config.evaluate import EvaluationParameters
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.evaluation.components.membership_inference_protection import MembershipInferenceProtection
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import EvaluationScore, PrivacyGrade
@@ -37,7 +38,7 @@ def _grouped_datasets() -> EvaluationDatasets:
 def test_mia_excluded_columns_are_dropped_before_attack(monkeypatch: pytest.MonkeyPatch):
     captured: dict[str, pd.DataFrame] = {}
 
-    def fake_mia(training_df, synthetic_df, test_df, column_name=None):
+    def fake_mia(training_df, synthetic_df, test_df, dataset_profile, column_name=None, sentence_model=None):
         captured.update(training=training_df, synthetic=synthetic_df, test=test_df)
         return EvaluationScore(score=10.0, grade=PrivacyGrade.EXCELLENT), None, {}, {}
 
@@ -72,6 +73,7 @@ def test_mia_tabular_unit_returns_threshold_counts():
         training_df=training_df,
         synthetic_df=synthetic_df,
         test_df=test_df,
+        dataset_profile=build_profile(training_df)[1],
     )
 
     assert score.score is not None
@@ -163,3 +165,14 @@ def test_membership_inference_protection_text_only(
 
     # Verify the protection score was computed
     assert membership_inference_protection.score is not None
+
+
+def test_normalize_encodes_only_the_profile_numeric_columns_as_numbers():
+    # "rating" is stored as integers but is categorical, so it is a label, not a number.
+    frame = pd.DataFrame({"rating": [1, 2, 3, 4] * 5, "amount": [float(i) for i in range(20)]})
+
+    training, _, _ = MembershipInferenceProtection._normalize(frame, frame.copy(), frame.copy(), ["amount"])
+
+    assert "amount" in training.columns
+    assert "rating" not in training.columns  # binary-encoded into rating_0, rating_1, ...
+    assert any(column.startswith("rating_") for column in training.columns)

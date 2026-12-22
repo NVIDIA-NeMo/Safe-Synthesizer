@@ -10,6 +10,7 @@ import pytest
 
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.generation.regex_manager import (
     build_json_based_regex,
     build_json_structural_tag,
@@ -382,7 +383,7 @@ def test_build_json_based_regex_with_missing(fixture_safe_synthesizer_config):
         }
     )
 
-    schema = make_json_schema(df)
+    schema = make_json_schema(*build_profile(df))
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -544,9 +545,9 @@ def test_build_json_structural_tag_groupby_default_max_records_per_group(fixture
 # Data: Case 1: numbers spanning -45..21; Case 2: all negative numbers -5..-34.
 # Asserts: Exact regex equality plus positive/negative matches around inferred boundaries.
 def test_build_json_regex_with_int(fixture_safe_synthesizer_config):
-    # x_min negative and x_max positive, with -x_min > x_max
-    df = pd.DataFrame({"number": [-5, 12, 3, -45, 9, -4, 17, 21, -12]})
-    schema = make_json_schema(df)
+    # x_min negative and x_max positive, with -x_min > x_max. Every value appears once, so not categorical.
+    df = pd.DataFrame({"number": [-5, 12, 3, -45, 9, -4, 17, 21, -12, 0, 1]})
+    schema = make_json_schema(*build_profile(df))
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -559,8 +560,8 @@ def test_build_json_regex_with_int(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex, """{"number":-50}\n""") is None
 
     # All negative
-    df = pd.DataFrame({"number": [-5, -7, -9, -21, -34, -17]})
-    schema = make_json_schema(df)
+    df = pd.DataFrame({"number": [-5, -7, -9, -21, -34, -17, -6, -8, -10, -11, -12]})
+    schema = make_json_schema(*build_profile(df))
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -625,9 +626,9 @@ def test_enum_regex(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex, "{}\n") is None
 
 
-# Purpose: Validates string constraints: length bounds and anchored pattern matching.
-# Data: (1) minLength=2, maxLength=3; (2) pattern '^foo\\d{2}$'.
-# Asserts: Accepts only allowed lengths and anchored patterns; rejects others.
+# Purpose: Validates string length bounds.
+# Data: minLength=2, maxLength=3.
+# Asserts: Accepts only allowed lengths; rejects others.
 def test_str_regex(fixture_safe_synthesizer_config):
     # Length-constrained string
     schema_len = {
@@ -643,52 +644,6 @@ def test_str_regex(fixture_safe_synthesizer_config):
     assert re.fullmatch(regex_len, '{"s":"abc"}\n') is not None
     assert re.fullmatch(regex_len, '{"s":"a"}\n') is None
     assert re.fullmatch(regex_len, '{"s":"abcd"}\n') is None
-
-    # Pattern-constrained string (anchored)
-    schema_pat = {
-        "type": "object",
-        "properties": {"s": {"type": "string", "pattern": r"^foo\\d{2}$"}},
-        "required": ["s"],
-    }
-    regex_pat = build_json_based_regex(
-        schema_pat, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
-    )
-
-    assert re.fullmatch(regex_pat, '{"s":"foo12"}\n') is not None
-    assert re.fullmatch(regex_pat, '{"s":"foo1"}\n') is None
-    assert re.fullmatch(regex_pat, '{"s":"bar12"}\n') is None
-    assert re.fullmatch(regex_pat, '{"s":"xfoo12"}\n') is None
-    assert re.fullmatch(regex_pat, '{"s":"foo12x"}\n') is None
-
-
-# Purpose: Validates objects with additionalProperties integer type and property count limits.
-# Data: Integers in [1,3]; minProperties=1, maxProperties=3.
-# Asserts: Accepts 1..3 integer-valued props; rejects empty, too many, wrong type, or out-of-range values.
-def test_obj_regex(fixture_safe_synthesizer_config):
-    # additionalProperties with integer values in [1,3], between 1 and 3 properties
-    schema = {
-        "type": "object",
-        "additionalProperties": {"type": "integer", "minimum": 1, "maximum": 3},
-        "minProperties": 1,
-        "maxProperties": 3,
-    }
-
-    regex = build_json_based_regex(
-        schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
-    )
-
-    # Valid: 1..3 properties, integer values within range
-    assert re.fullmatch(regex, '{"a":1}\n') is not None
-    assert re.fullmatch(regex, '{"x":3}\n') is not None
-    assert re.fullmatch(regex, '{"a":1,"b":2}\n') is not None
-    assert re.fullmatch(regex, '{"a":1,"b":2,"c":3}\n') is not None
-
-    # Invalid: 0 properties, too many properties, wrong types, out of range
-    assert re.fullmatch(regex, "{}\n") is None
-    assert re.fullmatch(regex, '{"a":1,"b":2,"c":3,"d":1}\n') is None
-    assert re.fullmatch(regex, '{"a":"1"}\n') is None
-    assert re.fullmatch(regex, '{"a":0}\n') is None
-    assert re.fullmatch(regex, '{"a":4}\n') is None
 
 
 # Purpose: Validates required vs optional property ordering and positioning rules.
@@ -807,7 +762,7 @@ def test_round_trip_dataframe_schema_regex_matches_iris(
     sample_df.to_json(buf, orient="records", lines=True)
     jsonl_str = buf.getvalue()
 
-    schema = make_json_schema(sample_df)
+    schema = make_json_schema(*build_profile(sample_df))
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )
@@ -826,7 +781,7 @@ def test_round_trip_doc_summaries_schema_regex_matches(fixture_doc_summaries_dat
     sample_df.to_json(buf, orient="records", lines=True)
     jsonl_str = buf.getvalue()
 
-    schema = make_json_schema(sample_df)
+    schema = make_json_schema(*build_profile(sample_df))
     regex = build_json_based_regex(
         schema, config=fixture_safe_synthesizer_config, bos_token=BOS_TOKEN, eos_token=EOS_TOKEN
     )

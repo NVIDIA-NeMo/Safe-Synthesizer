@@ -33,6 +33,8 @@ from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report impor
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
 from nemo_safe_synthesizer.results import make_nss_results
 
+from .conftest import profiled_report
+
 PLANTED_PII = "planted-ssn-123-45-6789@example.com"
 
 ComponentT = TypeVar("ComponentT", bound=Component)
@@ -66,7 +68,7 @@ def _tabular_report(training: pd.DataFrame | None = None, pii_replay_enabled: bo
             transform_functions={"fake"},
         )
     }
-    return MultimodalReport.from_dataframes(
+    return profiled_report(
         training,
         _frame(2),
         _frame(3, rows=50),
@@ -95,7 +97,7 @@ def _time_series_report() -> MultimodalReport:
             time_series=TimeSeriesEvaluationParameters(enabled=True),
         ),
     )
-    return MultimodalReport.from_dataframes(frame(range(8)), frame(range(2, 10)), frame(range(20, 26)), config=config)
+    return profiled_report(frame(range(8)), frame(range(2, 10)), frame(range(20, 26)), config=config)
 
 
 def _report_with(*components: Component) -> MultimodalReport:
@@ -145,7 +147,6 @@ def test_export_leaves_out_training_values_the_report_does_not_show() -> None:
     report = _tabular_report(training, pii_replay_enabled=True)
     distribution = _component(report, ColumnDistribution)
     contact = next(f for f in distribution.evaluation_fields if f.name == "contact")
-    assert PLANTED_PII in contact.training_field_features.unique_values_list
     assert contact.column_statistics is not None
     assert PLANTED_PII in contact.column_statistics.detected_entity_values["email"]
 
@@ -153,7 +154,6 @@ def test_export_leaves_out_training_values_the_report_does_not_show() -> None:
     serialized = data.model_dump_json()
 
     assert PLANTED_PII not in serialized
-    assert "unique_values_list" not in serialized
     assert "detected_entity_values" not in serialized
     assert "training_distribution" not in serialized
     assert [c.name for c in data.columns] == list(training.columns)

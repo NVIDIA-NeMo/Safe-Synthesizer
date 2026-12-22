@@ -3,35 +3,85 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import pandas as pd
 import torch
+from tenacity import RetryError, Retrying, before_sleep_log, stop_after_attempt, wait_exponential
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
-from ...artifacts.analyzers.field_features import describe_field
+from ...config.columns import ValueType
+from ...config.replace_pii import EntityType
+from ...data_processing.dataset_profile import DatasetProfile
+from ...observability import get_logger
+
+logger = get_logger(__name__)
+
+SENTENCE_MODEL_NAME = "distiluse-base-multilingual-cased-v2"
 
 
-def find_text_fields(df: pd.DataFrame) -> list[str]:
-    """Identify columns in ``df`` whose content is free-form text.
+def load_sentence_model() -> SentenceTransformer | None:
+    """Load the sentence model that the text metrics and the privacy attacks embed text with.
 
-    Each column is passed through ``describe_field``; those classified
-    as ``"text"`` are returned.
-
-    Args:
-        df: DataFrame whose columns are inspected.
+    Downloads are retried with exponential backoff. ``MultimodalReport`` wraps this in
+    ``functools.cache`` and passes it to each metric, so a report loads the model at most once.
 
     Returns:
-        Column names classified as free-form text.
+        The model, or ``None`` when ``sentence_transformers`` isn't installed or the download keeps failing.
     """
-    text_fields: list[str] = []
-    for col in df.columns:
-        field_info = describe_field(col, df[col])
-        if field_info.type.value == "text":
-            text_fields.append(col)
-    return text_fields
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        return None
+
+    try:
+        for attempt in Retrying(
+            # TODO(PLAT-2537): Temporarily increase retries, but we will bundle this model next, so download is not required.
+            # Retry: 10 times, start with 1 second and increase by 2x each time, until 120 secs.
+            # Retry timings: 1, 2, 4, 8, 16, 32, 64, 120, 120, 120. Total wait max: 367 seconds.
+            stop=stop_after_attempt(10),
+            wait=wait_exponential(max=120),
+            before_sleep=before_sleep_log(logger, logging.WARNING),
+        ):
+            with attempt:
+                return SentenceTransformer(SENTENCE_MODEL_NAME)
+    except RetryError:
+        return None
+    return None
+
+
+SentenceModelLoader = Callable[[], "SentenceTransformer | None"]
+
+
+def column_roles(df: pd.DataFrame, dataset_profile: DatasetProfile) -> tuple[list[str], list[str], list[str]]:
+    """Return the columns the privacy attacks compare as free text, as numbers and as labels, from the profile.
+
+    Free text is a ``free_text`` column that isn't categorical. Numbers are INTEGER and DECIMAL
+    columns that aren't categorical. Every other column, categorical columns and dates included,
+    is a label. ``evaluate_quality`` plays no part, because the privacy attacks use every column.
+    Every column of ``df`` must be in ``dataset_profile``.
+
+    Returns:
+        The free-text, numeric and label columns, each in ``df``'s column order.
+    """
+    text: list[str] = []
+    numeric: list[str] = []
+    label: list[str] = []
+    for name in df.columns:
+        column = dataset_profile[str(name)]
+        if column.categorical:
+            label.append(name)
+        elif column.entity_type == EntityType.FREE_TEXT:
+            text.append(name)
+        elif column.value_type in (ValueType.INTEGER, ValueType.DECIMAL):
+            numeric.append(name)
+        else:
+            label.append(name)
+    return text, numeric, label
 
 
 def divide_tabular_text(df: pd.DataFrame, text_fields: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:

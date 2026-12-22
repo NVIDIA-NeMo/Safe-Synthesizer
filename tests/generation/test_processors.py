@@ -15,6 +15,7 @@ from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.generate import ValidationParameters
 from nemo_safe_synthesizer.data_processing.assembler import TrainingExampleAssembler
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.dataset_profile import build_profile
 from nemo_safe_synthesizer.data_processing.record_utils import DATETIME_PATTERNS_KEY
 from nemo_safe_synthesizer.generation.processors import (
     GroupedDataProcessor,
@@ -175,7 +176,8 @@ def test_grouped_data_processor_out_of_order_records(
 # Asserts: All 3 records are valid, with no "Group not ordered" error.
 def test_grouped_data_processor_orders_dates_by_date(fixture_validation_config: ValidationParameters):
     days = ["02/01/2019", "12/31/2019", "01/13/2020"]
-    schema = make_json_schema(pd.DataFrame({"user": ["a", "a", "b"], "day": days}))
+    df = pd.DataFrame({"user": ["a", "a", "b"], "day": days})
+    schema = make_json_schema(*build_profile(df))
     group = BOS + "".join(f'{{"user":"a","day":"{day}"}}\n' for day in days) + EOS
     response = GroupedDataProcessor(
         schema={**schema, DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"}},
@@ -455,7 +457,7 @@ def _check_assembler_to_processor(
         df: The dataframe to use for the test.
         tokenizer: The tokenizer to use for the test.
     """
-    schema = make_json_schema(df)
+    schema = make_json_schema(*build_profile(df))
 
     hf_dataset = Dataset.from_pandas(df)
 

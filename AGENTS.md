@@ -74,7 +74,7 @@ Source code lives in `src/nemo_safe_synthesizer/`:
 | `config/` | Pydantic parameter models, SafeSynthesizerParameters |
 | `configurator/` | Pydantic-to-Click mapping, Parameter types, validators |
 | `data_processing/` | Holdout, actions, assembler, records, shared token budget (`budget.py`), shared column validators (`validation.py`), read-once CSV sources (`csv_source.py`), Parquet files (`parquet_io.py`) |
-| `evaluation/` | Evaluator, components (privacy, MI, AIA, PII replay), reports |
+| `evaluation/` | Evaluator, components (privacy, MI, AIA, PII replay), reports, each column's evaluation type and summary statistics (`data_model/evaluation_field.py`) |
 | `generation/` | GeneratorBackend, VllmBackend, regex manager, batch gen |
 | `holdout/` | Train/test splitting |
 | `llm/` | Model loading, metadata, memory management |
@@ -82,7 +82,6 @@ Source code lives in `src/nemo_safe_synthesizer/`:
 | `privacy/` | DP transformers (Opacus integration) |
 | `sdk/` | SafeSynthesizer builder, library_builder |
 | `training/` | TrainingBackend, HuggingFace backend, timeseries_preprocessing (`timeseries_preprocessing.py`) |
-| `artifacts/` | Data quality checks, field analysis, metadata |
 | `observability.py` | CategoryLogger, TracedContext, structured logging |
 | `errors.py` | Error hierarchy: `SafeSynthesizerError` → `UserError` (`DataError`/`ParameterError` are also `ValueError`; `GenerationError` is also `RuntimeError`) and `InternalError` (also `RuntimeError`). See the `safe-synthesizer` skill for user-facing runtime failure triage |
 | `defaults.py` | Default settings, constants (`DEFAULT_ARTIFACTS_PATH`, `PSEUDO_GROUP_COLUMN`) |

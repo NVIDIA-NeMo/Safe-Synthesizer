@@ -210,15 +210,13 @@ def test_extract_and_validate_records_with_non_english_characters(fixture_lmsys_
     assert len(result.invalid_records) == 0
     assert len(result.errors) == 0
 
-    # Check that the non-English content is preserved correctly
-    assert result.valid_records[0]["conversation"][0]["content"] == "ПРИВЕТ"
-    assert result.valid_records[1]["conversation"][0]["content"] == "一家4000人的化工企业需要配备几名安全员"
-    assert result.valid_records[2]["conversation"][0]["content"][:10] == "경찰 관계자는 “범"
-    assert (
-        result.valid_records[3]["conversation"][0]["content"]
-        == "نعم انا خبير في ادارة تطبيقات وحسابات التواصل الاجتماعي بحترافيه"
-    )
-    assert result.valid_records[4]["conversation"][0]["content"][41:74] == "\"Ім'я і національність\n@Ukrostap\n"
+    # Check that the non-English content is preserved correctly; the conversation is JSON text.
+    conversations = [json.loads(record["conversation"]) for record in result.valid_records]
+    assert conversations[0][0]["content"] == "ПРИВЕТ"
+    assert conversations[1][0]["content"] == "一家4000人的化工企业需要配备几名安全员"
+    assert conversations[2][0]["content"][:10] == "경찰 관계자는 “범"
+    assert conversations[3][0]["content"] == "نعم انا خبير في ادارة تطبيقات وحسابات التواصل الاجتماعي بحترافيه"
+    assert conversations[4][0]["content"][41:74] == "\"Ім'я і національність\n@Ukrostap\n"
 
 
 def _run_csv_writer(df: pd.DataFrame):

@@ -334,7 +334,7 @@ class AutocorrelationDetails(ReportDataModel):
         )
     )
     excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them or has non-numeric values."
+        description="Numeric training columns left out because the synthetic data lacks them."
     )
     groups_only_in_training_count: int = Field(description="Groups found only in the training data.")
     groups_only_in_synthetic_count: int = Field(description="Groups found only in the synthetic data.")
@@ -416,7 +416,7 @@ class WindowMembershipInferenceDetails(ReportDataModel):
     )
     columns: list[str] = Field(description="Columns in each window, in the order of window values.")
     excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them or has non-numeric values."
+        description="Numeric training columns left out because the synthetic data lacks them."
     )
     window_size: int | None = Field(description="Steps per window, or null.")
     counts: WindowCounts | None = Field(description="Window counts, or null.")
@@ -490,7 +490,12 @@ class DatasetCounts(ReportDataModel):
 class ColumnProfile(ReportDataModel):
     """Summary statistics of one column in one dataset."""
 
-    type: str = Field(description="Inferred column type, such as 'numeric', 'categorical', or 'text'.")
+    type: str = Field(
+        description=(
+            "How the quality metrics treat the column: 'numeric', 'categorical', 'text', 'empty', or 'other' for "
+            "a column they don't score."
+        )
+    )
     count: int = Field(description="Non-null values.")
     unique_count: int = Field(description="Distinct non-null values.")
     unique_percent: float | None = Field(description="Distinct values as a percentage of non-null values.")

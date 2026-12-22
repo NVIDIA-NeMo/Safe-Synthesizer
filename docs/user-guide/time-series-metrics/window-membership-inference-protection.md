@@ -183,7 +183,8 @@ Values are ordered by `time_series.timestamp_column` and split into sequences by
 `data.group_training_examples_by`.
 
 - Leave `value_columns` as `null` to combine the numeric training columns, up
-  to a reproducible sample of `max_columns`. Set an explicit list to check
+  to a reproducible sample of `max_columns`. Flags, small codes, and other
+  columns with only a few repeated values are left out. Set an explicit list to check
   selected columns, such as one sensitive column on its own.
 - Lower `window_size` to find partial copies in short sequences, or raise it to
   find copies blurred by noise.
