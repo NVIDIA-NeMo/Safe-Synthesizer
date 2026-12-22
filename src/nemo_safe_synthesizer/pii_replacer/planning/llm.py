@@ -442,7 +442,10 @@ DependencyOptions = dict[str, dict[EntityType, list[str]]]
 """Target column -> source entity type -> permitted source columns, in settings order."""
 
 SelectedDependencies = dict[str, list[str]]
-"""Target column -> the source columns the LLM selected for it, for targets with at least one."""
+"""Target column -> the source columns the LLM selected for it, for targets with at least one.
+
+Removed in #866: plan completion reads dependency sources straight from the plan.
+"""
 
 
 def _dependency_options(

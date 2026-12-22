@@ -98,7 +98,10 @@ class PlanDiscoveryInput:
 
     @property
     def profiles_to_classify(self) -> tuple[ColumnProfile, ...]:
-        """The profiles of the columns LLM classification decides."""
+        """The profiles of the columns LLM classification decides.
+
+        Removed in #866: replaced by ``columns_to_classify``, which reads the dataset profile.
+        """
         if self.classify is None:
             return self.column_profiles
         return tuple(profile for profile in self.column_profiles if profile.column_name in self.classify)
