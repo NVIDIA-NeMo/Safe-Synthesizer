@@ -735,6 +735,8 @@ class SafeSynthesizer(ConfigBuilder):
 
         Reads the profile value type detection made of the full input and, when PII replacement is on, the
         resolved plan, which names the columns replaced. Training and evaluation read the result.
+
+        Removed in #861: columns are resolved before holdout, and --plan-only writes column_settings.yaml.
         """
         from ..config.replace_pii import PiiReplacementPlan
 

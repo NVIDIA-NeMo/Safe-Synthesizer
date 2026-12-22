@@ -64,7 +64,10 @@ def _handle_enum_value(v: object) -> None | int | float | bool | str:
 
 
 def _enum_schema(series: pd.Series) -> dict:
-    """Return an enum schema listing every value of ``series``, with ``None`` for a blank, sorted."""
+    """Return an enum schema listing every value of ``series``, with ``None`` for a blank, sorted.
+
+    Removed in #861: the generation schema is built from data.columns' allowed values.
+    """
     value_counts = series.value_counts(dropna=False)
     return {"enum": [_handle_enum_value(v) for v in value_counts.index.sort_values()]}
 

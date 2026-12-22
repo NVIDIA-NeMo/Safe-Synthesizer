@@ -638,7 +638,10 @@ def converts_text(column: ColumnProfile) -> bool:
 
 
 def _plan_entity_types(plan: PiiReplacementPlan | None) -> tuple[dict[str, EntityType], set[str]]:
-    """Return the entity type the plan gives each column it names, and the columns it replaces."""
+    """Return the entity type the plan gives each column it names, and the columns it replaces.
+
+    Removed in #861: every column's settings are resolved, and columns whose replace is true are replaced.
+    """
     if plan is None:
         return {}, set()
     entity_types: dict[str, EntityType] = {}
@@ -655,7 +658,9 @@ def _rule_entity_type(column: ColumnProfile) -> EntityType:
     """Return a column's entity type from rule-based classification, or ``other`` when no rule matches.
 
     Used for the columns the PII plan doesn't name: a TEXT column whose values average more than
-    2 spaces is free text, and any other column is ``other``. Changes in #865.
+    2 spaces is free text, and any other column is ``other``.
+
+    Removed in #865: columns are classified by rules on every run.
     """
     if column.stats is None:
         raise InternalError(f"column {column.name!r} has no counts to classify it by; it was rebuilt from a saved run")
