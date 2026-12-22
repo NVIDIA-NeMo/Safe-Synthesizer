@@ -113,7 +113,7 @@ Additional generation parameters in `src/nemo_safe_synthesizer/config/generate.p
 | `enforce_timeseries_fidelity` | `bool` | `False` | When enabled, enforces strict time series ordering, intervals, and start/end times during generation for consistent time intervals. |
 | `invalid_fraction_threshold` | `float` | `0.95` | Threshold for invalid record fraction. Groups fail after `patience` consecutive batches exceeding this threshold. |
 | `patience` | `int` | `1` | Number of consecutive batches with high invalid fraction before a group fails. |
-| `num_records` | `int \| "auto"` | `"auto"` | Output size. `"auto"` generates every training group's full sequence. A number caps a single series, or for grouped data, sets a target met by generating whole, randomly drawn groups. It must not exceed the training row count. |
+| `num_records` | `int \| "auto"` | `"auto"` | Output size. `"auto"` generates every training group's full sequence. A number is a target: a single series stops once its rows reach it, and grouped data generates whole, randomly drawn groups until their rows reach it. Rows already generated are kept, so output can slightly exceed it. It must not exceed the training row count. |
 
 
 
@@ -343,7 +343,7 @@ TimeseriesBackend(VllmBackend)
 4. Record Reconstruction: During the first iteration, prepend the JSON-only prefix before parsing each candidate.
 5. Response Selection: Apply data actions and post-processing checks to every response, then keep one per group. Deterministic groups keep the response with the most accepted rows; flexible groups keep the first response whose accepted rows end with the final-row marker, otherwise the first response with an accepted row. A response rejected by data actions therefore never displaces another valid response. The other responses are emptied (see Kept-Sample Statistics).
 6. History Update: Switch from the prefix to a sliding history containing exact accepted record text.
-7. Repeat: Continue until each group completes. Deterministic groups complete at the stop timestamp; flexible groups complete at an accepted final-row marker or the maximum source-group length. A single series with an explicit `num_records` also completes once that many rows are accepted.
+7. Repeat: Continue until each group completes. Deterministic groups complete at the stop timestamp; flexible groups complete at an accepted final-row marker or the maximum source-group length. A single series with an explicit `num_records` also completes once its accepted rows reach it.
 
 ### Key Parameters
 
@@ -361,8 +361,7 @@ All time series use parallel group generation (single-sequence is just 1 group):
 1. Order the groups: training order for num_records "auto"; otherwise a random
    order, drawn without replacement (see Output Size)
 2. Compute expected records per group: (stop - start) / interval + 1 (for flexible
-   groups this is the maximum source-group length), at most num_records for a
-   single series
+   groups this is the maximum source-group length)
 3. While groups remain to admit or are active:
    a. Fill active slots with admitted groups (up to max_groups_per_batch),
       initializing each GroupState with a partial first record
@@ -372,8 +371,7 @@ All time series use parallel group generation (single-sequence is just 1 group):
    e. For each group:
       - Validate chronological order against group's last timestamp
       - Apply data actions and post-processing checks to every response
-      - Cut accepted rows at the series' end (stop timestamp, end marker, length cap,
-        or a single series' num_records)
+      - Cut accepted rows at the series' end (stop timestamp, end marker, or length cap)
       - Retain one validated response (deterministic: most accepted rows, or one that jumped
         past the stop; flexible: first with an end marker, else first valid) and empty the others
       - Update group state (history, last_timestamp) from accepted rows only
@@ -444,10 +442,10 @@ Per-Group Stopping:
 - Flexible completion: A group completes on the first accepted
   `_is_last_row=true` row or when `_time_idx` reaches the dataset-level safety
   cap.
-- Single-series cap: With an explicit `num_records`, a single ungrouped series
-  also completes once that many rows are accepted. Rows after that are
-  discarded, so it never returns more. With `"auto"`, a flexible series still
-  has to generate its final-row marker.
+- Single-series target: With an explicit `num_records`, a single ungrouped
+  series also completes once its accepted rows reach it. Rows accepted in the
+  same batch are kept, so it can end slightly above the target. With `"auto"`, a
+  flexible series still has to generate its final-row marker.
 - Failure (low valid fraction): A group fails after `config.generation.patience` consecutive batches where invalid fraction >= `config.generation.invalid_fraction_threshold`. Failed groups produce no synthetic data; rows they accepted earlier are discarded.
 
 Global Stopping:
@@ -479,9 +477,10 @@ against the cached training split.
 
 - `"auto"` (default): every training group is generated in full, in training
   order.
-- Single ungrouped series: a hard cap. The series stops once `num_records` rows
-  are accepted, so it returns no more than requested. It can return fewer if the
-  time range or final-row marker ends it first, which is a shortfall.
+- Single ungrouped series: the series stops once its accepted rows reach
+  `num_records`. Rows accepted in the batch that reaches it are kept, so it can
+  return slightly more than requested. It can return fewer if the time range or
+  final-row marker ends it first, which is a shortfall.
 - Grouped data: a target. Groups are drawn in random order without replacement
   and generated in full; groups are never cut short. No new group starts once
   the rows of completed groups plus the expected rows of groups in progress
@@ -708,13 +707,13 @@ Rationale:
 
 Decision: Each group's length is determined by its time range and interval, or
 its final-row marker, not by a target count. `num_records` chooses how many
-groups to generate, and only cuts a single series short.
+groups to generate, and can end a single series early.
 
 Rationale:
 - Ensures complete time coverage for each generated group.
 - Groups complete when stop timestamp is reached.
-- Finishing the last groups instead of cutting them keeps every grouped series
-  whole, at the cost of a small overshoot.
+- Keeping every row already generated, instead of cutting at the target, keeps
+  grouped series whole, at the cost of a small overshoot.
 
 ---
 

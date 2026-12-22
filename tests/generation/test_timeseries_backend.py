@@ -2543,11 +2543,11 @@ def _single_series_backend(params, metadata, workdir, tokenizer, tmp_path, *, nu
     return backend
 
 
-class TestSingleSeriesRecordCap:
+class TestSingleSeriesRecordTarget:
     """An explicit ``num_records`` ends a single ungrouped series; ``"auto"`` keeps the series' own end."""
 
-    @pytest.mark.parametrize(("num_records", "expected_cap"), [(2, 2), ("auto", None)])
-    def test_timeseries_backend_record_cap_applies_only_to_explicit_single_series(
+    @pytest.mark.parametrize(("num_records", "expected_target"), [(2, 2), ("auto", None)])
+    def test_timeseries_backend_series_target_applies_only_to_explicit_single_series(
         self,
         timeseries_base_params,
         timeseries_model_metadata,
@@ -2555,7 +2555,7 @@ class TestSingleSeriesRecordCap:
         fixture_tokenizer,
         tmp_path,
         num_records,
-        expected_cap,
+        expected_target,
     ):
         timeseries_base_params.generation.num_records = 2
         grouped = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
@@ -2568,33 +2568,17 @@ class TestSingleSeriesRecordCap:
             num_records=num_records,
         )
 
-        assert grouped._series_record_cap is None
-        assert single._series_record_cap == expected_cap
+        assert grouped._series_record_target is None
+        assert single._series_record_target == expected_target
 
-    @pytest.mark.parametrize(("num_records", "expected_records"), [("auto", 4), (2, 2), (10, 4)])
-    def test_timeseries_backend_expected_records_are_capped(
-        self,
-        timeseries_base_params,
-        timeseries_model_metadata,
-        mock_workdir,
-        fixture_tokenizer,
-        tmp_path,
-        num_records,
-        expected_records,
-    ):
-        backend = _single_series_backend(
-            timeseries_base_params,
-            timeseries_model_metadata,
-            mock_workdir,
-            fixture_tokenizer,
-            tmp_path,
-            num_records=num_records,
-        )
-
-        assert backend._compute_expected_records_per_group() == expected_records
-
-    @pytest.mark.parametrize(("num_records", "expected_hours"), [("auto", [0, 1, 2, 3]), (2, [0, 1])])
-    def test_timeseries_backend_fixed_shape_series_stops_at_record_cap(
+    @pytest.mark.parametrize(
+        ("num_records", "expected_hours", "expected_calls"),
+        [
+            pytest.param("auto", [0, 1, 2, 3], 2, id="auto-runs-to-stop-timestamp"),
+            pytest.param(2, [0, 1, 2], 1, id="explicit-keeps-rows-past-target"),
+        ],
+    )
+    def test_timeseries_backend_fixed_shape_series_stops_once_target_is_reached(
         self,
         timeseries_base_params,
         timeseries_model_metadata,
@@ -2603,6 +2587,7 @@ class TestSingleSeriesRecordCap:
         tmp_path,
         num_records,
         expected_hours,
+        expected_calls,
     ):
         backend = _single_series_backend(
             timeseries_base_params,
@@ -2612,17 +2597,19 @@ class TestSingleSeriesRecordCap:
             tmp_path,
             num_records=num_records,
         )
-        rows = "".join(_series_row(hour, hour) for hour in range(1, 5))
-        backend.llm.generate.return_value = _completions(f'value":0}}\n{rows}')
+        backend.llm.generate.side_effect = [
+            _completions(f'value":0}}\n{_series_row(1, 1)}{_series_row(2, 2)}'),
+            _completions(_series_row(3, 3)),
+        ]
 
         results = backend.generate()
 
         assert results.status == GenerationStatus.COMPLETE
         assert (results.num_valid_records, results.num_invalid_records) == (len(expected_hours), 0)
         assert results.df["timestamp"].tolist() == [f"2024-01-01 {hour:02d}:00:00" for hour in expected_hours]
-        assert backend.llm.generate.call_count == 1
+        assert backend.llm.generate.call_count == expected_calls
 
-    def test_timeseries_backend_record_cap_counts_rows_from_earlier_batches(
+    def test_timeseries_backend_series_target_counts_rows_from_earlier_batches(
         self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path
     ):
         backend = _single_series_backend(
@@ -2631,11 +2618,11 @@ class TestSingleSeriesRecordCap:
             mock_workdir,
             fixture_tokenizer,
             tmp_path,
-            num_records=3,
+            num_records=2,
         )
         backend.llm.generate.side_effect = [
-            _completions(f'value":0}}\n{_series_row(1, 1)}'),
-            _completions(f"{_series_row(2, 2)}{_series_row(3, 3)}"),
+            _completions('value":0}\n'),
+            _completions(f"{_series_row(1, 1)}{_series_row(2, 2)}"),
         ]
 
         results = backend.generate()
@@ -2643,15 +2630,16 @@ class TestSingleSeriesRecordCap:
         assert results.status == GenerationStatus.COMPLETE
         assert (results.num_valid_records, results.num_invalid_records) == (3, 0)
         assert results.df["value"].tolist() == [0, 1, 2]
+        assert backend.llm.generate.call_count == 2
         assert backend._sequence_group_states[0].termination_reason == "num_records"
 
     @pytest.mark.parametrize(
         ("num_records", "expected_status", "expected_message"),
         [
             pytest.param(
-                4,
+                3,
                 GenerationStatus.COMPLETE,
-                "🎉 Generation complete 🎉 -> generated 4 records for the 4 requested",
+                "🎉 Generation complete 🎉 -> generated 4 records for the 3 requested",
                 id="reaches-target",
             ),
             pytest.param(
@@ -2696,10 +2684,10 @@ class TestSingleSeriesRecordCap:
         ("num_records", "expected_values", "expected_calls", "expected_reason"),
         [
             pytest.param("auto", [1, 2, 3, 4], 2, "terminal", id="auto-waits-for-marker"),
-            pytest.param(2, [1, 2], 1, "num_records", id="explicit-stops-without-marker"),
+            pytest.param(2, [1, 2, 3], 1, "num_records", id="explicit-stops-without-marker"),
         ],
     )
-    def test_timeseries_backend_flexible_series_stops_at_marker_or_record_cap(
+    def test_timeseries_backend_flexible_series_stops_at_marker_or_target(
         self,
         timeseries_base_params,
         timeseries_model_metadata,

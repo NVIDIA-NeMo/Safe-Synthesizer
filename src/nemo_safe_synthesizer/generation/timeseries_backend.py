@@ -228,7 +228,7 @@ class _ResponseOutcome(NamedTuple):
     """Rows that passed every check and continue the group, in generation order, through the series' end."""
 
     termination_reason: str | None
-    """Flexible ``terminal`` or ``cap`` stop, or single-series ``num_records`` cap, reached in this response, if any."""
+    """Flexible ``terminal`` or ``cap`` stop, or single-series ``num_records`` target, reached in this response, if any."""
 
     reached_stop: bool = False
     """Whether a row that passed every check reached or passed the stop timestamp."""
@@ -306,10 +306,11 @@ class TimeseriesBackend(VllmBackend):
           generated rows must have contiguous sequence indices. A final-row marker
           completes the group, while the largest source-group length provides a
           safety cap. Internal control columns are removed from final output.
-        - Single-Series Record Cap: For ungrouped data, an explicit
-          ``config.generation.num_records`` also ends the series once that many
-          rows are accepted, so it never returns more. With ``"auto"``, the series
-          ends only at the time range, final-row marker, or length cap above.
+        - Single-Series Record Target: For ungrouped data, an explicit
+          ``config.generation.num_records`` also ends the series once at least that
+          many rows are accepted. Rows accepted in the same batch are kept, so it
+          can return slightly more. With ``"auto"``, the series ends only at the
+          time range, final-row marker, or length cap above.
         - Grouped Record Target: For grouped data, an explicit ``num_records``
           draws training groups in random order without replacement and stops
           starting new groups once completed rows plus the expected rows of
@@ -358,7 +359,7 @@ class TimeseriesBackend(VllmBackend):
             - Completion (success): A deterministic group completes at
               ``_stop_timestamp_value``. A flexible group completes at its
               final-row marker or source-derived record cap. A single series
-              also completes at ``_series_record_cap``.
+              also completes once its accepted rows reach ``_series_record_target``.
             - Failure (low valid fraction or no progress): A group fails after
               ``config.generation.patience`` consecutive batches where either the
               invalid record fraction remains above the configured threshold or
@@ -394,8 +395,8 @@ class TimeseriesBackend(VllmBackend):
             consecutive timestamps. Used for chronological validation.
         _group_column (str): Column name used to group time-series data.
         _target_records (int | None): Explicit ``num_records``; ``None`` for ``"auto"``.
-        _series_record_cap (int | None): Explicit ``num_records`` that ends a
-            single ungrouped series; ``None`` for grouped data or ``"auto"``.
+        _series_record_target (int | None): Explicit ``num_records`` that ends a
+            single ungrouped series once reached; ``None`` for grouped data or ``"auto"``.
         _group_order_rng (random.Random): Shuffles the group order when
             ``_target_records`` is set.
         _group_ordinals (dict[TimeSeriesGroupValue, int]): Mapping of group IDs
@@ -432,7 +433,7 @@ class TimeseriesBackend(VllmBackend):
         self._group_column = settings.group_column
         num_records = config.generation.num_records
         self._target_records = None if num_records == AUTO_STR else num_records
-        self._series_record_cap = self._target_records if self._group_column == PSEUDO_GROUP_COLUMN else None
+        self._series_record_target = self._target_records if self._group_column == PSEUDO_GROUP_COLUMN else None
         self._group_order_rng = random.Random()
         self._raw_generations_path = self.workdir.generate.path / "raw_generations.jsonl"
         self._flexible_metrics_path = self.workdir.generate.path / "flexible_timeseries_metrics.json"
@@ -638,26 +639,20 @@ class TimeseriesBackend(VllmBackend):
         """Compute expected number of records per group based on time range and interval.
 
         Returns:
-            Expected number of records per group, at most ``_series_record_cap``
-            when it is set, or 0 if neither can be computed.
+            Expected number of records per group, or 0 if cannot be computed.
         """
         start_ts = self._parse_timestamp_seconds(self._start_timestamp_value)
         stop_ts = self._parse_timestamp_seconds(self._stop_timestamp_value)
         if start_ts is not None and start_ts == stop_ts:
-            expected = 1
-        elif (
+            return 1
+        if (
             start_ts is not None
             and stop_ts is not None
             and self._timestamp_interval_seconds
             and self._timestamp_interval_seconds > 0
         ):
-            expected = ((stop_ts - start_ts) // self._timestamp_interval_seconds) + 1
-        else:
-            expected = 0
-        cap = self._series_record_cap
-        if cap is None:
-            return expected
-        return min(expected, cap) if expected > 0 else cap
+            return ((stop_ts - start_ts) // self._timestamp_interval_seconds) + 1
+        return 0
 
     def _compute_total_expected_records(self) -> int:
         """Compute total expected records across all groups.
@@ -850,7 +845,7 @@ class TimeseriesBackend(VllmBackend):
         """Check one post-processed response and cut its accepted rows at the series' end.
 
         Rows generated after the series' end (an accepted flexible stop, the
-        stop timestamp, or the single-series record cap) are not accepted; ``_retain_single_valid_response``
+        stop timestamp) are not accepted; ``_retain_single_valid_response``
         discards them. When data actions or post-processed checks reject a
         tentative flexible stop, the rows after it are invalidated, since the
         sequence did not end there.
@@ -877,25 +872,18 @@ class TimeseriesBackend(VllmBackend):
                 if record.is_valid:
                     record.invalidate(_FOLLOWS_INVALID_ROW_ERROR)
         accepted, reached_stop = self._split_at_stop_timestamp(accepted)
-        accepted, reached_cap = self._split_at_record_cap(state, accepted)
-        if reached_cap:
+        if termination_reason is None and self._reaches_series_target(state, accepted):
             termination_reason = "num_records"
         return _ResponseOutcome(accepted, termination_reason, reached_stop, past_stop_record)
 
-    def _split_at_record_cap(self, state: GroupState, records: list[ParsedRecord]) -> tuple[list[ParsedRecord], bool]:
-        """Cut accepted rows at the single-series ``num_records`` cap.
+    def _reaches_series_target(self, state: GroupState, records: list[ParsedRecord]) -> bool:
+        """Whether a single series' accepted rows, with ``records``, reach its ``num_records`` target.
 
-        Args:
-            state: Active generation state for the series.
-            records: Accepted rows in generation order.
-
-        Returns:
-            The rows that fit under the cap, and whether they reach it.
+        Rows past the target are kept, as grouped generation keeps a group's
+        rows past its target, so the series can end slightly above it.
         """
-        if self._series_record_cap is None:
-            return records, False
-        remaining = self._series_record_cap - state.total_valid_records
-        return records[:remaining], len(records) >= remaining
+        target = self._series_record_target
+        return target is not None and bool(records) and state.total_valid_records + len(records) >= target
 
     def _split_at_stop_timestamp(self, records: list[ParsedRecord]) -> tuple[list[ParsedRecord], bool]:
         """Cut accepted rows at the stop timestamp.
@@ -927,7 +915,7 @@ class TimeseriesBackend(VllmBackend):
         responses, so a tie never loses the stop. When no response has an
         accepted row, they keep the first response that jumped past the stop.
         Flexible groups keep the first response whose accepted rows end with the
-        final-row marker or reach the single-series record cap, otherwise the
+        final-row marker or reach the single-series ``num_records`` target, otherwise the
         first response with any accepted row. Choosing the most rows in flexible mode would favor responses that
         continue past the point where the group should end.
 
@@ -1854,9 +1842,9 @@ class TimeseriesBackend(VllmBackend):
         records = batch._responses[selected_index].records
         accepted_ids = {id(record) for record in outcome.accepted}
         reached_end = outcome.termination_reason is not None or outcome.reached_stop
-        # The record cap ends the series at its last accepted row, before any later stop timestamp.
-        past_stop_record = None if outcome.termination_reason == "num_records" else outcome.past_stop_record
-        end = self._series_end_index(records, accepted_ids, past_stop_record) if reached_end else len(records) - 1
+        end = (
+            self._series_end_index(records, accepted_ids, outcome.past_stop_record) if reached_end else len(records) - 1
+        )
         past_end = [
             record
             for index, record in enumerate(records)
@@ -1890,10 +1878,11 @@ class TimeseriesBackend(VllmBackend):
         accepted final-row marker or the maximum source-group length.
 
         Note:
-            An explicit ``config.generation.num_records`` caps a single
-            ungrouped series. For grouped data, it is a target: randomly drawn
-            groups are generated in full until their rows reach it, so the output
-            can slightly exceed it. The status is ``COMPLETE`` when the target is
+            An explicit ``config.generation.num_records`` is a target. A single
+            ungrouped series stops once its accepted rows reach it. For grouped
+            data, randomly drawn groups are generated in full until their rows
+            reach it. Rows already accepted are kept, so the output can slightly
+            exceed it. The status is ``COMPLETE`` when the target is
             reached and ``INCOMPLETE`` otherwise. With ``"auto"``, every group is
             generated and the status is ``COMPLETE`` only when every group
             finishes. Rows from failed groups are always discarded. Groups are
