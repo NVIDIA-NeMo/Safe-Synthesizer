@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import (
     Annotated,
     ClassVar,
@@ -142,7 +144,7 @@ class TimeSeriesEvaluationParameters(Parameters):
         default=None,
         description=(
             "Enable time-series evaluation metrics. Defaults to None, which follows "
-            "time_series.is_timeseries. True requires top-level time-series mode."
+            "data.is_timeseries. True requires time-series mode."
         ),
     )
     autocorrelation: AutocorrelationSimilarityParameters = Field(
@@ -162,6 +164,21 @@ class EvaluationParameters(Parameters):
     It includes privacy attack evaluations, statistical quality metrics, and downstream
     machine learning performance assessments.
     """
+
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            "mandatory_columns": (
+                "evaluation.mandatory_columns was removed; set evaluate_quality for a column in data.columns"
+            ),
+            "pii_replay_columns": (
+                "evaluation.pii_replay_columns was removed; PII replay checks the columns that data.columns gives "
+                "a PII entity_type"
+            ),
+            "pii_replay_entities": (
+                "evaluation.pii_replay_entities was removed; PII replay checks the entity types set in data.columns"
+            ),
+        }
+    )
 
     mia_enabled: Annotated[
         bool,
@@ -199,11 +216,6 @@ class EvaluationParameters(Parameters):
         description="Number of rows to include in statistical quality reports.",
     )
 
-    mandatory_columns: Annotated[
-        int | None,
-        Field(title="mandatory_columns", description="Number of mandatory columns that must be used in evaluation."),
-    ] = None
-
     enabled: Annotated[
         bool,
         Field(
@@ -223,23 +235,12 @@ class EvaluationParameters(Parameters):
         bool,
         Field(
             title="pii_replay_enabled",
-            description="Enable PII Replay detection.",
+            description=(
+                "Enable PII Replay detection. It checks the columns that data.columns gives a PII entity type, "
+                "for the PII found in them, whether or not PII replacement is on."
+            ),
         ),
     ] = True
-
-    pii_replay_entities: Annotated[
-        list[str] | None,
-        Field(
-            description="List of entities for PII Replay. If not provided, default entities will be used.",
-        ),
-    ] = None
-
-    pii_replay_columns: Annotated[
-        list[str] | None,
-        Field(
-            description="List of columns for PII Replay. If not provided, only entities will be used.",
-        ),
-    ] = None
 
     time_series: TimeSeriesEvaluationParameters = Field(
         default_factory=TimeSeriesEvaluationParameters,

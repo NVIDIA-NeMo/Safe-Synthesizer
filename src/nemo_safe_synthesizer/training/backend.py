@@ -114,9 +114,6 @@ class TrainingBackend(metaclass=abc.ABCMeta):
     tokenizer: PreTrainedTokenizer
     """Tokenizer corresponding to the pretrained model."""
 
-    quant_params: dict
-    """LoRA and optional quantization configuration populated by ``maybe_quantize``."""
-
     load_params: dict
     """Raw parameters used when calling ``from_pretrained``."""
 
@@ -243,12 +240,12 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         ...
 
     @abc.abstractmethod
-    def maybe_quantize(self, **quant_params: dict) -> None:
+    def maybe_quantize(self) -> None:
         """Apply PEFT / quantization wrapping to the loaded model.
 
         Configures LoRA parameters (rank, alpha, target modules) and wraps
         ``model`` as a PEFT model. When quantization is enabled, applies
-        k-bit preparation before wrapping.
+        k-bit preparation before wrapping, and LoftQ initialization after.
         """
         ...
 

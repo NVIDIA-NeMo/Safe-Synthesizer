@@ -24,7 +24,6 @@ from nemo_safe_synthesizer.config import (
     DataParameters,
     DifferentialPrivacyHyperparams,
     SafeSynthesizerParameters,
-    TimeSeriesParameters,
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.config.autoconfig import POW, AutoConfigResolver
@@ -148,9 +147,12 @@ AUTO_TIMESERIES = AutoConfigTestCase(
             num_input_records_to_sample="auto",
             learning_rate="auto",
         ),
-        data=DataParameters(max_sequences_per_example="auto"),
+        data=DataParameters(
+            max_sequences_per_example="auto",
+            is_timeseries=True,
+            order_training_examples_by="t",
+        ),
         privacy=DifferentialPrivacyHyperparams(dp_enabled=False, delta="auto"),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="t"),
     ),
     expected=Expected(
         rope_scaling_factor=None,  # Will be auto-resolved to an int
@@ -316,7 +318,7 @@ class TestAutoConfigResolver:
 
         if config_copy.privacy.dp_enabled:
             expected = expected_dp
-        elif config_copy.time_series.is_timeseries:
+        elif config_copy.data.is_timeseries:
             expected = expected_timeseries
         else:
             expected = expected_non_dp

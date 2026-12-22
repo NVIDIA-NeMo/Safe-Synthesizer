@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from ..base import PreflightCheck
 from .advisory import (
+    KeptPiiCheck,
     OversamplingCheck,
     SmallDatasetCheck,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "GroupbyColumnCheck",
     "HFModelAvailabilityCheck",
     "InferenceModelCheck",
+    "KeptPiiCheck",
     "MiaExcludedColumnsCheck",
     "OrderbyColumnCheck",
     "OversamplingCheck",
@@ -81,4 +83,5 @@ _CORE_CHECKS: tuple[PreflightCheck, ...] = (
     # ADVISORY
     SmallDatasetCheck(),
     OversamplingCheck(),
+    KeptPiiCheck(),
 )

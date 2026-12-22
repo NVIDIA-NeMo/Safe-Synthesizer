@@ -43,28 +43,39 @@ Time series support enables Safe Synthesizer to generate synthetic tabular data 
 
 ## Configuration Parameters
 
-### TimeSeriesParameters
+### Time-series fields in `data`
 
-Located in `src/nemo_safe_synthesizer/config/time_series.py`, this configuration class controls time series behavior:
+Time series is configured by fields of `DataParameters` (`src/nemo_safe_synthesizer/config/data.py`), set directly in the `data` section:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `is_timeseries` | `bool` | `False` | Master switch to enable time series mode. When enabled, `timestamp_column` or `timestamp_interval_seconds` must be provided. |
-| `timestamp_column` | `str \| None` | `None` | Name of the column containing timestamps. Required when `is_timeseries=True` unless `timestamp_interval_seconds` is provided. |
+| `is_timeseries` | `bool` | `False` | Master switch to enable time series mode. When enabled, `order_training_examples_by` or `timestamp_interval_seconds` must be provided. |
+| `order_training_examples_by` | `str \| None` | `None` | In time-series mode, the timestamp column: it orders records and holds their times. Needs no `group_training_examples_by` in time-series mode. |
 | `timestamp_interval_seconds` | `int \| None` | `None` | Asserted positive whole-number interval in seconds between consecutive timestamps. A mismatch with the data is an error (`timestamp_interval_mismatch`). If not provided, it is inferred from the data when consistent. |
-| `timestamp_format` | `str \| None` | `None` | Format string for parsing timestamps (e.g., `"%Y-%m-%d %H:%M:%S"`) or `"elapsed_seconds"` for numeric timestamps. If not provided, the format found at load (the dataset profile's pattern) is used. |
-| `start_timestamp` | `str \| int \| None` | `None` | Deterministic mode only: start timestamp for generation, resolved from the common first timestamp of all groups. |
-| `stop_timestamp` | `str \| int \| None` | `None` | Deterministic mode only: stop timestamp for generation, resolved from the common last timestamp of all groups. |
+
+The timestamp column's format and the time range are per-column settings in `data.columns`, not
+time-series fields:
+
+- Format: the timestamp column's `pattern`. Value type detection finds it when one strftime format
+  reads every timestamp, or the user sets it, such as `pattern: "%d/%m/%Y"` for day-first dates.
+  A timestamp column whose value type is `integer` or `decimal` holds elapsed seconds
+  (`"elapsed_seconds"` internally). A timestamp column read as text or empty is an error; the format
+  is never guessed from the values. Time-series validation reads the value type and pattern from
+  the dataset profile, which has both from load, so the first preflight pass checks them before
+  column resolution and any LLM call.
+- Range (deterministic mode only): the timestamp column's `min_value` and `max_value`. A run
+  measures them on the training split, which gives every group's common first and last timestamp;
+  a user value that moves the range sets where generation starts or stops.
+
+Training preprocessing resolves these into the model's `TimeseriesMetadata`
+(`timestamp_format`, `start_timestamp` and `stop_timestamp`), which generation reads; they
+are never configuration.
 
 Validation Rules:
-- When `is_timeseries=True`, at least one of `timestamp_column` or `timestamp_interval_seconds` must be provided.
-- When `is_timeseries=False`, `timestamp_column` cannot be set.
-- For grouped time series, `group_training_examples_by` (in data config) should also be set.
-- `timestamp_column` and `order_training_examples_by` (in data config) must name
-  the same column. When only `timestamp_column` is set, it also orders records.
-  When only `order_training_examples_by` is set together with
-  `timestamp_interval_seconds`, that column is treated as the timestamp and
-  must follow the interval.
+- When `is_timeseries=True`, at least one of `order_training_examples_by` or `timestamp_interval_seconds` must be provided.
+- When `is_timeseries=False`, `timestamp_interval_seconds` cannot be set, and `order_training_examples_by` requires `group_training_examples_by`.
+- For grouped time series, `group_training_examples_by` should also be set.
+- `DataParameters.timestamp_column` is a read-only property: `order_training_examples_by` in time-series mode, else None.
 - When a source timestamp column is configured, its values must be present,
   parseable, and finite. Malformed timestamp data remains an error rather than
   a flexible-routing condition.
@@ -89,17 +100,20 @@ zero-based `_time_idx` within each group and an `_is_last_row` marker to the
 final source row. A configured source timestamp remains a synthesized column;
 `_time_idx` becomes the checked generation-time sequence column with interval
 one. If training-time preprocessing actions remove rows, the index, marker, and
-record cap are recomputed afterward. During generation, source timestamps are
+record cap are recomputed afterward. The profile lacks these added columns, so
+`control_column_schemas` gives their generation schema: the index runs from 0
+to the record cap minus one, and the marker is `false` or `true`; a generated
+elapsed-seconds timestamp runs from 0 to the common stop. During generation, source timestamps are
 checked after data actions restore the source representation: they must not
 decrease within a group and must follow `timestamp_interval_seconds` when it is
-set. Both control columns are removed from final output; the original
-source-column order is restored, followed by any columns added by
-preprocessing.
+set. Both control columns are removed from final output; the input's column
+order, which the dataset profile lists, is restored, followed by any columns
+added by preprocessing.
 
 The resolved representation is persisted as internal `TimeseriesMetadata`
 (defined in `llm/metadata.py`) on the trained model's
-`ModelMetadata.timeseries_metadata`. It always records the original source
-column order. For flexible routing, its nested `FlexibleTimeseriesMetadata`
+`ModelMetadata.timeseries_metadata`. It always records the resolved timestamp
+format, start and stop. For flexible routing, its nested `FlexibleTimeseriesMetadata`
 holds the control-column names, record cap, and source timestamp column,
 format, and asserted interval; `use_flexible_timeseries` reports which route
 was selected. None of these are user-configurable time-series parameters.
@@ -110,7 +124,6 @@ Additional generation parameters in `src/nemo_safe_synthesizer/config/generate.p
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `enforce_timeseries_fidelity` | `bool` | `False` | When enabled, enforces strict time series ordering, intervals, and start/end times during generation for consistent time intervals. |
 | `invalid_fraction_threshold` | `float` | `0.95` | Threshold for invalid record fraction. Groups fail after `patience` consecutive batches exceeding this threshold. |
 | `patience` | `int` | `1` | Number of consecutive batches with high invalid fraction before a group fails. |
 | `num_records` | `int` | - | Target number of records (used for progress tracking, not to limit generation in time-series mode). |
@@ -125,7 +138,7 @@ Each metric has its own nested section; Autocorrelation Similarity and Window Me
 ```yaml
 evaluation:
   time_series:
-    enabled: null          # null follows time_series.is_timeseries; false turns time-series metrics off
+    enabled: null          # null follows data.is_timeseries; false turns time-series metrics off
     autocorrelation:
       value_columns: null  # null evaluates every numeric training column
       max_lag: 20          # largest lag compared; capped for short sequences
@@ -138,7 +151,7 @@ evaluation:
       max_columns: 12      # reproducible sample of automatically selected columns above this count
 ```
 
-Metrics read timestamp ordering from `time_series.timestamp_column` and sequence grouping from `data.group_training_examples_by`; each metric chooses only which value columns it evaluates, with `value_columns`.
+Metrics read timestamp ordering from `data.order_training_examples_by` and sequence grouping from `data.group_training_examples_by`; each metric chooses only which value columns it evaluates, with `value_columns`.
 See the [Autocorrelation Similarity guide](../../docs/user-guide/time-series-metrics/autocorrelation-similarity.md) and the [Window Membership Inference Protection guide](../../docs/user-guide/time-series-metrics/window-membership-inference-protection.md) for how to read the scores and choose these values.
 
 ---
@@ -154,7 +167,7 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
    - This unifies the processing of grouped and ungrouped time series through a single code path.
 
 2. Timestamp Column Creation (if needed)
-   - If `timestamp_column` is not provided but `timestamp_interval_seconds` is, a synthetic `elapsed_seconds` column is created.
+   - If `order_training_examples_by` is not provided but `timestamp_interval_seconds` is, a synthetic `elapsed_seconds` column is created.
    - Records are indexed sequentially with the specified interval per group.
 
 3. Validation
@@ -165,12 +178,11 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
    - Data is always sorted by group column first, then by timestamp within each group.
    - Even ungrouped data follows this pattern (using the pseudo-group column).
 
-5. Format Check and Conversion
-   - If `timestamp_format` is not provided, the format found at load is used: the SDK copies the dataset profile's pattern for the timestamp column into the config. A column the profile didn't read as dates raises an error asking for `timestamp_format`.
+5. Format and Conversion
+   - Takes the format from the timestamp column's entry in the dataset profile: a DATETIME column's `pattern`, or `"elapsed_seconds"` for an INTEGER or DECIMAL column.
    - Special format `"elapsed_seconds"` indicates integer elapsed time (not datetime).
    - A timestamp column the profile read as dates reaches validation as datetimes, so validation uses the values without parsing them.
-   - A text timestamp column with a user-provided `timestamp_format` is parsed with that format, which must match the data.
-   - Training writes the timestamps back as text with `timestamp_format`. Autoconfig's token estimate and preflight's token budget measure dates as text written with the dataset profile's patterns (`datetimes_to_text`).
+   - The timestamp column stays datetimes through preprocessing, so the assembler sorts each group's records by date, then writes each date with the column's pattern. Autoconfig's token estimate and preflight's token budget measure dates as text written with the dataset profile's patterns (`datetimes_to_text`).
 
 6. Interval Inference and Validation
    - Collects timestamp statistics for each group.
@@ -191,13 +203,13 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
 
 ```text
 HuggingFaceBackend._process_timeseries()
-    └── process_timeseries_data(df, config)
+    └── process_timeseries_data(df, config, profile)
             ├── resolve_timeseries_routing()       # Resolve timestamp/order columns, validate, inspect shape
             ├── flexible: prepare_flexible_timeseries_data()
             │       └── add the generated index and marker columns
             ├── deterministic: reuse routing inspection
             │       ├── generated elapsed-seconds timestamp normalization
-            │       ├── timestamp format/parse validation
+            │       ├── timestamp format from the profile; elapsed seconds must be finite
             │       └── validate_deterministic_inspection()
             ├── order group and timestamp columns first
             └── Return (processed_df, updated_config, timeseries_metadata)
@@ -528,18 +540,15 @@ uv run safe-synthesizer run --config $SHARED_DIR/smollm_grouped-utility.yaml --d
 ```yaml
 data:
   group_training_examples_by: Cell_ID
+  order_training_examples_by: Timestamp
   holdout: 0
-
-time_series:
   is_timeseries: true
-  timestamp_column: Timestamp
   timestamp_interval_seconds: null  # Will be inferred
-  timestamp_format: null            # Taken from the dataset profile
-  start_timestamp: null             # From data
-  stop_timestamp: null              # From data
+  columns:
+    Timestamp:
+      pattern: "%Y-%m-%d %H:%M:%S"     # Optional; detected when one format reads every value
 
 generation:
-  enforce_timeseries_fidelity: true
   invalid_fraction_threshold: 0.95
   num_records: 1000
   patience: 1
@@ -558,10 +567,8 @@ For single-sequence time series, simply omit the `group_training_examples_by` pa
 ```yaml
 data:
   # No group_training_examples_by - treated as single sequence
-
-time_series:
+  order_training_examples_by: timestamp
   is_timeseries: true
-  timestamp_column: timestamp
   timestamp_interval_seconds: 60  # Or let it be inferred
 ```
 
@@ -664,7 +671,7 @@ The `timestamp_validation_mode` parameter controls how timestamps are handled du
 
 | File | Purpose |
 |------|---------|
-| `config/time_series.py` | Time series configuration parameters |
+| `config/data.py` | Data settings, including the time-series fields |
 | `config/evaluate.py` | Evaluation config including ACF parameters |
 | `training/timeseries_preprocessing.py` | Preprocessing and validation logic |
 | `data_processing/assembler.py` | `SequentialExampleAssembler` class for time series |
@@ -674,5 +681,5 @@ The `timestamp_validation_mode` parameter controls how timestamps are handled du
 | `evaluation/components/autocorrelation_similarity.py` | ACF evaluation metric |
 | `evaluation/components/window_group_mia.py` | Window membership inference protection metric |
 | `evaluation/components/time_series_common.py` | Component base class and grouping and column helpers shared by time-series metrics |
-| `llm/metadata.py` | Typed time-series group registry and source column order |
+| `llm/metadata.py` | Typed time-series group registry and the resolved timestamp format and range |
 | `defaults.py` | `PSEUDO_GROUP_COLUMN` constant |

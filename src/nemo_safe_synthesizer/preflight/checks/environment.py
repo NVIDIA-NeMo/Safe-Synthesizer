@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 
 from typing_extensions import override
 
+from ...config.training import Quantization
 from ...errors import ParameterError
 from ...llm.utils import ModelRef
 from ...observability import get_logger
@@ -205,10 +206,7 @@ def bytes_per_base_weight(training_cfg: TrainingHyperparams) -> float:
     precision dominates VRAM (LoRA adapter params, gradients, and
     optimizer state are comparatively negligible).
 
-    Runtime quantization is controlled by ``training.quantize_model``. The
-    PEFT type string alone is not enough: with ``quantize_model=False`` the
-    base weights are loaded as bf16 even when ``peft_implementation`` is
-    configured as ``"QLORA"``.
+    Base-weight storage is set by ``training.quantization``.
 
     - Quantized load: \(\text{bits}/8 + 0.1\) to cover quant state (absmax /
       block scales) and dequant workspace. Yields \(\approx 0.6\) for 4-bit,
@@ -225,9 +223,9 @@ def bytes_per_base_weight(training_cfg: TrainingHyperparams) -> float:
           scales; the \(+0.1\) term accounts for these scales and the
           dequant workspace. <https://arxiv.org/abs/2305.14314>
     """
-    if training_cfg.quantize_model:
-        return training_cfg.quantization_scheme.effective_bits / 8 + 0.1
-    return 2.0
+    if training_cfg.quantization is Quantization.NONE:
+        return 2.0
+    return training_cfg.quantization.bits / 8 + 0.1
 
 
 _VRAM_LEGACY_OVERHEAD_GIB = 2.0
@@ -453,14 +451,18 @@ class VRAMHeadroomCheck(MetadataCheck):
 
 
 class InferenceModelCheck(ConfigCheck):
-    """Validate configured PII plan-enhancement inference settings.
+    """Validate the inference settings of LLM classification.
 
     When a managed local server applies (a local profile, or no endpoint at
     all), validates the profile, managed address, model names, and that vLLM,
     enough GPUs, and enough GPU memory are available, instead of the remote
     endpoint and key. Settings passed in code are checked in place of the
     ``NSS_INFERENCE_*`` variables.
-    Skipped when an explicit replacement plan makes discovery unnecessary.
+    Skipped when nothing can start the LLM: ``column_classification.use_llm`` is false, or
+    ``data.columns`` sets every field the LLM decides on every column of the input, as the file
+    ``--plan-only`` writes does. Setting every ``entity_type`` isn't enough: the LLM can still propose
+    the pattern of a replaced column, select its dependencies or map sampler values for fields left
+    ``auto`` (``ColumnSettings.may_start_llm``).
     """
 
     name = "env.inference"
@@ -469,13 +471,15 @@ class InferenceModelCheck(ConfigCheck):
 
     @override
     def check(self, ctx: ConfigView, collector: IssueCollector) -> None:
-        replace_pii = ctx.config.replace_pii
-        # An explicit plan skips discovery, so no inference request is made.
-        if replace_pii is None or not replace_pii.is_auto_discovery:
+        config = ctx.config
+        replacing = config.replace_pii is not None
+        if not config.column_classification.use_llm or not config.data.columns_that_may_start_llm(
+            ctx.column_names, replacing=replacing
+        ):
             return
-        # Plan discovery resolves its settings the same way.
+        # Column resolution starts the LLM with settings resolved the same way.
         try:
-            inference = resolve_planning_inference(replace_pii.llm, inference=ctx.inference)
+            inference = resolve_planning_inference(config.column_classification, inference=ctx.inference)
         except InvalidRequestSettingsError as exc:
             collector.error("inference_request_settings_invalid", str(exc))
             return

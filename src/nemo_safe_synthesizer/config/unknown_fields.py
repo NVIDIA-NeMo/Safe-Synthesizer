@@ -31,20 +31,22 @@ def raise_if_removed_legacy_fields(
     *,
     path: tuple[str, ...] = (),
 ) -> None:
-    """Raise when a mapping uses fields a model has explicitly retired."""
-    removed = getattr(model_type, "removed_legacy_fields", None)
-    if not removed:
-        return
+    """Raise when a mapping uses fields the model's ``removed_legacy_fields`` lists.
+
+    The error names every such field and says what replaced each one, all at once, so a user
+    rewriting an old configuration sees every change together.
+    """
+    removed: Mapping[str, str] = getattr(model_type, "removed_legacy_fields", None) or {}
     found = sorted(name for name in names if name in removed)
     if not found:
         return
     locations = ", ".join(repr(".".join((*path, name)) if path else name) for name in found)
-    message = getattr(
-        model_type,
-        "removed_legacy_fields_message",
-        "Removed configuration field(s) are no longer valid.",
+    messages = dict.fromkeys(removed[name] for name in found)
+    raise ParameterError(
+        f"Configuration field(s) {locations} were moved or removed, and NSS doesn't translate them: "
+        + "; ".join(messages)
+        + ". See docs/user-guide/configuration.md for the current settings."
     )
-    raise ParameterError(f"{message} Unrecognized field(s): {locations}.")
 
 
 def normalize_unknown_fields(
@@ -63,10 +65,12 @@ def _normalize_model_mapping(
     path: tuple[str, ...],
 ) -> dict[str, object]:
     normalized: dict[str, object] = {}
+    raise_if_removed_legacy_fields(
+        model_type, (name for name in source if name not in model_type.model_fields), path=path
+    )
     for name, value in source.items():
         field = model_type.model_fields.get(name)
         if field is None:
-            raise_if_removed_legacy_fields(model_type, (name,), path=path)
             if unknown_fields == "reject":
                 location = ".".join((*path, name))
                 raise ParameterError(f"Unknown configuration field {location!r}.")

@@ -20,8 +20,9 @@ import pandas as pd
 import torch
 import wandb
 from datasets import Dataset
-from peft import LoftQConfig, LoraConfig, TaskType, prepare_model_for_kbit_training
+from peft import LoraConfig, PeftModel, TaskType, prepare_model_for_kbit_training, replace_lora_weights_loftq
 from peft import get_peft_model as get_peft_model_hf
+from peft.tuners.lora import LoraLayer
 from transformers import (
     AutoConfig,
     AutoModelForCausalLM,
@@ -39,6 +40,7 @@ from transformers.utils.quantization_config import QuantizationConfigMixin
 
 from .. import utils
 from ..cli.artifact_structure import BoundDir
+from ..config.training import PeftImplementation, Quantization
 from ..data_processing.assembler import TrainingExampleAssembler
 from ..data_processing.dataset import make_json_schema
 from ..data_processing.dataset_profile import datetimes_to_text
@@ -57,7 +59,6 @@ from ..llm.utils import (
     cleanup_memory,
     get_device_map,
     get_max_memory_map,
-    get_quantization_config,
     load_fast_tokenizer,
 )
 from ..observability import get_logger, traced_runtime, traced_user
@@ -75,7 +76,7 @@ from ..training.callbacks import (
     ProgressBarCallback,
     SafeSynthesizerWorkerCallback,
 )
-from ..training.timeseries_preprocessing import process_timeseries_data
+from ..training.timeseries_preprocessing import control_column_schemas, process_timeseries_data
 from ..utils import write_json
 
 logger = get_logger(__name__)
@@ -110,7 +111,8 @@ class HuggingFaceBackend(TrainingBackend):
     and artifact persistence (adapter, schema, metadata).
 
     Quantized training prepares the model with
-    ``prepare_model_for_kbit_training`` before applying LoRA. Non-quantized
+    ``prepare_model_for_kbit_training`` before applying LoRA, and LoftQ
+    then sets the adapter's starting weights (see ``_init_lora_with_loftq``). Non-quantized
     training enables gradient checkpointing, input gradients, and disables
     ``use_cache`` before wrapping the model.
     """
@@ -205,17 +207,19 @@ class HuggingFaceBackend(TrainingBackend):
         Returns:
             Dictionary of parameters for ``from_pretrained``.
         """
+        if "device_map" in model_kwargs:
+            device_map = model_kwargs.pop("device_map")
+        else:
+            device_map = get_device_map(
+                self.model_ref.target(),
+                autoconfig=self.autoconfig,
+                trust_remote_code=self.model_ref.trust_remote_code,
+            )
+        self._check_loftq_on_one_device(device_map)
         return dict(
             pretrained_model_name_or_path=self.model_ref.target(),
             trust_remote_code=self.model_ref.trust_remote_code,
-            device_map=model_kwargs.pop(
-                "device_map",
-                get_device_map(
-                    self.model_ref.target(),
-                    autoconfig=self.autoconfig,
-                    trust_remote_code=self.model_ref.trust_remote_code,
-                ),
-            ),
+            device_map=device_map,
             attn_implementation=model_kwargs.pop(
                 "attn_implementation", self._resolve_attn_implementation(self.params.training.attn_implementation)
             ),
@@ -223,21 +227,29 @@ class HuggingFaceBackend(TrainingBackend):
             **model_kwargs,
         )
 
-    def _get_quantization_config_if_enabled(self) -> QuantizationConfigMixin | None:
-        """Build the v5 quantization config for the configured scheme, or None.
+    def _check_loftq_on_one_device(self, device_map: object) -> None:
+        """Reject LoftQ for a model split across devices, where its starting weights are untested.
 
-        Returns ``None`` when ``quantize_model`` is disabled. Otherwise
-        returns the v5 config object for ``training.quantization_scheme`` —
-        ``BitsAndBytesConfig`` for the bnb-* schemes,
-        ``FineGrainedFP8Config``/``TorchAoConfig``/``Mxfp4Config`` for the
-        others.
+        Raises:
+            ParameterError: If ``peft_implementation`` is LoftQ and ``device_map`` places layers on more than one device.
         """
-        if not self.params.training.quantize_model:
-            return None
+        if self.params.training.peft_implementation is not PeftImplementation.LOFTQ:
+            return
+        devices = set(device_map.values()) if isinstance(device_map, dict) else set()
+        if len(devices) > 1:
+            raise ParameterError(
+                "training.peft_implementation: loftq is untested with a model split across devices, and this model "
+                f"would be placed on {', '.join(sorted(map(str, devices)))}. Make one GPU visible with "
+                "CUDA_VISIBLE_DEVICES, or use peft_implementation: lora."
+            )
 
-        scheme = self.params.training.quantization_scheme
-        logger.info(f"Quantizing model with scheme={scheme.value}")
-        return get_quantization_config(scheme)
+    def _get_quantization_config_if_enabled(self) -> QuantizationConfigMixin | None:
+        """Build the bitsandbytes config for ``training.quantization``, or ``None`` for ``none``."""
+        quantization = self.params.training.quantization
+        if quantization is Quantization.NONE:
+            return None
+        logger.info(f"Quantizing model with {quantization.value}")
+        return quantization.to_transformers_config()
 
     def _normalize_rope_parameters(self) -> None:
         """Ensure Transformers v5 ``rope_parameters`` includes ``rope_theta``."""
@@ -320,44 +332,27 @@ class HuggingFaceBackend(TrainingBackend):
         self._apply_rope_scaling(framework_params=framework_params, **kwargs)
         self.framework_load_params = framework_params
 
-    def _prepare_quantize_base(self, **quantize_params: dict) -> None:
-        """Populate ``quant_params`` with LoRA and optional quantization settings.
-
-        ``peft_implementation="loftq"`` adds a ``LoftQConfig`` initialized
-        with the configured quantization bit width.
-        """
-        self.quant_params = dict(
+    def _lora_config(self) -> LoraConfig:
+        """Build the LoRA adapter config from ``training``."""
+        training = self.params.training
+        return LoraConfig(
             task_type=TaskType.CAUSAL_LM,
             init_lora_weights=True,
             inference_mode=False,
-            r=self.params.training.lora_r,
-            target_modules=self.params.training.lora_target_modules,
-            peft_type=self.params.training.peft_implementation,
-            lora_alpha=int(self.params.training.lora_alpha_over_r * self.params.training.lora_r),
+            r=training.lora_r,
+            target_modules=training.lora_target_modules,
+            lora_alpha=training.lora_alpha,
             use_rslora=FIXED_RUNTIME_LORA_ARGS["use_rslora"],
         )
 
-        if self.params.training.quantize_model:
-            scheme = self.params.training.quantization_scheme
-            self.quant_params = self.quant_params | quantize_params
-            logger.info(f"Quantizing model with scheme={scheme.value} (~{scheme.effective_bits} bits/param)")
-            self.quant_params["peft_type"] = self.params.training.peft_implementation.upper()
-            self.quant_params["init_lora_weights"] = True
-            if self.params.training.peft_implementation == "loftq":
-                if not scheme.is_bitsandbytes:
-                    raise ParameterError(
-                        f"peft_implementation='loftq' requires a bitsandbytes scheme; "
-                        f"got quantization_scheme={scheme.value}. Use bnb-4bit or bnb-8bit, "
-                        f"or switch to peft_implementation='qlora'/'lora'."
-                    )
-                logger.info(f"using loftq with {scheme.effective_bits} bits")
-                self.quant_params["loftq_config"] = LoftQConfig(loftq_bits=scheme.effective_bits)
+    @property
+    def _loftq_init_dir(self) -> Path:
+        """Where the LoftQ starting adapter is kept until the trained adapter is saved."""
+        return Path(self.workdir.train.cache) / "loftq_init"
 
-    def maybe_quantize(self, **quant_params: dict) -> None:
-        """Apply LoRA wrapping (and optional k-bit quantization) to the model."""
-        self._prepare_quantize_base(**quant_params)
-        lora_config = LoraConfig(**self.quant_params)
-        if not self.params.training.quantize_model:
+    def maybe_quantize(self) -> None:
+        """Wrap the model with a LoRA adapter, preparing a quantized base and applying LoftQ when configured."""
+        if self.params.training.quantization is Quantization.NONE:
             self.model.gradient_checkpointing_enable()
             # see https://discuss.huggingface.co/t/i-used-to-have-no-problem-with-peft-fine-tuning-after-hundreds-of-trainings-but-now-i-have-encountered-the-error-runtimeerror-element-0-of-tensors-does-not-require-grad-and-does-not-have-a-grad-fn/168829/3
             self.model.enable_input_require_grads()  # critical with PEFT + checkpointing
@@ -367,12 +362,35 @@ class HuggingFaceBackend(TrainingBackend):
 
         if not isinstance(self.model, PreTrainedModel):
             raise TypeError(f"Expected PreTrainedModel, got {type(self.model)}")
-        peft_model = get_peft_model_hf(self.model, peft_config=lora_config)
-        self.model = peft_model  # ty: ignore[invalid-assignment] -- get_peft_model returns PeftModel|PeftMixedModel; PeftMixedModel is never produced here (single adapter)
+        # get_peft_model returns PeftModel | PeftMixedModel; a single adapter is always a PeftModel.
+        peft_model = cast(PeftModel, get_peft_model_hf(self.model, peft_config=self._lora_config()))
+        if self.params.training.peft_implementation is PeftImplementation.LOFTQ:
+            self._init_lora_with_loftq(peft_model)
+        self.model = peft_model
         parameter_count = get_model_param_count(self.model, trainable_only=True) / 1e6
         logger.info(
             f"Using PEFT - {parameter_count:.2f} million parameters are trainable",
         )
+
+    def _init_lora_with_loftq(self, peft_model: PeftModel) -> None:
+        """Start the adapter at LoftQ weights and keep a copy of them for saving.
+
+        ``replace_lora_weights_loftq`` reads the original weights from the model's safetensors files and sets
+        each adapter so ``B @ A`` is the best rank-``r`` fit of the 4-bit quantization error. peft multiplies
+        ``B @ A`` by the LoRA scaling (``alpha / sqrt(r)`` with rsLoRA), which LoftQ doesn't account for, so
+        both factors are divided by its square root. The starting adapter is saved so that ``save_model`` can
+        convert the trained adapter for the unquantized model that generation loads.
+        """
+        logger.info("Initializing the LoRA adapter with LoftQ")
+        target = Path(self.model_ref.target())
+        replace_lora_weights_loftq(peft_model, model_path=str(target) if target.is_dir() else None)
+        for module in peft_model.modules():
+            if isinstance(module, LoraLayer) and "default" in module.lora_A:
+                root = math.sqrt(module.scaling["default"])
+                for factor in (module.lora_A["default"], module.lora_B["default"]):
+                    cast(torch.nn.Linear, factor).weight.data.div_(root)
+        with redirect_stdout(io.StringIO()):
+            peft_model.save_pretrained(str(self._loftq_init_dir))
 
     def load_model(self, **model_args: Any) -> None:
         """Load an ``AutoModelForCausalLM`` instance with specified arguments.
@@ -384,7 +402,7 @@ class HuggingFaceBackend(TrainingBackend):
         logger.info(f"loading pretrained model: {self.params.training.pretrained_model}")
         self.prepare_config(**model_args)
         self._load_pretrained_model(**model_args)
-        self.maybe_quantize(**model_args)
+        self.maybe_quantize()
 
     def _build_base_training_args(self) -> dict:
         """Build the base training arguments dictionary from params.
@@ -439,14 +457,8 @@ class HuggingFaceBackend(TrainingBackend):
 
         Returns:
             The data collator for DP training.
-
-        Raises:
-            ParameterError: If required DP parameters are missing.
         """
         privacy = self.params.privacy
-        if privacy is None:
-            raise ParameterError("Privacy configuration is required for DP training")
-
         eps = privacy.epsilon
         logger.user.info(
             f"Differentially-private training is enabled, ε is set to {eps}",
@@ -595,7 +607,7 @@ class HuggingFaceBackend(TrainingBackend):
         training_args = self._build_base_training_args()
         self._apply_eval_dataset_overrides(training_args)
 
-        if self.params.privacy is not None and self.params.privacy.dp_enabled:
+        if self.params.privacy.dp_enabled:
             data_collator = self._configure_dp_training(training_args)
         else:
             data_collator = self._configure_standard_training(training_args)
@@ -633,13 +645,13 @@ class HuggingFaceBackend(TrainingBackend):
         Returns:
             The processed DataFrame (potentially sorted and with timestamp column).
         """
-        is_time_series = bool(self.params.time_series.is_timeseries)
+        is_time_series = bool(self.params.data.is_timeseries)
 
         if not is_time_series:
             return df
 
         logger.info("Processing time series data")
-        df, self.params, timeseries_metadata = process_timeseries_data(df, self.params)
+        df, self.params, timeseries_metadata = process_timeseries_data(df, self.params, self.dataset_profile)
         self.model_metadata.timeseries_metadata = timeseries_metadata
         return df
 
@@ -649,15 +661,16 @@ class HuggingFaceBackend(TrainingBackend):
         if metadata is None or metadata.flexible is None:
             return df
         df, flexible = finalize_flexible_timeseries_controls(df, self.params, metadata.flexible)
-        self.model_metadata.timeseries_metadata = metadata.model_copy(update={"flexible": flexible})
+        self.model_metadata.timeseries_metadata = metadata.model_copy(
+            update={"flexible": flexible, "stop_timestamp": flexible.max_records - 1}
+        )
         return df
 
     def _training_text(self, df: pd.DataFrame) -> pd.DataFrame:
         """Return ``df`` with its dates written as text, as the model trains on them.
 
-        Every DATETIME column is written with its pattern, as the assembler writes each JSON line;
-        time-series processing has already written the timestamp column as text. The schema reads
-        this text.
+        Every DATETIME column, the time-series timestamp column included, is written with its
+        pattern, as the assembler writes each JSON line. The schema reads this text.
         """
         return datetimes_to_text(df, self.dataset_profile)
 
@@ -676,8 +689,8 @@ class HuggingFaceBackend(TrainingBackend):
             dataset=Dataset.from_pandas(training_df, preserve_index=False),
             tokenizer=self.tokenizer,
             cache_file_path=self.training_output_dir,
-            is_timeseries=self.params.time_series.is_timeseries,
-            timestamp_column=self.params.time_series.timestamp_column,
+            is_timeseries=self.params.data.is_timeseries,
+            timestamp_column=self.params.data.timestamp_column,
             # DATETIME columns stay datetimes, so grouped records sort by date; the assembler writes
             # each date with its column's pattern as it builds the JSON lines.
             datetime_patterns=self.dataset_profile.datetime_patterns(),
@@ -731,7 +744,12 @@ class HuggingFaceBackend(TrainingBackend):
         # The schema describes the records as the model reads them, with dates as text.
         schema_df = self._training_text(training_df).drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
         # The job's profile says which columns are categorical; the allowed values come from the training split.
-        self.dataset_schema = make_json_schema(schema_df, self.dataset_profile)
+        control_columns = control_column_schemas(
+            self.params, self.model_metadata.timeseries_metadata, self.dataset_profile
+        )
+        self.dataset_schema = make_json_schema(
+            schema_df, self.dataset_profile, self.params.data.columns, control_columns=control_columns
+        )
         self.training_df = training_df
         self.test_df = test_df
 
@@ -757,7 +775,7 @@ class HuggingFaceBackend(TrainingBackend):
         # Number of records, if group_training_examples_by is None, or else number of groups
         self.true_dataset_size = len(assembler.training_dataset)
 
-        if self.params.time_series.is_timeseries:
+        if self.params.data.is_timeseries:
             self.model_metadata.timeseries_group_values = (
                 assembler._get_timeseries_group_values()  # ty: ignore[unresolved-attribute]
             )
@@ -839,8 +857,15 @@ class HuggingFaceBackend(TrainingBackend):
             raise TypeError(f"Expected BoundDir, got {type(adapter_dir)}")
         self.workdir.ensure_directories()
         logger.user.info(f"Saving LoRA adapter to {adapter_dir}")
+        # A LoftQ adapter was trained on the 4-bit model; saving it relative to its starting weights makes it
+        # an adapter of rank 2 * lora_r for the unquantized model that generation loads.
+        loftq_init = (
+            str(self._loftq_init_dir) if self.params.training.peft_implementation is PeftImplementation.LOFTQ else None
+        )
         with redirect_stdout(io.StringIO()) as stdout:
-            self.model.save_pretrained(str(adapter_dir))
+            cast(PeftModel, self.model).save_pretrained(
+                str(adapter_dir), path_initial_model_for_weight_conversion=loftq_init
+            )
         logger.runtime.debug(stdout.getvalue())
         logger.user.info(f"Saving model metadata to {adapter_dir.metadata}")
         self.model_metadata.save_metadata()

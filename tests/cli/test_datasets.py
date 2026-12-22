@@ -14,6 +14,7 @@ import pytest
 from nemo_safe_synthesizer.cli import datasets as datasets_module
 from nemo_safe_synthesizer.cli.datasets import DatasetInfo, DatasetRegistry, file_extension
 from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
+from nemo_safe_synthesizer.errors import ParameterError
 
 
 class TestDatasetInfo:
@@ -149,6 +150,47 @@ class TestDatasetInfo:
         assert str(result["n"].dtype) == "Int64"
         assert result["n"].tolist() == [1, pd.NA, 3]
 
+    @pytest.mark.parametrize(
+        ("name", "content"),
+        [
+            ("test.json", '[{"zip": "02054", "date": 1700000000000}, {"zip": "10001", "date": 1700000001000}]'),
+            ("test.jsonl", '{"zip": "02054", "date": 1700000000000}\n{"zip": "10001", "date": 1700000001000}\n'),
+        ],
+    )
+    def test_fetch_json_does_not_guess_types(self, tmp_path: Path, name: str, content: str):
+        """Test JSON strings stay strings and numbers stay numbers, even in a column named like a date."""
+        path = tmp_path / name
+        path.write_text(content)
+
+        result = DatasetInfo(name="test", url=str(path)).fetch()
+
+        assert isinstance(result, pd.DataFrame)
+        assert result["zip"].tolist() == ["02054", "10001"]
+        assert result["date"].tolist() == [1700000000000, 1700000001000]
+
+    @pytest.mark.parametrize(
+        ("option", "value", "replacement"),
+        [
+            ("dtype", True, "value_type in data.columns"),
+            ("dtype_backend", "pyarrow", "value_type in data.columns"),
+            ("convert_dates", True, "value_type: datetime, and its pattern"),
+            ("keep_default_dates", True, "value_type: datetime, and its pattern"),
+            ("date_unit", "ms", "value_type: datetime, and its pattern"),
+        ],
+    )
+    def test_fetch_json_rejects_load_args_that_type_values(
+        self, tmp_path: Path, option: str, value: object, replacement: str
+    ):
+        """Test a JSON dataset's load_args can't make pandas type the file; data.columns sets types."""
+        path = tmp_path / "test.jsonl"
+        path.write_text('{"zip": "02054"}\n')
+
+        info = DatasetInfo(name="test", url=str(path), load_args={option: value})
+
+        with pytest.raises(ParameterError, match=rf"\['{option}'\] aren't supported") as error:
+            info.fetch()
+        assert f"{option}: Set " in str(error.value) and replacement in str(error.value)
+
     def test_fetch_parquet_file(self, tmp_path: Path):
         """Test fetch reads Parquet file correctly."""
         parquet_file = tmp_path / "test.parquet"
@@ -248,19 +290,14 @@ class TestDatasetInfo:
         assert list(result.read_text().columns) == ["col1", "col2"]
 
     def test_fetch_csv_text_keeps_cells_as_written(self, tmp_path: Path):
-        """Test the text read keeps zero padding, blanks, and placeholders while the typed read applies load_args."""
+        """Test the text read keeps zero padding, blanks, and placeholders, with the parsing load_args applied."""
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("zip;count;note\n02054;7;N/A\n10001;;None\n")
 
-        info = DatasetInfo(
-            name="test",
-            url=str(csv_file),
-            load_args={"sep": ";", "dtype": {"zip": int}, "na_values": ["N/A"]},
-        )
+        info = DatasetInfo(name="test", url=str(csv_file), load_args={"sep": ";", "na_values": ["N/A"]})
         source = info.fetch()
 
         assert isinstance(source, CsvSource)
-        assert source.read()["zip"].tolist() == [2054, 10001]
         assert source.read_text().to_dict("list") == {
             "zip": ["02054", "10001"],
             "count": ["7", ""],
@@ -268,7 +305,7 @@ class TestDatasetInfo:
         }
 
     def test_fetch_reads_a_csv_once(self, tmp_path: Path):
-        """Test the typed and text reads parse the bytes fetch read, not the file's later content."""
+        """Test the text read parses the bytes fetch read, not the file's later content."""
         csv_file = tmp_path / "test.csv"
         csv_file.write_text("zip\n02054\n")
 
@@ -276,8 +313,17 @@ class TestDatasetInfo:
         csv_file.write_text("zip\n99999\n")
 
         assert isinstance(source, CsvSource)
-        assert source.read()["zip"].tolist() == [2054]
         assert source.read_text()["zip"].tolist() == ["02054"]
+
+    def test_fetch_rejects_load_args_that_type_values(self, tmp_path: Path):
+        """Test a dataset's load_args can't make pandas type the file; data.columns sets types."""
+        csv_file = tmp_path / "test.csv"
+        csv_file.write_text("zip\n02054\n")
+
+        info = DatasetInfo(name="test", url=str(csv_file), load_args={"dtype": {"zip": int}})
+
+        with pytest.raises(ParameterError, match="value_type in data.columns"):
+            info.fetch()
 
     def test_fetch_rejects_non_dataframe_reader_result(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         """Test fetch raises a clear error when a pandas reader returns an unexpected type."""

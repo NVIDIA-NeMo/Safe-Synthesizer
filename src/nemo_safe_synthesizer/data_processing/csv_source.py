@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""A CSV file read once, so its typed and text forms come from the same bytes."""
+"""A CSV file read once and parsed as text, so every cell keeps the text the file wrote."""
 
 from __future__ import annotations
 
@@ -15,14 +15,32 @@ from urllib.request import url2pathname
 
 import pandas as pd
 
-from ..errors import DataError
+from ..errors import DataError, ParameterError
 
-__all__ = ["TEXT_READ_EXCLUDED_LOAD_ARGS", "CsvSource"]
+__all__ = ["CsvSource"]
 
-TEXT_READ_EXCLUDED_LOAD_ARGS = frozenset(
-    {"converters", "dtype", "keep_default_na", "na_filter", "na_values", "parse_dates"}
-)
-"""``pd.read_csv`` options dropped from the text read, because they would override its every-cell-as-text options."""
+_TEXT_READ_EXCLUDED_LOAD_ARGS = frozenset({"keep_default_na", "na_filter", "na_values"})
+"""The missing-value options of ``pd.read_csv``, dropped from the text read, which keeps every cell.
+
+The caller reads which cells count as missing from them; see ``dataset_profile.missing_text_values``.
+"""
+
+_TYPES = "Set the column's value_type in data.columns instead."
+_NUMBER_FORMAT = "Set data.locale to a locale that writes numbers this way, such as de_DE for 1.234,5, instead."
+_TYPED_READ_LOAD_ARGS: Mapping[str, str] = {
+    "converters": _TYPES,
+    "decimal": _NUMBER_FORMAT,
+    "dtype": _TYPES,
+    "false_values": _TYPES,
+    "parse_dates": "Set the column's value_type: datetime, and its pattern for the date format, in data.columns instead.",
+    "thousands": _NUMBER_FORMAT,
+    "true_values": _TYPES,
+}
+"""``pd.read_csv`` options that make pandas type values, each with what replaces it.
+
+Any of them would make pandas type the whole file, which changes the other columns too, such as
+ZIP code ``02054`` to ``2054``, so ``CsvSource.load`` rejects them.
+"""
 
 # The extensions pandas uses to infer compression from a file name, in the order it checks them.
 _Compression: TypeAlias = Literal["tar", "gzip", "bz2", "zip", "xz", "zstd"]
@@ -45,22 +63,20 @@ _LOCATION_ONLY_LOAD_ARGS = frozenset({"compression", "memory_map", "storage_opti
 class CsvSource:
     """A CSV location and its raw bytes, read once.
 
-    ``read`` parses the file with type inference, as ``pd.read_csv`` does.
-    ``read_text`` parses the same bytes again with every cell kept as the text
-    in the file, so a ZIP code ``"02054"`` stays ``"02054"`` and ``"N/A"``
-    stays ``"N/A"``. Keeping the bytes rather than a second dataframe means
-    the text form costs no memory until it is needed, and the file can change
-    on disk in between without the two forms disagreeing.
+    ``read_text`` parses the bytes with every cell kept as the text in the
+    file, so a ZIP code ``"02054"`` stays ``"02054"`` and ``"N/A"`` stays
+    ``"N/A"``. Value type detection then types each column. Keeping the bytes
+    rather than a dataframe means each parse costs no memory until it is
+    needed, and the file can change on disk in between without two parses
+    disagreeing.
 
     Local paths, ``file://`` URLs, and ``http(s)`` URLs are read once with
     ``load``. Other locations, such as ``s3://`` URLs, keep no bytes:
-    ``read`` and ``read_text`` each let pandas open the location, so the
-    text form is only as current as the second read.
+    ``read_text`` lets pandas open the location each time.
 
     Example:
         source = CsvSource.load("patients.csv.gz", {"sep": ";"})
-        typed = source.read()
-        text = source.read_text()  # Parsed from the same bytes as ``typed``.
+        text = source.read_text()
     """
 
     location: str
@@ -70,7 +86,7 @@ class CsvSource:
     """Raw file bytes, or ``None`` when pandas reads ``location`` directly."""
 
     load_args: Mapping[str, Any] = field(default_factory=dict)
-    """Extra ``pd.read_csv`` options for the typed read."""
+    """Extra ``pd.read_csv`` options: parsing options such as ``sep``, and which cells count as missing."""
 
     @classmethod
     def load(cls, location: str, load_args: Mapping[str, Any] | None = None) -> CsvSource:
@@ -81,37 +97,43 @@ class CsvSource:
 
         Args:
             location: Local path, ``file://`` URL, or other URL that pandas can read.
-            load_args: Extra ``pd.read_csv`` options.
+            load_args: Extra ``pd.read_csv`` options, such as ``sep``, ``encoding`` or ``na_values``.
 
         Raises:
+            ParameterError: If ``load_args`` has an option that makes pandas type values, such as
+                ``dtype``, ``parse_dates`` or ``decimal``; the message names what replaces each one.
             FileNotFoundError: If a local ``location`` does not exist.
             DataError: If an HTTP(S) request fails or returns an error status. The message names the
                 URL without its credentials or query string (see ``redact_url``).
         """
         args = dict(load_args or {})
+        if typed := [name for name in _TYPED_READ_LOAD_ARGS if name in args]:
+            reasons = " ".join(f"{name}: {_TYPED_READ_LOAD_ARGS[name]}" for name in typed)
+            raise ParameterError(
+                f"CSV load options {typed!r} aren't supported: Safe Synthesizer reads every cell as text and "
+                f"types each column itself, and a typed read would change the other columns too, such as "
+                f"ZIP code 02054 to 2054. {reasons}"
+            )
         return cls(location, _read_bytes(location, args.get("storage_options")), args)
-
-    def read(self) -> pd.DataFrame:
-        """Parse the file with type inference and the configured ``load_args``."""
-        return self._read_csv(self.load_args)
 
     def read_text(self) -> pd.DataFrame:
         """Parse the file with every cell as the string written in it, including blanks and ``"N/A"``.
 
-        Options in ``TEXT_READ_EXCLUDED_LOAD_ARGS`` are dropped; separators,
-        encodings, and other parsing options still apply.
+        Options in ``_TEXT_READ_EXCLUDED_LOAD_ARGS`` are dropped; separators,
+        encodings, and other parsing options still apply. ``content`` is parsed, or pandas opens
+        ``location`` when no bytes were kept.
         """
-        args = {key: value for key, value in self.load_args.items() if key not in TEXT_READ_EXCLUDED_LOAD_ARGS}
-        return self._read_csv({**args, "dtype": str, "na_filter": False})
-
-    def _read_csv(self, load_args: Mapping[str, Any]) -> pd.DataFrame:
-        """Parse ``content``, or let pandas open ``location`` when no bytes were kept."""
+        args: dict[str, Any] = {
+            **{key: value for key, value in self.load_args.items() if key not in _TEXT_READ_EXCLUDED_LOAD_ARGS},
+            "dtype": str,
+            "na_filter": False,
+        }
         if self.content is None:
-            return pd.read_csv(self.location, **load_args)
-        args = {key: value for key, value in load_args.items() if key not in _LOCATION_ONLY_LOAD_ARGS}
-        compression = load_args.get("compression", "infer")
+            return pd.read_csv(self.location, **args)
+        compression = args.get("compression", "infer")
         if compression == "infer":
             compression = _infer_compression(self.location)
+        args = {key: value for key, value in args.items() if key not in _LOCATION_ONLY_LOAD_ARGS}
         return pd.read_csv(BytesIO(self.content), compression=compression, **args)
 
 

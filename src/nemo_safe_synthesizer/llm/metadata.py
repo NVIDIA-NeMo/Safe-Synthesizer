@@ -82,11 +82,16 @@ class TimeseriesMetadata(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    source_columns: tuple[str, ...] = Field(description="Original source columns in output order.")
     flexible: FlexibleTimeseriesMetadata | None = Field(
         default=None,
         description="Flexible-routing controls, or ``None`` for deterministic time-range processing.",
     )
+    timestamp_format: str | None = Field(
+        default=None,
+        description="Resolved strftime format of the timestamp column, or ``elapsed_seconds`` for numeric timestamps.",
+    )
+    start_timestamp: str | int | None = Field(default=None, description="Timestamp generation starts at.")
+    stop_timestamp: str | int | None = Field(default=None, description="Timestamp generation stops at.")
 
     @property
     def use_flexible_timeseries(self) -> bool:
@@ -96,10 +101,6 @@ class TimeseriesMetadata(BaseModel):
 
 def _timeseries_metadata_issue(metadata: TimeseriesMetadata) -> str | None:
     """Return an internal artifact invariant violation, if any."""
-    if not metadata.source_columns:
-        return "source column list must not be empty"
-    if len(set(metadata.source_columns)) != len(metadata.source_columns):
-        return "source column list contains duplicates"
     flexible = metadata.flexible
     if flexible is None:
         return None
@@ -109,14 +110,10 @@ def _timeseries_metadata_issue(metadata: TimeseriesMetadata) -> str | None:
         return "control column names must be different"
     if flexible.max_records < 1:
         return "maximum record count must be positive"
-    if flexible.index_column in metadata.source_columns or flexible.marker_column in metadata.source_columns:
-        return "control columns overlap source columns"
     if flexible.source_timestamp_column is None:
         if flexible.source_timestamp_format is not None or flexible.source_interval_seconds is not None:
             return "source timestamp settings require a source timestamp column"
         return None
-    if flexible.source_timestamp_column not in metadata.source_columns:
-        return "source timestamp column is not a source column"
     if not flexible.source_timestamp_format:
         return "source timestamp column requires a timestamp format"
     if flexible.source_interval_seconds is not None and flexible.source_interval_seconds < 1:
@@ -758,11 +755,7 @@ class ModelMetadata(BaseModel):
         """
         path = Path(path).resolve()
         kwargs = load_json(path)
-        # Artifacts trained before ``timeseries_metadata`` stored only the source column order.
-        legacy_source_columns = kwargs.pop("timeseries_source_columns", None)
         raw_timeseries_metadata = kwargs.get("timeseries_metadata")
-        if raw_timeseries_metadata is None and legacy_source_columns:
-            raw_timeseries_metadata = {"source_columns": legacy_source_columns}
         if raw_timeseries_metadata is not None:
             invalid_message = (
                 "The model artifact contains invalid time-series metadata. "

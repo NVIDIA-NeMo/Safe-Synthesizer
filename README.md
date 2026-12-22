@@ -293,7 +293,7 @@ Common values: `FLASHINFER`, `FLASH_ATTN`, `TORCH_SDPA`, `TRITON_ATTN`, `FLEX_AT
 PII plan discovery runs a local vLLM server by default. To use a hosted NVIDIA
 NIM or another OpenAI-compatible endpoint instead, set
 `NSS_INFERENCE_ENDPOINT`, `NSS_INFERENCE_MODEL`, and `NSS_INFERENCE_KEY`; see
-[Where planning requests go](https://nvidia-nemo.github.io/Safe-Synthesizer/user-guide/environment/#where-planning-requests-go).
+[Where classification requests go](https://nvidia-nemo.github.io/Safe-Synthesizer/user-guide/environment/#where-classification-requests-go).
 
 ## Artifacts and Workdirs
 
@@ -305,8 +305,8 @@ By default, runs are nested under `--artifact-path` using the project name (`<co
 
 ```text
 <artifact-path>/<config>---<dataset>/<run_name>/
-├── safe-synthesizer-config.yaml     # resolved configuration, when PII replacement runs
-├── pii_replacement_plan.yaml        # the PII replacement plan that configuration names
+├── safe-synthesizer-config.yaml     # resolved configuration (schema_version 4)
+├── column_settings.yaml             # every column's resolved settings, which that configuration names
 ├── train/
 │   ├── safe-synthesizer-config.json
 │   └── adapter/                     # trained PEFT adapter

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import (
@@ -292,15 +294,6 @@ class GenerateParameters(Parameters, BaseModel):
         default_factory=StructuredGenerationParameters,
     )
 
-    # TODO: We will merge this with `timestamp_validation_mode` described in the MR !5153
-    enforce_timeseries_fidelity: Annotated[
-        bool,
-        Field(
-            title="enforce_timeseries_fidelity",
-            description="Enforce time-series fidelity by enforcing order, intervals, start and end times of the records.",
-        ),
-    ] = False
-
     validation: ValidationParameters = Field(
         description="Validation parameters controlling validation logic and automatic fixes when parsing LLM output and converting to tabular data.",
         default_factory=ValidationParameters,
@@ -318,18 +311,24 @@ class GenerateParameters(Parameters, BaseModel):
         ),
     ] = "auto"
 
-    removed_legacy_fields: ClassVar[frozenset[str]] = frozenset(
+    removed_legacy_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
-            "use_structured_generation",
-            "structured_generation_backend",
-            "structured_generation_schema_method",
-            "structured_generation_use_single_sequence",
+            **dict.fromkeys(
+                (
+                    "use_structured_generation",
+                    "structured_generation_backend",
+                    "structured_generation_schema_method",
+                    "structured_generation_use_single_sequence",
+                ),
+                "the flat structured-generation fields were removed in NSS 0.2.0; use the nested "
+                "generation.structured_generation object instead: use_structured_generation -> "
+                "structured_generation.enabled, structured_generation_backend -> structured_generation.backend, "
+                "structured_generation_schema_method -> structured_generation.schema_method, "
+                "structured_generation_use_single_sequence -> structured_generation.use_single_sequence",
+            ),
+            "enforce_timeseries_fidelity": (
+                "generation.enforce_timeseries_fidelity was removed; time-series generation always checks record "
+                "order, interval and time range"
+            ),
         }
-    )
-    removed_legacy_fields_message: ClassVar[str] = (
-        "The flat structured-generation fields were removed in NSS 0.2.0. Use the nested "
-        "generation.structured_generation object instead: use_structured_generation -> "
-        "structured_generation.enabled, structured_generation_backend -> structured_generation.backend, "
-        "structured_generation_schema_method -> structured_generation.schema_method, "
-        "structured_generation_use_single_sequence -> structured_generation.use_single_sequence."
     )

@@ -91,7 +91,6 @@ def base_params():
             gradient_accumulation_steps=4,
             validation_ratio=0.0,
             pretrained_model="test-model",
-            quantize_model=False,
             lora_r=16,
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
@@ -1122,3 +1121,17 @@ class TestGenerationMaxTokensPlumbing:
         # Cached: a second access does not retokenize.
         assert backend._get_prompt_token_count() == 37
         fake_tokenizer.encode.assert_called_once_with(backend.prompt)
+
+
+@pytest.mark.parametrize(("adapter_rank", "max_lora_rank"), [(1, 1), (2, 8), (4, 8), (16, 16), (33, 64), (300, 320)])
+def test_max_lora_rank_is_the_smallest_rank_vllm_accepts_that_holds_the_adapter(adapter_rank, max_lora_rank):
+    from nemo_safe_synthesizer.generation.vllm_backend import _max_lora_rank
+
+    assert _max_lora_rank(adapter_rank) == max_lora_rank
+
+
+def test_an_adapter_rank_above_vllms_largest_is_rejected():
+    from nemo_safe_synthesizer.generation.vllm_backend import _max_lora_rank
+
+    with pytest.raises(ParameterError, match=r"larger than 512"):
+        _max_lora_rank(513)

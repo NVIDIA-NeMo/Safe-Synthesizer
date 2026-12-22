@@ -63,6 +63,15 @@ def padded_format(fmt: str) -> str:
 
 
 _DATE_DIRECTIVE_RE = re.compile(r"%%|%-?([aAbBcdDeFGhjmuUVwWxyY])")
+_ANY_DIRECTIVE_RE = re.compile(r"%%|%[-!]?([A-Za-z])")
+
+
+def is_strftime_pattern(fmt: str) -> bool:
+    """Return whether ``fmt`` has a strftime directive, such as ``%Y`` or ``%-I``, as a date or time pattern does.
+
+    A number pattern may hold a bare percent sign, as ``0%`` does, which is no directive.
+    """
+    return any(match.group(1) for match in _ANY_DIRECTIVE_RE.finditer(fmt))
 
 
 def pattern_has_date(fmt: str) -> bool:

@@ -14,7 +14,7 @@ from nemo_safe_synthesizer.config.evaluate import (
     TimeSeriesEvaluationParameters,
 )
 from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, finalize_profile, read_columns
 from nemo_safe_synthesizer.defaults import PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
@@ -23,14 +23,24 @@ from nemo_safe_synthesizer.training.timeseries_preprocessing import process_time
 from ..conftest import profiled_evaluation_datasets
 
 
+def _profile(data: pd.DataFrame, config: SafeSynthesizerParameters) -> DatasetProfile:
+    """Profile ``data`` as a job does at load, with the column settings in ``config``."""
+    settings = config.data.columns
+    return finalize_profile(read_columns(data, from_text=False, settings=settings)[1], settings=settings)
+
+
 def _config(
     metric: AutocorrelationSimilarityParameters | None = None,
     *,
     group_column: str | None = None,
 ) -> SafeSynthesizerParameters:
+
     return SafeSynthesizerParameters(
-        data=DataParameters(group_training_examples_by=group_column),
-        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_column="time"),
+        data=DataParameters(
+            group_training_examples_by=group_column,
+            is_timeseries=True,
+            order_training_examples_by="time",
+        ),
         evaluation=EvaluationParameters(
             time_series=TimeSeriesEvaluationParameters(
                 enabled=True,
@@ -171,7 +181,7 @@ def test_autocorrelation_similarity_treats_inherited_pseudo_group_as_global_sequ
         timestamp_interval_seconds=1,
         rope_scaling_factor=1,
     )
-    processed_df, config, _ = process_timeseries_data(training_df.copy(), config)
+    processed_df, config, _ = process_timeseries_data(training_df.copy(), config, _profile(training_df.copy(), config))
     synthetic_df = processed_df.drop(columns=PSEUDO_GROUP_COLUMN).sample(frac=1.0, random_state=7)
 
     component = AutocorrelationSimilarity.from_evaluation_datasets(
@@ -370,11 +380,11 @@ def test_autocorrelation_similarity_preserves_bare_timestamp_column_override():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         group_training_examples_by="sequence",
-        timestamp_column="event_time",
+        order_training_examples_by="event_time",
         rope_scaling_factor=1,
     )
 
-    assert config.time_series.timestamp_column == "event_time"
+    assert config.data.timestamp_column == "event_time"
 
 
 def test_autocorrelation_similarity_group_cap_uses_seeded_selection():

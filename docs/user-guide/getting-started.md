@@ -29,8 +29,8 @@ does at each stage.
 - NVIDIA GPU (A100 or larger) for training and generation
 - For PII replacement with automatic planning, a GPU with at least 75 GiB of memory, such as
   an 80 GB A100 or H100, to run the planning model locally. With a smaller GPU, set an
-  [inference endpoint](environment.md#where-planning-requests-go) or
-  [supply your own replacement plan](customize-pii-replacement.md#plan-sources).
+  [inference endpoint](environment.md#where-classification-requests-go) or
+  [set the columns to replace yourself](customize-pii-replacement.md#choose-the-columns-to-replace).
 
 !!! failure "Linux only -- macOS, Windows, and Apple Silicon are not supported"
     NeMo Safe Synthesizer requires a Linux machine with an NVIDIA GPU and CUDA 12.9+
@@ -144,10 +144,10 @@ Commands:
 
 ### Optional Nemotron-Personas Data
 
-PII replacement draws replacement names from the Nemotron-Personas dataset for
-`replace_pii.locale` when it is downloaded. Names then follow the locale's real
+When the Nemotron-Personas dataset for `data.locale` is downloaded, PII
+replacement draws names from it. The locale is `en_US` when unset. Names then follow the locale's real
 population and can match a row's ethnic background. Without it, Safe Synthesizer uses Faker
-and logs a warning. The exception is a plan that maps ethnicity values: that run
+and logs a warning. The exception is a run that maps ethnicity values in `sampler_values`: that run
 stops with an error, because Faker has no ethnicity values. Downloading requires an NGC API key and the
 [NGC CLI](https://docs.nvidia.com/nemo/datadesigner/concepts/person-sampling).
 For `en_US`:

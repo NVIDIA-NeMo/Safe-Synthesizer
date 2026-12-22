@@ -225,7 +225,7 @@ optional.
 | `--wandb-project` | `NSS_WANDB_PROJECT` | -- | WandB project name |
 | `--wandb-upload-evaluation-report` / `--no-wandb-upload-evaluation-report` | `NSS_WANDB_UPLOAD_EVALUATION_REPORT` | `true` | Control evaluation HTML and artifact publishing |
 | `--dataset-registry` | `NSS_DATASET_REGISTRY` | -- | Dataset registry YAML path/URL |
-| `--inference-endpoint-url` | `NSS_INFERENCE_ENDPOINT` | -- (local vLLM server) | OpenAI-compatible endpoint for PII plan discovery; a non-loopback URL sends planning data to that service ([details](environment.md#where-planning-requests-go)) |
+| `--inference-endpoint-url` | `NSS_INFERENCE_ENDPOINT` | -- (local vLLM server) | OpenAI-compatible endpoint for PII plan discovery; a non-loopback URL sends planning data to that service ([details](environment.md#where-classification-requests-go)) |
 | `--inference-api-key` | `NSS_INFERENCE_KEY` | -- | API key for the PII inference endpoint |
 | `--inference-timeout-seconds` | `NSS_INFERENCE_TIMEOUT` | local profile's timeout, else `60` | Per-request PII inference timeout, including model reasoning |
 | `--inference-request-options` | `NSS_INFERENCE_REQUEST_OPTIONS` | local profile's options, else none (server defaults) | JSON object of fields for each PII inference request; overrides a profile's options field by field |
@@ -261,7 +261,7 @@ safe-synthesizer run --data-source data.csv \
 Use repeated flags when values may contain commas or brackets; each repeated
 argument is preserved as one list item. In a single comma-separated argument,
 escape a literal comma as `\,`, for example
-`--evaluation__pii_replay_columns 'last\, first,account_id'`. To preserve
+`--evaluation__mia_excluded_columns 'last\, first,account_id'`. To preserve
 literal brackets in a single value, escape them as `\[customer\]` or use a
 JSON string array such as `'["[customer]"]'`. Lists of structured objects
 require JSON: repeat the flag with one JSON object per item or pass one JSON
@@ -306,9 +306,10 @@ Accepts the same common options and synthesis parameter override syntax as `run`
     `run generate` reloads the trained run's saved configuration. Only
     `generation` and `evaluation` overrides (and `emit_telemetry`) supplied via
     `--config` or `--section__field` flags take effect; fields you do not set
-    keep their saved values. `training`, `data`, `privacy`, and `time_series`
-    are always inherited from the trained run and cannot be changed at generate
-    time, since they describe how the adapter was produced.
+    keep their saved values. `training`, `data` and `privacy` are always
+    inherited from the trained run and cannot be changed at generate time, since
+    they describe how the adapter was produced. This includes the time-series
+    settings in `data`.
 
 ### `run replace-pii`
 
@@ -322,10 +323,11 @@ safe-synthesizer run replace-pii \
   --output-file pii_replaced.csv
 ```
 
-Add `--plan-only` to write the replacement plan for review without replacing
-any rows. Both forms write `pii_replacement_plan.yaml` and
-`safe-synthesizer-config.yaml` to the run directory. See
-[Customizing PII Replacement](customize-pii-replacement.md#review-and-reuse-the-plan)
+Add `--plan-only` to write every column's resolved settings for review without
+replacing any rows. Both forms write `column_settings.yaml` and
+`safe-synthesizer-config.yaml` to the run directory. The configuration's
+`data.columns` names the settings file. See
+[Customizing PII Replacement](customize-pii-replacement.md#review-and-reuse-the-column-settings)
 for the review workflow and SDK equivalents.
 
 ### `run --validate`
@@ -345,7 +347,7 @@ execute in order (`config` → `dataframe` → `metadata` → `advisory`).
 | Check name | Stage | What it validates |
 |-------|-------|-------------------|
 | `gpu.cuda` | config | PyTorch is importable and a CUDA GPU is visible |
-| `env.inference` | config | Validates the PII planning endpoint and hosted authentication, or that the local vLLM server can run, when the replacement plan is discovered automatically |
+| `env.inference` | config | Validates the PII planning endpoint and hosted authentication, or that the local vLLM server can run, when the LLM may start |
 | `env.hf_model_availability` | config | The pretrained model reference is usable locally or can be fetched from Hugging Face; warns about a missing HF token only when online HF access may be needed |
 | `dataset.size` | dataframe | Training split meets the hard minimum row count |
 | `columns.groupby` | dataframe | `group_training_examples_by` column is present and has no nulls |
@@ -499,10 +501,16 @@ Data source options:
 - CLI / dataset registry: `--data-source data.csv` -- supports `.csv`, `.json`, `.jsonl`, `.parquet`, `.txt`
 - URL: `--data-source https://example.com/data.csv`
 - DataFrame (SDK): `.with_data_source(df)` -- supports any format you can load into pandas
-- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`
+- File path (SDK): `.with_data_source("data.csv")` -- supports `.csv`, `.parquet`, `.json` and `.jsonl`. Leading zeros are kept, so the ZIP code `02054` stays `02054`
 - Dataset registry name: `--data-source my_dataset` (with `--dataset-registry registry.yaml`)
 
+Load options that set column types are rejected, and the error names the option. Examples are
+`dtype`, `parse_dates` and `decimal`. Set column types in `data.columns` instead: `value_type` for
+the type and `pattern` for a date format. Set number separators with `data.locale`.
+
 ### Column types
+
+Settings in `data.columns`, such as `value_type` and `pattern`, override these rules.
 
 When it loads the data, Safe Synthesizer gives each column one of these value types:
 
@@ -511,7 +519,7 @@ When it loads the data, Safe Synthesizer gives each column one of these value ty
 | empty | Every value is missing. |
 | integer | Whole numbers with no leading zero or `+` sign, such as `12345`. Blanks stay blank. |
 | decimal | Plain decimal numbers with at most 15 significant digits. Values are written back with the column's most decimal places. For example, `12.5` in a column with `12.50` is written back as `12.50`. |
-| datetime | Dates, date-times or times of day in one format, such as `2024-01-15`, `1/2/1980` or `11:25:00`. Each value must be written back exactly as it appeared. |
+| datetime | Dates, date-times or times of day in one format, such as `2024-01-15`, `1/2/1980` or `11:25:00`. Each value must be written back exactly as it appeared. All-digit values are never read as dates. For values like `20240115`, set the column's `pattern` in `data.columns` to `'%Y%m%d'`. |
 | text | Anything else, such as names, free text and ZIP codes like `02054`. Lists and dicts from JSONL or Parquet become JSON text, such as `["a","b"]`. The synthetic data has them as text. |
 
 Values from a CSV are written back as they appeared. For example, `02054` stays `02054`, and
@@ -519,13 +527,16 @@ an integer column with blanks is not written as `12345.0`. Empty cells count as 
 the strings `pd.read_csv` treats as missing, such as `N/A`, `NA`, `None` and `nan`. Spaces
 around a number or date are ignored, so a file written with `, ` between fields reads correctly.
 
-A date such as `01/02/2024` can be read day first or month first. If every value in a column
-could be either, the column stays text. To read it as dates, set `data.locale`: `en_US` reads
-month first and `de_DE` day first. *Changes in #861.* If a column's dates have different UTC
-offsets, it also stays text.
+Some dates can be read day first or month first, like `01/02/2024`. If every value fits both,
+the column stays text. To read it as dates, set `data.locale` or the column's `pattern` in
+`data.columns`. With `en_US`, dates are month first; with `de_DE`, day first. The pattern
+`'%d/%m/%Y'` reads them day first. Some locales, like `ja_JP`, set no order, so set the column's
+`pattern` instead. A column whose dates have different UTC offsets stays text. Generated dates
+use the column's offset.
 
-PII replacement never changes a column's type. A date column stays a date column and keeps its
-format. An integer column's replacement pattern must write integers, such as `######`.
+Replaced values keep the column's type and format. On an integer ID column, `pattern` may hold
+only digit placeholders, like `######`. A pattern like `PT-######` stops the run before
+replacement. To write IDs like `PT-######`, set the column's `value_type: text`.
 
 #### Currency and formatted numbers
 
@@ -546,34 +557,12 @@ Synthetic values keep the column's number of decimals. For example, `$5` in a co
 A number may have a currency sign or code before or after it, or `%` after it. It may also have
 one word after it, like a unit.
 
-These columns stay text:
-
-- codes like `Q1`, `Room 5` or `12B`
-- columns that mix units, like `5 lbs` and `2 kg`
-- numbers with more than 15 significant digits
-
-`data.locale` sets which characters separate thousands and decimals. Numbers are written back
-with the same characters.
-
-With no locale, `,` separates thousands and `.` starts the decimals. Some values mean different
-numbers in English and German. For example, `1,234` is 1234 in English but 1.234 in German. A
-column of such values stays text unless you set `data.locale`.
-
-With `data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5. Numbers with `.` decimals, like
-`1.5`, then stay text. Leave `data.locale` unset if your file writes numbers the English way, as
-pandas and database exports do.
-
-The locale doesn't affect Parquet number and date columns.
-
-PII replacement keeps a number column's format. The fake values look like the column's other
-values, for example `$4,321.50`.
-
-A DataFrame passed to `.with_data_source(df)` keeps its numeric, date and boolean columns. Only
-its text columns are read with the rules above. The synthetic data has the input's dtypes,
-including `category`. If a generated column has a blank or a value its dtype can't hold, it comes
-back as `Int64` or `Float64`. For example, an `int8` column that gets the value `700` comes back
-as `Int64`. To have every column typed by these rules, load it with
-`pd.read_csv(path, dtype=str)`. *Changes in #861.*
+A DataFrame passed to `.with_data_source(df)` keeps its own column types, and the synthetic data
+has the same dtypes. Only its text columns are read with the rules above. If a synthetic column
+doesn't fit its dtype, it comes back as pandas `Int64` or `Float64`. For example, a blank in an
+`int64` column gives `Int64`. Times keep at most microseconds. A CSV's `yes`/`no` and
+`true`/`false` values come back as written. To type every column by these rules, pass the CSV
+file's path instead of a DataFrame. Set a column's type with `value_type` in `data.columns`.
 
 ### Grouping and Ordering
 
@@ -663,10 +652,9 @@ See [Configuration Reference -- Data](configuration.md#data) for the full parame
 
 ## PII Replacement
 
-During a normal run, Safe Synthesizer builds the PII replacement plan from the
-full input and replaces PII only in the training split, so evaluation still
-sees the original data. To run replacement on its own, see
-[`run replace-pii`](#run-replace-pii). To review or customize the plan, see
+PII replacement changes only the training data, so evaluation compares against
+the original data. To run replacement on its own, see
+[`run replace-pii`](#run-replace-pii). To review or customize the column settings, see
 [Customizing PII Replacement](customize-pii-replacement.md).
 
 ---
@@ -734,8 +722,8 @@ Based on testing, some trade-offs identified compared to SmolLM3 on average:
 ### Quantization
 
 Enabling quantization reduces VRAM consumption at the cost of some numerical
-precision. Set `training.quantize_model` to `true` and choose a scheme with
-`training.quantization_scheme` (default `bnb-8bit`).
+precision. Set `training.quantization` to `bnb-8bit` or `bnb-4bit` (default
+`none`).
 
 | Setting | VRAM | Precision | Speed | Notes |
 |---------|------|-----------|-------|-------|
@@ -747,8 +735,7 @@ precision. Set `training.quantize_model` to `true` and choose a scheme with
 
     ```bash
     safe-synthesizer run \
-      --training__quantize_model true \
-      --training__quantization_scheme bnb-4bit \
+      --training__quantization bnb-4bit \
       --data-source data.csv
     ```
 
@@ -760,7 +747,7 @@ precision. Set `training.quantize_model` to `true` and choose a scheme with
     synthesizer = (
         SafeSynthesizer()
         .with_data_source("data.csv")
-        .with_train(quantize_model=True, quantization_scheme="bnb-4bit")
+        .with_train(quantization="bnb-4bit")
     )
     ```
 
@@ -768,8 +755,7 @@ precision. Set `training.quantize_model` to `true` and choose a scheme with
 
     ```yaml
     training:
-      quantize_model: true
-      quantization_scheme: bnb-4bit
+      quantization: bnb-4bit
     ```
 
 ### Attention Backends
@@ -1073,18 +1059,17 @@ See [Configuration Reference -- Evaluation](configuration.md#evaluation) for the
     Time series synthesis is an experimental feature. APIs and behavior may
     change between releases.
 
-Enable time series mode by setting `time_series.is_timeseries: true` and
-providing timestamp configuration. Use `data.group_training_examples_by` to
-group records by entity (e.g., sensor ID) and `data.order_training_examples_by`
-to sort within groups.
+Enable time series mode by setting `data.is_timeseries: true`. The column in
+`data.order_training_examples_by` holds the timestamps, and
+`data.group_training_examples_by` groups records by entity (e.g., sensor ID).
 
 === "CLI"
 
     ```bash
     safe-synthesizer run \
-      --time_series__is_timeseries true \
-      --time_series__timestamp_column timestamp \
-      --time_series__timestamp_interval_seconds 60 \
+      --data__is_timeseries true \
+      --data__order_training_examples_by timestamp \
+      --data__timestamp_interval_seconds 60 \
       --data__group_training_examples_by sensor_id \
       --data-source sensor_data.csv
     ```
@@ -1097,14 +1082,11 @@ to sort within groups.
     synthesizer = (
         SafeSynthesizer()
         .with_data_source("sensor_data.csv")
-        .with_time_series(
-            is_timeseries=True,
-            timestamp_column="timestamp",
-            timestamp_interval_seconds=60,
-        )
         .with_data(
             group_training_examples_by="sensor_id",
             order_training_examples_by="timestamp",
+            is_timeseries=True,
+            timestamp_interval_seconds=60,
         )
     )
     ```
@@ -1112,13 +1094,11 @@ to sort within groups.
 === "Config reference"
 
     ```yaml
-    time_series:
-      is_timeseries: true
-      timestamp_column: "timestamp"
-      timestamp_interval_seconds: 60
     data:
       group_training_examples_by: "sensor_id"
       order_training_examples_by: "timestamp"
+      is_timeseries: true
+      timestamp_interval_seconds: 60
     ```
 
 See [Configuration Reference -- Time Series](configuration.md#time-series) for the full parameter table.

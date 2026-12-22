@@ -158,20 +158,19 @@ harder to see. A copy with noise of half a standard deviation averages about
 
 ## Configuration
 
-Time-series evaluation runs by default whenever `time_series.is_timeseries` is
+Time-series evaluation runs by default whenever `data.is_timeseries` is
 true. Set `evaluation.time_series.enabled: false` to skip all time-series
 metrics.
 
 ```yaml
 data:
   group_training_examples_by: sensor_id
+  order_training_examples_by: timestamp
   holdout: 0.05
-time_series:
   is_timeseries: true
-  timestamp_column: timestamp
 evaluation:
   time_series:
-    enabled: null  # null follows time_series.is_timeseries
+    enabled: null  # null follows data.is_timeseries
     window_group_mia:
       value_columns: null
       window_size: 10
@@ -179,7 +178,7 @@ evaluation:
       max_columns: 12
 ```
 
-Values are ordered by `time_series.timestamp_column` and split into sequences by
+Values are ordered by `data.order_training_examples_by` and split into sequences by
 `data.group_training_examples_by`.
 
 - Leave `value_columns` as `null` to combine the numeric training columns, up

@@ -25,13 +25,13 @@ def test_nss_timeseries_train_and_generate(fixture_local_tinyllama_dir, fixture_
     """Train and generate through the TimeseriesBackend with inline stub data."""
     config = SafeSynthesizerParameters.from_params(
         replace_pii=None,
+        use_llm=False,
         pretrained_model=str(fixture_local_tinyllama_dir),
         num_input_records_to_sample=10,
         num_records=5,
         lora_r=8,
         holdout=0,
         is_timeseries=True,
-        timestamp_column="timestamp",
         timestamp_interval_seconds=60,
         group_training_examples_by="group_id",
         order_training_examples_by="timestamp",

@@ -122,7 +122,10 @@ class MiaExcludedColumnsCheck(DataFrameCheck):
 
 
 class OrderbyColumnCheck(DataFrameCheck):
-    """Validate order-by column existence and integrity."""
+    """Validate order-by column existence and integrity.
+
+    In time-series mode the order column is the timestamp column, which ``timeseries.timestamp`` checks.
+    """
 
     name = "columns.orderby"
     label = "Order-by column"
@@ -131,7 +134,7 @@ class OrderbyColumnCheck(DataFrameCheck):
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
         config = ctx.config
         column = config.data.order_training_examples_by
-        if column is None:
+        if column is None or config.data.is_timeseries:
             return
         present = emit_on_raise(
             collector,
@@ -192,11 +195,11 @@ class TimestampColumnCheck(DataFrameCheck):
     def enabled(self, ctx: PreflightContext) -> bool:
         if not super().enabled(ctx):
             return False
-        return bool(ctx.config.time_series.is_timeseries)
+        return bool(ctx.config.data.is_timeseries)
 
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
-        timestamp_column = ctx.config.time_series.timestamp_column
+        timestamp_column = ctx.config.data.timestamp_column
         if timestamp_column is None:
             return
         present = emit_on_raise(
@@ -231,7 +234,7 @@ class TimeSeriesValueColumnCheck(DataFrameCheck):
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
         time_series = ctx.config.evaluation.time_series
         reserved = {
-            ctx.config.time_series.timestamp_column,
+            ctx.config.data.timestamp_column,
             ctx.config.data.group_training_examples_by,
             PSEUDO_GROUP_COLUMN,
         }
@@ -277,8 +280,6 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
         TimeSeriesValidationReason.TIMESTAMP_NOT_FOUND: "timestamp_not_found",
         TimeSeriesValidationReason.TIMESTAMP_NULLS: "timestamp_nulls",
         TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH: "timestamp_format_mismatch",
-        TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED: "timestamp_parse_failed",
-        TimeSeriesValidationReason.TIMESTAMP_ELAPSED_NON_NUMERIC: "timestamp_elapsed_non_numeric",
         TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID: "timestamp_elapsed_invalid",
         TimeSeriesValidationReason.TIMESTAMP_INTERVAL_MISMATCH: "timestamp_interval_mismatch",
         TimeSeriesValidationReason.TIMESERIES_EMPTY: "timeseries_empty",
@@ -290,9 +291,9 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
     def enabled(self, ctx: PreflightContext) -> bool:
         if not super().enabled(ctx):
             return False
-        if not ctx.config.time_series.is_timeseries:
+        if not ctx.config.data.is_timeseries:
             return False
-        timestamp_column = ctx.config.time_series.timestamp_column
+        timestamp_column = ctx.config.data.timestamp_column
         if timestamp_column is None:
             return True
         try:
@@ -305,6 +306,6 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
     @override
     def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
         try:
-            validate_timeseries_source_data(ctx.data, ctx.config)
+            validate_timeseries_source_data(ctx.data, ctx.config, ctx.dataset_profile)
         except (TimeSeriesDataValidationError, TimeSeriesParameterValidationError) as exc:
             collector.error(self.issue_codes[exc.reason], str(exc))

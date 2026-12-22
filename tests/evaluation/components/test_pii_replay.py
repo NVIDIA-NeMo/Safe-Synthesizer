@@ -153,7 +153,7 @@ def test_pii_replay_matches_numeric_columns_read_back_as_numbers():
     assert datum.unique_synthetic_data == 1
 
 
-def test_pii_replay_ignores_letter_case_and_tolerates_columns_without_detected_pii():
+def test_pii_replay_ignores_letter_case_and_checks_only_columns_with_detected_pii():
     training = pd.DataFrame({"name": ["Kenneth", "KENNETH", "Ada"], "city": ["Boston", "Austin", "Boston"]})
     synthetic = pd.DataFrame({"name": ["kenneth", "Grace"], "city": ["Boston", "Denver"]})
     column_statistics = {
@@ -169,16 +169,17 @@ def test_pii_replay_ignores_letter_case_and_tolerates_columns_without_detected_p
     evaluation_datasets = profiled_evaluation_datasets(
         training, synthetic, column_statistics=column_statistics, enable_sampling=False
     )
-    config = SafeSynthesizerParameters.model_validate({"evaluation": {"pii_replay_columns": ["city"]}})
 
     data = {
         datum.column_name: datum
-        for datum in PIIReplay.from_evaluation_datasets(evaluation_datasets, config).pii_replay_data
+        for datum in PIIReplay.from_evaluation_datasets(
+            evaluation_datasets, SafeSynthesizerParameters()
+        ).pii_replay_data
     }
 
-    # "Kenneth" and "KENNETH" are one value, and "kenneth" replays it.
+    # "Kenneth" and "KENNETH" are one value, and "kenneth" replays it. "city" has no detected PII.
     assert (data["name"].unique_training_data, data["name"].unique_synthetic_data) == (2, 1)
-    assert (data["city"].unique_training_data, data["city"].unique_synthetic_data) == (2, 1)
+    assert "city" not in data
 
 
 def test_pii_replay_finds_detected_values_embedded_in_free_text():

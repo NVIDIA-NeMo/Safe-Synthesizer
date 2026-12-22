@@ -10,12 +10,13 @@ import logging
 import os
 import time
 from functools import partial
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import torch
 from vllm import LLM as vLLM
 from vllm import RequestOutput
 from vllm.config import AttentionConfig, StructuredOutputsConfig
+from vllm.config.lora import MaxLoRARanks
 from vllm.distributed import cleanup_dist_env_and_memory
 from vllm.inputs.llm import TokensPrompt
 from vllm.lora.request import LoRARequest
@@ -25,6 +26,7 @@ from .. import utils
 from ..cli.artifact_structure import Workdir
 from ..cli.wandb_setup import log_observability_event
 from ..config import SafeSynthesizerParameters
+from ..config.columns import ValueType
 from ..config.generate import (
     resolve_structured_generation_schema_method,
     structural_tag_backend_error_message,
@@ -166,7 +168,7 @@ class VllmBackend(GeneratorBackend):
 
     ``LoRARequest("lora", 1, str(adapter_path))`` is passed to
     ``llm.generate`` when an adapter is available. The vLLM engine uses
-    ``config.training.lora_r`` as ``max_lora_rank``.
+    the smallest ``max_lora_rank`` it accepts that holds ``config.training.adapter_rank``.
 
     Args:
         config: Pipeline configuration.
@@ -221,8 +223,13 @@ class VllmBackend(GeneratorBackend):
         # at the cost of token counts being zero until the tokenizer is attached.
         self._dataset_profile = dataset_profile
         self._datetime_patterns = dataset_profile.datetime_patterns()
+        self._datetime_bounds = _datetime_bounds(self.config)
         self.processor: Processor = create_processor(
-            self.schema, self.model_metadata, self.config, datetime_patterns=self._datetime_patterns
+            self.schema,
+            self.model_metadata,
+            self.config,
+            datetime_patterns=self._datetime_patterns,
+            datetime_bounds=self._datetime_bounds,
         )
         adapter_path = self.workdir.adapter_path if self.workdir.adapter_path else self.model_metadata.adapter_path
         self.lora_req = LoRARequest("lora", 1, str(adapter_path)) if adapter_path else None
@@ -294,7 +301,7 @@ class VllmBackend(GeneratorBackend):
                 gpu_memory_utilization=max_vram,
                 max_model_len=self.model_metadata.max_seq_length,
                 enable_lora=True,
-                max_lora_rank=self.config.training.lora_r,
+                max_lora_rank=_max_lora_rank(self.config.training.adapter_rank),
                 structured_outputs_config=structured_outputs_config,
                 attention_config=attention_config,
                 trust_remote_code=model_ref.trust_remote_code,
@@ -316,6 +323,7 @@ class VllmBackend(GeneratorBackend):
             self.config,
             tokenizer=tokenizer,
             datetime_patterns=self._datetime_patterns,
+            datetime_bounds=self._datetime_bounds,
         )
 
     def _get_prompt_token_count(self) -> int:
@@ -812,3 +820,35 @@ class VllmBackend(GeneratorBackend):
                     extra={"ctx": {"error": f"{exc!r}"}},
                     exc_info=True,
                 )
+
+
+def _datetime_bounds(config: SafeSynthesizerParameters) -> dict[str, tuple[object, object]]:
+    """Return each DATETIME column's ``min_value`` and ``max_value`` from ``data.columns``; ``null`` is no bound.
+
+    A run measures every bound the user left ``auto`` into ``data.columns`` before training
+    (``fill_allowed_values``), and every DATETIME column has a pattern.
+    """
+    return {
+        name: (column.min_value, column.max_value)
+        for name, column in config.data.columns.items()
+        if column.value_type == ValueType.DATETIME
+    }
+
+
+def _max_lora_rank(adapter_rank: int) -> int:
+    """Return the smallest ``max_lora_rank`` vLLM accepts that is at least ``adapter_rank``.
+
+    vLLM takes only some ranks (1, 8, 16, 32, 64, 128, 256, 320 and 512 in vLLM 0.32), so a LoftQ
+    adapter of rank 2, or a LoRA adapter of rank 4, is loaded with a ``max_lora_rank`` of 8.
+
+    Raises:
+        ParameterError: If the adapter's rank is larger than any rank vLLM accepts.
+    """
+    ranks = sorted(get_args(MaxLoRARanks))
+    for rank in ranks:
+        if rank >= adapter_rank:
+            return rank
+    raise ParameterError(
+        f"The adapter's rank, {adapter_rank}, is larger than {ranks[-1]}, the largest LoRA rank vLLM can load; "
+        "lower training.lora_r."
+    )

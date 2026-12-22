@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import BaseModel
 
+from ..config.column_classification import ColumnClassificationParameters
 from ..config.inference_environment import (
     ENDPOINT_ENV,
     KEY_ENV,
@@ -25,7 +26,6 @@ from ..config.inference_environment import (
     InvalidRequestSettingsError,
     nonblank,
 )
-from ..config.replace_pii import LLMConfig
 from ..defaults import DEFAULT_NSS_INFERENCE_TIMEOUT_SECONDS
 from ..errors import GenerationError, ParameterError
 
@@ -163,13 +163,13 @@ def reserved_request_fields(fields: Iterable[str]) -> list[str]:
     return sorted(RESERVED_REQUEST_FIELDS.intersection(fields))
 
 
-def configured_model_id(config: LLMConfig, environment: InferenceEnvironment) -> str | None:
+def configured_model_id(config: ColumnClassificationParameters, environment: InferenceEnvironment) -> str | None:
     """Return ``config.model_id``, else ``NSS_INFERENCE_MODEL``, or ``None`` when neither is set."""
     return nonblank(config.model_id) or environment.model_id
 
 
 def resolve_inference_settings(
-    config: LLMConfig,
+    config: ColumnClassificationParameters,
     *,
     environ: Mapping[str, str] | None = None,
 ) -> InferenceSettings:
@@ -192,7 +192,7 @@ def resolve_inference_settings(
     instead when no endpoint is set.
 
     Args:
-        config: Persisted LLM behavior from ``replace_pii.llm``.
+        config: Persisted LLM behavior from ``column_classification``.
         environ: Environment mapping to read; defaults to ``os.environ``.
 
     Returns:
@@ -207,7 +207,9 @@ def resolve_inference_settings(
     return endpoint_inference_settings(config, InferenceEnvironment.from_environ(environ))
 
 
-def endpoint_inference_settings(config: LLMConfig, environment: InferenceEnvironment) -> InferenceSettings:
+def endpoint_inference_settings(
+    config: ColumnClassificationParameters, environment: InferenceEnvironment
+) -> InferenceSettings:
     """Return settings for the explicit endpoint in ``environment``; see ``resolve_inference_settings``."""
     resolved_endpoint = environment.endpoint
     resolved_model = configured_model_id(config, environment)
@@ -217,7 +219,7 @@ def endpoint_inference_settings(config: LLMConfig, environment: InferenceEnviron
     if resolved_model is None:
         raise MissingInferenceModelError(
             "NSS_INFERENCE_ENDPOINT is set, so the model it serves must be set too: use "
-            "replace_pii.llm.model_id, --inference-model-id, or NSS_INFERENCE_MODEL"
+            "column_classification.model_id, --inference-model-id, or NSS_INFERENCE_MODEL"
         )
 
     return InferenceSettings(

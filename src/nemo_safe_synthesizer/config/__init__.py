@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from .column_classification import ColumnClassificationParameters
+from .columns import ColumnSettings, ValueType
 from .data import DataParameters
 from .differential_privacy import DifferentialPrivacyHyperparams
 from .evaluate import EvaluationParameters
@@ -16,10 +18,11 @@ from .job import SafeSynthesizerJobConfig
 from .parameters import SafeSynthesizerParameters
 from .preflight import PreflightParameters
 from .replace_pii import FreeTextDetectionConfig, ReplacePiiConfig
-from .time_series import TimeSeriesParameters
 from .training import TrainingHyperparams
 
 __all__ = [
+    "ColumnClassificationParameters",
+    "ColumnSettings",
     "DataParameters",
     "DifferentialPrivacyHyperparams",
     "EvaluationParameters",
@@ -34,6 +37,6 @@ __all__ = [
     "SafeSynthesizerSummary",
     "SafeSynthesizerTiming",
     "StructuredGenerationParameters",
-    "TimeSeriesParameters",
     "TrainingHyperparams",
+    "ValueType",
 ]

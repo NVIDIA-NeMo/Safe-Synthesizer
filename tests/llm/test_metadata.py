@@ -637,7 +637,6 @@ class TestModelMetadata:
                     "index_column": "_control",
                     "marker_column": "_control",
                     "max_records": 2,
-                    "source_columns": ["group", "value"],
                 },
                 id="overlapping-controls",
             ),
@@ -646,7 +645,6 @@ class TestModelMetadata:
                     "index_column": "_time_idx",
                     "marker_column": "_is_last_row",
                     "max_records": 0,
-                    "source_columns": ["group", "value"],
                 },
                 id="invalid-cap",
             ),
@@ -654,33 +652,13 @@ class TestModelMetadata:
                 {
                     "index_column": "_time_idx",
                     "marker_column": "_is_last_row",
-                    "max_records": 2,
-                    "source_columns": ["group", "value", "value"],
-                },
-                id="duplicate-source-columns",
-            ),
-            pytest.param(
-                {
-                    "index_column": "_time_idx",
-                    "marker_column": "_is_last_row",
                     "max_records": "invalid",
-                    "source_columns": ["group", "value"],
                 },
                 id="invalid-field-type",
             ),
             pytest.param(
                 {
                     "max_records": 2,
-                    "source_columns": ["group", "value"],
-                    "source_timestamp_column": "timestamp",
-                    "source_timestamp_format": "elapsed_seconds",
-                },
-                id="timestamp-not-a-source-column",
-            ),
-            pytest.param(
-                {
-                    "max_records": 2,
-                    "source_columns": ["group", "timestamp", "value"],
                     "source_timestamp_column": "timestamp",
                 },
                 id="timestamp-without-format",
@@ -688,7 +666,6 @@ class TestModelMetadata:
             pytest.param(
                 {
                     "max_records": 2,
-                    "source_columns": ["group", "timestamp", "value"],
                     "source_interval_seconds": 60,
                 },
                 id="interval-without-timestamp",
@@ -709,41 +686,15 @@ class TestModelMetadata:
     ):
         mock_auto_config.from_pretrained.return_value = mock_autoconfig_obj
         flexible = dict(flexible_metadata)
-        source_columns = flexible.pop("source_columns")
         mock_load_json.return_value = {
             "model_name_or_path": "loaded-model",
             "prompt_config": sample_prompt_config.model_dump(),
             "base_max_seq_length": 2048,
-            "timeseries_metadata": {"source_columns": source_columns, "flexible": flexible},
+            "timeseries_metadata": {"flexible": flexible},
         }
 
         with pytest.raises(GenerationError, match="Retrain the model or restore a complete artifact"):
             ModelMetadata.from_metadata_json(tmp_path / "metadata.json", workdir=sample_workdir)
-
-    @patch("nemo_safe_synthesizer.llm.metadata.AutoConfig")
-    @patch("nemo_safe_synthesizer.llm.metadata.load_json")
-    def test_legacy_timeseries_source_columns_load_as_deterministic_metadata(
-        self,
-        mock_load_json,
-        mock_auto_config,
-        sample_prompt_config,
-        mock_autoconfig_obj,
-        tmp_path,
-        sample_workdir,
-    ):
-        mock_auto_config.from_pretrained.return_value = mock_autoconfig_obj
-        mock_load_json.return_value = {
-            "model_name_or_path": "loaded-model",
-            "prompt_config": sample_prompt_config.model_dump(),
-            "base_max_seq_length": 2048,
-            "timeseries_source_columns": ["group", "timestamp", "value"],
-        }
-
-        metadata = ModelMetadata.from_metadata_json(tmp_path / "metadata.json", workdir=sample_workdir)
-
-        assert metadata.timeseries_metadata == TimeseriesMetadata(source_columns=("group", "timestamp", "value"))
-        assert metadata.timeseries_metadata is not None
-        assert metadata.timeseries_metadata.use_flexible_timeseries is False
 
     def test_from_str_or_path_raises_for_unknown_model(self):
         """Test from_str_or_path raises ValueError for unknown model names."""
@@ -853,7 +804,6 @@ class TestGenerationMaxTokensFor:
         """Typed group values and flexible metadata survive artifact persistence."""
         sample_model_metadata.timeseries_group_values = [7, "group-A", 2.5]
         sample_model_metadata.timeseries_metadata = TimeseriesMetadata(
-            source_columns=("value", "group_id", "timestamp"),
             flexible=FlexibleTimeseriesMetadata(
                 index_column="_time_idx_1",
                 marker_column="_is_last_row_1",
@@ -878,7 +828,7 @@ class TestGenerationMaxTokensFor:
         assert reloaded.timeseries_metadata.use_flexible_timeseries is True
 
     def test_deterministic_timeseries_metadata_round_trips_through_json(self, sample_model_metadata):
-        sample_model_metadata.timeseries_metadata = TimeseriesMetadata(source_columns=("value", "group_id"))
+        sample_model_metadata.timeseries_metadata = TimeseriesMetadata()
         sample_model_metadata.save_metadata()
 
         with patch("nemo_safe_synthesizer.llm.metadata.AutoConfig") as mock_ac:
@@ -888,7 +838,7 @@ class TestGenerationMaxTokensFor:
                 workdir=sample_model_metadata.workdir,
             )
 
-        assert reloaded.timeseries_metadata == TimeseriesMetadata(source_columns=("value", "group_id"))
+        assert reloaded.timeseries_metadata == TimeseriesMetadata()
         assert reloaded.timeseries_metadata is not None
         assert reloaded.timeseries_metadata.use_flexible_timeseries is False
 

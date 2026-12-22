@@ -15,14 +15,12 @@ import pytest
 from datasets import Dataset
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
-from nemo_safe_synthesizer.config.columns import ValueType
+from nemo_safe_synthesizer.config.columns import ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
 from nemo_safe_synthesizer.data_processing.dataset_profile import (
     ColumnProfile,
     DatasetProfile,
     apply_value_types,
-    build_profile,
     convert_replaced_columns,
     datetimes_to_text,
     format_for_output,
@@ -360,6 +358,24 @@ class TestTypedInputs:
         ]
         pd.testing.assert_frame_equal(restore_input_dtypes(converted, types), df)
 
+    def test_typed_columns_set_to_text_are_written_out_as_text(self) -> None:
+        df = pd.DataFrame(
+            {
+                "phone": [2139, 5551234],
+                "code": pd.Categorical([1, 2]),
+                "when": pd.to_datetime(["2024-01-01", "2024-01-02"]),
+            }
+        )
+        settings = {name: ColumnSettings(value_type=ValueType.TEXT) for name in df.columns}
+
+        converted, types = read_columns(df, from_text=False, settings=settings)
+        restored = restore_input_dtypes(apply_value_types(converted, types), types)
+
+        assert restored["phone"].tolist() == ["2139", "5551234"]
+        assert restored["code"].tolist() == ["1", "2"]
+        assert isinstance(restored["code"].dtype, pd.CategoricalDtype)
+        assert restored["when"].tolist() == ["2024-01-01", "2024-01-02"]
+
     def test_category_columns_with_blanks_keep_their_values(self) -> None:
         df = pd.DataFrame(
             {
@@ -503,6 +519,30 @@ class TestRoundTrips:
         assert read_saved_profile(tmp_path / "training.parquet") is None
         assert read_saved_profile(tmp_path / "missing.parquet") is None
 
+    def test_saved_profile_keeps_entity_types_and_flags(self, tmp_path: Path) -> None:
+        text = pd.DataFrame({"day": ["2024-01-15T10:00:00+05:00", "N/A"], "sex": ["F", "M"]})
+        df, profile = read_columns(text, from_text=True, missing_values=missing_text_values(["N/A"]))
+        decided = profile.model_copy(
+            update={
+                "columns": [
+                    profile["day"].model_copy(update={"evaluate_quality": False}),
+                    profile["sex"].model_copy(update={"entity_type": EntityType.GENDER, "categorical": True}),
+                ]
+            }
+        )
+        write_parquet(df, tmp_path / "training.parquet", metadata=decided.stored_form())
+
+        rebuilt = read_saved_profile(tmp_path / "training.parquet")
+
+        # Everything comes back as saved but the counts.
+        assert rebuilt == decided.model_copy(
+            update={"columns": [column.model_copy(update={"stats": None}) for column in decided.columns]}
+        )
+        assert rebuilt is not None
+        assert rebuilt["day"].utc_offset == "+05:00"
+        # Parquet reads the fixed offset back as an equal pytz offset, as it did before the metadata.
+        pd.testing.assert_frame_equal(read_parquet(tmp_path / "training.parquet"), df, check_dtype=False)
+
     def test_dates_write_back_as_input_text(self, tmp_path: Path) -> None:
         text = pd.DataFrame({"day": ["01/15/2024", ""], "at": ["2024-01-02T10:30:00Z", "2024-01-03T10:30:00Z"]})
         df, types = read_columns(text, from_text=True, locale="en_US")
@@ -558,9 +598,9 @@ class TestModelText:
     def test_records_to_jsonl_keeps_integers(self) -> None:
         assert records_to_jsonl({"id": [12345, None]}) == '{"id":12345}\n{"id":null}\n'
 
-    def test_schema_types_nullable_integers(self) -> None:
+    def test_schema_types_nullable_integers(self, measured_schema) -> None:
         df = pd.DataFrame({"id": pd.array(list(range(100)) + [None], dtype="Int64")})
-        assert make_json_schema(*build_profile(df))["properties"]["id"]["type"] == ["integer", "null"]
+        assert measured_schema(df)["properties"]["id"]["type"] == ["integer", "null"]
 
 
 @pytest.mark.unit
@@ -611,7 +651,7 @@ class TestProfileShape:
         column = profile["c"]
         assert (column.entity_type, column.categorical, column.evaluate_quality) == (EntityType.OTHER, False, True)
 
-    def test_stored_form_leaves_out_flags_and_counts(self) -> None:
+    def test_stored_form_leaves_out_only_the_counts(self) -> None:
         _, profile = read_columns(pd.DataFrame({"c": ["1", "2"]}), from_text=True)
         changed = profile.model_copy(
             update={
@@ -624,7 +664,8 @@ class TestProfileShape:
         )
         (stored,) = changed.stored_form().values()
         column = json.loads(stored)["columns"][0]
-        assert set(column) == {"name", "value_type", "pattern", "utc_offset", "input_dtype", "from_text"}
+        assert set(column) == set(ColumnProfile.model_fields) - {"stats"}
+        assert (column["entity_type"], column["categorical"], column["holds_json"]) == ("gender", True, True)
 
 
 @pytest.mark.unit

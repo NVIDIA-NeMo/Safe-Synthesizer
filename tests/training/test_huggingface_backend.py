@@ -18,8 +18,8 @@ from nemo_safe_synthesizer.config import (
     SafeSynthesizerParameters,
     TrainingHyperparams,
 )
-from nemo_safe_synthesizer.config.training import QuantizationScheme
-from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
+from nemo_safe_synthesizer.config.training import PeftImplementation, Quantization
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, build_profile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.training.callbacks import ProgressBarCallback, SafeSynthesizerWorkerCallback
 from nemo_safe_synthesizer.training.huggingface_backend import (
@@ -80,7 +80,6 @@ def base_params():
             gradient_accumulation_steps=4,
             validation_ratio=0.0,
             pretrained_model="test-model",
-            quantize_model=False,
             lora_r=16,
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
@@ -113,8 +112,7 @@ def params_with_dp(base_params):
 @pytest.fixture
 def params_with_quantization(base_params):
     """Create params with quantization enabled."""
-    base_params.training.quantize_model = True
-    base_params.training.quantization_scheme = QuantizationScheme.BNB_4BIT
+    base_params.training.quantization = Quantization.BNB_4BIT
     return base_params
 
 
@@ -351,6 +349,22 @@ class TestBuildBaseFrameworkParams:
         result = backend._build_base_framework_params(model_kwargs)
         assert result["device_map"] == "cuda:1"
 
+    def test_rejects_loftq_on_a_model_split_across_devices(self, mock_get_device_map, backend):
+        """LoftQ's starting weights are untested across devices, so a split model stops before loading."""
+        backend.params.training.quantization = Quantization.BNB_4BIT
+        backend.params.training.peft_implementation = PeftImplementation.LOFTQ
+        mock_get_device_map.return_value = {"model.embed_tokens": 0, "model.layers.0": 0, "lm_head": 1}
+
+        with pytest.raises(ParameterError, match=r"loftq is untested with a model split across devices.*0, 1"):
+            backend._build_base_framework_params({})
+
+        mock_get_device_map.return_value = {"model.embed_tokens": 0, "lm_head": 0}
+        assert backend._build_base_framework_params({})["device_map"] == {"model.embed_tokens": 0, "lm_head": 0}
+
+    def test_lora_may_split_the_model_across_devices(self, mock_get_device_map, backend):
+        mock_get_device_map.return_value = {"model.embed_tokens": 0, "lm_head": 1}
+        assert backend._build_base_framework_params({})["device_map"] == {"model.embed_tokens": 0, "lm_head": 1}
+
     def test_uses_custom_attn_implementation(self, mock_get_device_map, backend):
         """Test that custom attn_implementation from kwargs overrides config."""
         mock_get_device_map.return_value = "auto"
@@ -471,58 +485,41 @@ class TestGetQuantizationConfigIfEnabled:
         result = backend._get_quantization_config_if_enabled()
         assert result is None
 
-    @patch("nemo_safe_synthesizer.training.huggingface_backend.get_quantization_config")
-    def test_returns_config_when_enabled(self, mock_get_config, backend_with_quantization):
-        """The configured scheme is passed through to the config builder."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme
-
+    @pytest.mark.parametrize("quantization", [Quantization.BNB_4BIT, Quantization.BNB_8BIT])
+    def test_returns_the_configured_bitsandbytes_config(self, backend_with_quantization, quantization):
+        """The configured quantization builds its bitsandbytes config."""
+        backend_with_quantization.params.training.quantization = quantization
         mock_config = MagicMock()
-        mock_get_config.return_value = mock_config
 
-        result = backend_with_quantization._get_quantization_config_if_enabled()
+        with patch.object(Quantization, "to_transformers_config", return_value=mock_config) as build:
+            result = backend_with_quantization._get_quantization_config_if_enabled()
 
-        mock_get_config.assert_called_once_with(QuantizationScheme.BNB_4BIT)
-        assert result == mock_config
-
-    @patch("nemo_safe_synthesizer.training.huggingface_backend.get_quantization_config")
-    def test_defaults_to_bnb_8bit(self, mock_get_config, backend_with_quantization):
-        """An unset scheme uses the bnb-8bit default."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme, TrainingHyperparams
-
-        backend_with_quantization.params.training.quantization_scheme = TrainingHyperparams().quantization_scheme
-        mock_config = MagicMock()
-        mock_get_config.return_value = mock_config
-
-        result = backend_with_quantization._get_quantization_config_if_enabled()
-
-        mock_get_config.assert_called_once_with(QuantizationScheme.BNB_8BIT)
-        assert result == mock_config
-
-    @patch("nemo_safe_synthesizer.training.huggingface_backend.get_quantization_config")
-    def test_non_bitsandbytes_scheme(self, mock_get_config, backend_with_quantization):
-        """Non-bitsandbytes schemes reach the config builder unchanged."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme
-
-        backend_with_quantization.params.training.quantization_scheme = QuantizationScheme.NVFP4
-        mock_get_config.return_value = MagicMock()
-
-        backend_with_quantization._get_quantization_config_if_enabled()
-
-        mock_get_config.assert_called_once_with(QuantizationScheme.NVFP4)
+        build.assert_called_once_with()
+        assert result is mock_config
 
 
-class TestPrepareQuantizeBase:
-    @pytest.mark.parametrize("scheme_name", ["FP8", "NVFP4", "MXFP4"])
-    def test_loftq_rejects_non_bitsandbytes_schemes(self, backend_with_quantization, scheme_name):
-        """LoftQ depends on bitsandbytes quantization schemes."""
-        from nemo_safe_synthesizer.config.training import QuantizationScheme
+class TestLoraConfig:
+    def test_builds_the_adapter_from_training_settings(self, backend):
+        """LoRA rank, alpha and targets come from ``training``; every adapter starts with standard LoRA weights."""
+        config = backend._lora_config()
 
-        scheme = getattr(QuantizationScheme, scheme_name)
-        backend_with_quantization.params.training.quantization_scheme = scheme
-        backend_with_quantization.params.training.peft_implementation = "loftq"
+        assert config.r == 16
+        assert config.lora_alpha == 16
+        assert set(config.target_modules) == {"q_proj", "v_proj"}
+        assert config.init_lora_weights is True
+        assert config.use_rslora is True
 
-        with pytest.raises(ParameterError, match="requires a bitsandbytes scheme"):
-            backend_with_quantization._prepare_quantize_base()
+    def test_loftq_is_set_after_wrapping_and_its_starting_adapter_is_kept(self, backend_with_quantization):
+        """LoftQ replaces the standard starting weights after wrapping, and keeps them for the saved adapter."""
+        backend_with_quantization.params.training.peft_implementation = PeftImplementation.LOFTQ
+        peft_model = MagicMock()
+
+        with patch("nemo_safe_synthesizer.training.huggingface_backend.replace_lora_weights_loftq") as loftq:
+            backend_with_quantization._init_lora_with_loftq(peft_model)
+
+        loftq.assert_called_once()
+        assert loftq.call_args.args[0] is peft_model
+        peft_model.save_pretrained.assert_called_once_with(str(backend_with_quantization._loftq_init_dir))
 
 
 class TestApplyRopeScaling:
@@ -794,11 +791,11 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        order_training_examples_by="timestamp",
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
 
     result = backend._process_timeseries(data)
 
@@ -807,7 +804,6 @@ def test_process_timeseries_stores_flexible_metadata(backend):
     assert metadata.use_flexible_timeseries is True
     assert metadata.flexible is not None
     assert metadata.flexible.max_records == 2
-    assert metadata.source_columns == ("group", "timestamp", "value")
     assert metadata.flexible.source_timestamp_column == "timestamp"
     assert list(result.columns) == ["group", "_time_idx", "timestamp", "value", "_is_last_row"]
 
@@ -822,11 +818,11 @@ def test_finalize_flexible_timeseries_recomputes_controls_after_preprocessing(ba
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        order_training_examples_by="timestamp",
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
     processed = backend._process_timeseries(data)
     preprocessed = processed[processed["value"] != 3]
 
@@ -849,18 +845,45 @@ def test_process_timeseries_stores_deterministic_metadata(backend):
     )
     backend.params = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
-        timestamp_column="timestamp",
-        timestamp_format="elapsed_seconds",
+        order_training_examples_by="timestamp",
         group_training_examples_by="group",
         rope_scaling_factor=1,
     )
+    backend.dataset_profile = build_profile(data)[1]
 
     backend._process_timeseries(data)
 
     metadata = backend.model_metadata.timeseries_metadata
     assert metadata is not None
     assert metadata.use_flexible_timeseries is False
-    assert metadata.source_columns == ("group", "timestamp", "value")
+
+
+def test_resolved_timestamps_are_saved_with_the_model(backend):
+    """Training keeps the resolved format and range in the time-series metadata, which generation reads on resume."""
+    data = pd.DataFrame(
+        {
+            "group": ["A", "A", "B", "B"],
+            "timestamp": [0, 1, 0, 1],
+            "value": [1, 2, 3, 4],
+        }
+    )
+    backend.params = SafeSynthesizerParameters.from_params(
+        is_timeseries=True,
+        order_training_examples_by="timestamp",
+        group_training_examples_by="group",
+        rope_scaling_factor=1,
+    )
+    backend.dataset_profile = build_profile(data)[1]
+
+    backend._process_timeseries(data)
+
+    metadata = backend.model_metadata.timeseries_metadata
+    assert metadata is not None
+    assert (metadata.timestamp_format, metadata.start_timestamp, metadata.stop_timestamp) == (
+        "elapsed_seconds",
+        "0",
+        "1",
+    )
 
 
 class TestPreprocessLogitsForMetrics:

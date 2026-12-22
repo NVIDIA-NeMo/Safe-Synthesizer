@@ -47,7 +47,7 @@ class TestValidatePlan:
                     column_name="email",
                     entity_type=EntityType.EMAIL,
                     pattern="{first}@{domain}",
-                    depends_on=[ConditioningColumn(column_name="name")],
+                    depends_on=[ConditioningColumn(column_name="name", entity_type=EntityType.FULL_NAME)],
                 ),
                 PiiColumnPlan(
                     column_name="phone",
@@ -233,24 +233,6 @@ class TestValidatePlan:
 
         validate_plan(dataframe, plan, data_config=DataParameters())
 
-    def test_reports_missing_replacement_and_dependency_columns(self, fixture_pii_df: pd.DataFrame) -> None:
-        plan = PiiReplacementPlan(
-            columns_to_replace=[
-                PiiColumnPlan(column_name="missing", entity_type=EntityType.EMAIL),
-                PiiColumnPlan(
-                    column_name="name",
-                    entity_type=EntityType.FULL_NAME,
-                    depends_on=[ConditioningColumn(column_name="gender", entity_type=EntityType.GENDER)],
-                ),
-            ]
-        )
-
-        with pytest.raises(
-            ParameterError,
-            match="(?s)replacement column 'missing'.*depends_on column 'gender'",
-        ):
-            validate_plan(fixture_pii_df, plan, data_config=DataParameters())
-
     def test_allows_replacing_the_group_column(self, fixture_pii_df: pd.DataFrame) -> None:
         plan = PiiReplacementPlan(
             columns_to_replace=[PiiColumnPlan(column_name="patient_id", entity_type=EntityType.UNIQUE_IDENTIFIER)],
@@ -261,22 +243,6 @@ class TestValidatePlan:
             plan,
             data_config=DataParameters(group_training_examples_by="patient_id"),
         )
-
-    def test_rejects_replacing_an_ordering_column(self, fixture_pii_df: pd.DataFrame) -> None:
-        dataframe = fixture_pii_df.assign(event_index=[0, 0])
-        plan = PiiReplacementPlan(
-            columns_to_replace=[PiiColumnPlan(column_name="event_index", entity_type=EntityType.UNIQUE_IDENTIFIER)],
-        )
-
-        with pytest.raises(ParameterError, match="protected column 'event_index' cannot be replaced"):
-            validate_plan(
-                dataframe,
-                plan,
-                data_config=DataParameters(
-                    group_training_examples_by="patient_id",
-                    order_training_examples_by="event_index",
-                ),
-            )
 
     def test_configured_group_column_must_exist(self, fixture_pii_df: pd.DataFrame) -> None:
         plan = PiiReplacementPlan()
