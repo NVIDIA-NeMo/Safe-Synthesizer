@@ -277,7 +277,7 @@ for the full API reference.
 
 | Field | Default | Description | Guidance |
 |-------|---------|-------------|----------|
-| `generation.num_records` | `"auto"` | Number of synthetic records to generate; `"auto"` generates 1000 tabular records, or every training group's full sequence for time series | Tabular: match or exceed input dataset size for best quality. Time series: must not exceed the training row count; a single series stops once it is reached, and grouped data generates whole, randomly chosen groups until it is reached, so output can slightly exceed it |
+| `generation.num_records` | `"auto"` | Number of synthetic records to generate; `"auto"` generates 1000 tabular records, or every training group's full sequence for time series | Tabular: match or exceed input dataset size for best quality. Time series: at most the training row count; output can slightly exceed it because rows already generated are kept |
 | `generation.temperature` | `0.9` | Sampling temperature; lower values produce more predictable, less varied output | 0.7--1.1 typical; lower if output is noisy, higher if too repetitive |
 | `generation.top_p` | `1.0` | Nucleus sampling probability | Leave at 1.0; lower (e.g. 0.9) to reduce tail tokens |
 | `generation.seed` | `null` | Optional seed for the vLLM engine RNG, applied when the engine starts; defaults to vLLM's `0` when unset | Set a different seed for each generation run from the same training job (for example, `101`, `102`). Reusing a seed makes batches generated from the same adapter repeat each other's rows |
