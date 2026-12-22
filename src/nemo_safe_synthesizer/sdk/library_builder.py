@@ -22,6 +22,7 @@ from ..config import (
 from ..config.autoconfig import AutoConfigResolver
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
+from ..data_processing.validation import check_timeseries_num_records
 from ..errors import ParameterError
 from ..evaluation.evaluator import Evaluator
 from ..generation.timeseries_backend import TimeseriesBackend
@@ -591,6 +592,9 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         # Select backend based on time_series configuration
         if self._nss_config.time_series and self._nss_config.time_series.is_timeseries:
+            # Resumed runs skip preflight, so re-check generation overrides against the cached training split.
+            if self._original_training_df is not None:
+                check_timeseries_num_records(self._nss_config.generation.num_records, len(self._original_training_df))
             self.generator = TimeseriesBackend(
                 config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
             )

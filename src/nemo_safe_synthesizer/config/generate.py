@@ -22,7 +22,9 @@ from ..configurator.validators import (
     ValueValidator,
     range_validator,
 )
+from ..defaults import DEFAULT_NUM_RECORDS
 from ..errors import ParameterError
+from .types import AUTO_STR, AutoIntParam
 
 StructuredGenerationSchemaMethod = Literal["auto", "regex", "json_schema", "structural_tag"]
 ResolvedStructuredGenerationSchemaMethod = Literal["regex", "json_schema", "structural_tag"]
@@ -208,12 +210,18 @@ class GenerateParameters(Parameters, BaseModel):
     """
 
     num_records: Annotated[
-        int,
+        AutoIntParam,
+        ValueValidator(lambda value: range_validator(value, lambda v: v > 0)),
         Field(
             title="num_records",
-            description="Number of records to generate.",
+            description=(
+                "Number of records to generate. Must be positive. 'auto' generates "
+                f"{DEFAULT_NUM_RECORDS} records for tabular data and every training group in full for "
+                "time series. For time series, an explicit value must not exceed the number of training "
+                "rows, and the output can slightly exceed it because rows already generated are kept."
+            ),
         ),
-    ] = 1000
+    ] = AUTO_STR
 
     temperature: Annotated[
         float,

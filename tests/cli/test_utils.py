@@ -250,7 +250,7 @@ class TestCommonSetupDatasetRegistry:
 
         assert df is not None
         assert list(df.columns) == ["x", "y", "z"]
-        assert config.generation.num_records == 1000
+        assert config.generation.num_records == "auto"
         assert config.generation.temperature == 0.7
 
     def test_overrides_config_registry_and_cli(

@@ -113,7 +113,7 @@ Additional generation parameters in `src/nemo_safe_synthesizer/config/generate.p
 | `enforce_timeseries_fidelity` | `bool` | `False` | When enabled, enforces strict time series ordering, intervals, and start/end times during generation for consistent time intervals. |
 | `invalid_fraction_threshold` | `float` | `0.95` | Threshold for invalid record fraction. Groups fail after `patience` consecutive batches exceeding this threshold. |
 | `patience` | `int` | `1` | Number of consecutive batches with high invalid fraction before a group fails. |
-| `num_records` | `int` | - | Target number of records (used for progress tracking, not to limit generation in time-series mode). |
+| `num_records` | `int \| "auto"` | `"auto"` | Output size. `"auto"` generates every training group's full sequence. A number is a target: a single series stops once its rows reach it, and grouped data generates whole, randomly drawn groups until their rows reach it. Rows already generated are kept, so output can slightly exceed it. It must not exceed the training row count. |
 
 
 
@@ -343,7 +343,7 @@ TimeseriesBackend(VllmBackend)
 4. Record Reconstruction: During the first iteration, prepend the JSON-only prefix before parsing each candidate.
 5. Response Selection: Apply data actions and post-processing checks to every response, then keep one per group. Deterministic groups keep the response with the most accepted rows; flexible groups keep the first response whose accepted rows end with the final-row marker, otherwise the first response with an accepted row. A response rejected by data actions therefore never displaces another valid response. The other responses are emptied (see Kept-Sample Statistics).
 6. History Update: Switch from the prefix to a sliding history containing exact accepted record text.
-7. Repeat: Continue until each group completes. Deterministic groups complete at the stop timestamp; flexible groups complete at an accepted final-row marker or the maximum source-group length.
+7. Repeat: Continue until each group completes. Deterministic groups complete at the stop timestamp; flexible groups complete at an accepted final-row marker or the maximum source-group length. A single series with an explicit `num_records` also completes once its accepted rows reach it.
 
 ### Key Parameters
 
@@ -358,11 +358,13 @@ TimeseriesBackend(VllmBackend)
 All time series use parallel group generation (single-sequence is just 1 group):
 
 ```
-1. Initialize GroupState for each group with a partial first record
+1. Order the groups: training order for num_records "auto"; otherwise a random
+   order, drawn without replacement (see Output Size)
 2. Compute expected records per group: (stop - start) / interval + 1 (for flexible
-   groups this is the maximum source-group length, used only for progress)
-3. While groups remain pending or active:
-   a. Fill active slots with pending groups (up to max_groups_per_batch)
+   groups this is the maximum source-group length)
+3. While groups remain to admit or are active:
+   a. Fill active slots with admitted groups (up to max_groups_per_batch),
+      initializing each GroupState with a partial first record
    b. Build prompts for all active groups using the initial prefix or generated history
    c. Generate completions for all prompts in single LLM batch call
    d. Process LLM outputs into per-group Batch objects
@@ -395,8 +397,10 @@ fails, the "vLLM generation complete" observability event.
   duration, samples per prompt, groups finished and unfinished in the batch,
   and token throughput (`tokens_per_second` and `valid_tokens_per_second`).
 - "Overall Progress", after every batch, describes the run so far: valid
-  records, and completed, failed, remaining, and total groups. Fixed-shape runs
-  also report the expected record total.
+  records, and completed, failed, remaining, and total groups. With an explicit
+  `num_records`, it also reports `target_records` and `progress_fraction`, as
+  tabular generation does; with `"auto"`, fixed-shape runs report the expected
+  record total instead.
 - "Group Progress", after every batch at debug level only: one row per group
   processed in the batch, labeled by group ordinal, never by group value.
   Columns are the status (`Active`, `Completed`, or `Failed`), the kept
@@ -438,28 +442,60 @@ Per-Group Stopping:
 - Flexible completion: A group completes on the first accepted
   `_is_last_row=true` row or when `_time_idx` reaches the dataset-level safety
   cap.
+- Single-series target: With an explicit `num_records`, a single ungrouped
+  series also completes once its accepted rows reach it. Rows accepted in the
+  same batch are kept, so it can end slightly above the target. With `"auto"`, a
+  flexible series still has to generate its final-row marker.
 - Failure (low valid fraction): A group fails after `config.generation.patience` consecutive batches where invalid fraction >= `config.generation.invalid_fraction_threshold`. Failed groups produce no synthetic data; rows they accepted earlier are discarded.
 
 Global Stopping:
-- Natural completion: All groups processed (pending and active lists empty).
+- Natural completion: No group is active and no more are admitted, either
+  because every group was tried or because the `num_records` target was reached
+  (see Output Size).
 - Per-group retry state is authoritative. A zero-valid result for one group does
   not trigger the generic global no-record stop while other parallel groups can
   still progress.
-- `num_records` remains a progress target and does not stop time-range-based
-  generation.
-- The final status is `complete` only when every group completes; if any group
-  fails, the status is `incomplete`. `num_records` does not affect it. An
-  incomplete run logs completed groups out of all groups. A single ungrouped
-  sequence is only incomplete when it failed, so the message says how many
-  records it had accepted before failing and that none were kept.
+- With `"auto"`, the final status is `complete` only when every group completes;
+  if any group fails, the status is `incomplete`, and the run logs completed
+  groups out of all groups.
+- With an explicit `num_records`, the final status is `complete` when the rows
+  of completed groups reach it, and the run logs generated and requested
+  records. A run below it is a shortfall with status `incomplete`.
+- A failed single ungrouped sequence keeps no records, so the message says how
+  many records it had accepted before failing.
 - Generating again into the same workdir overwrites earlier output when the
   new run finishes, as for other generation modes. This includes the flexible
   artifacts `raw_generations.jsonl`, `flexible_timeseries_metrics.json`, and
   `synthetic_data_internal.csv`; a run that fails partway leaves them intact.
 
+### Output Size
+
+`generation.num_records` sets how many rows time-series generation outputs. It
+must be positive, and an explicit number must not exceed the training row count;
+preflight checks this before training, and resumed generation checks it again
+against the cached training split.
+
+- `"auto"` (default): every training group is generated in full, in training
+  order.
+- Single ungrouped series: the series stops once its accepted rows reach
+  `num_records`. Rows accepted in the batch that reaches it are kept, so it can
+  return slightly more than requested. It can return fewer if the time range or
+  final-row marker ends it first, which is a shortfall.
+- Grouped data: a target. Groups are drawn in random order without replacement
+  and generated in full; groups are never cut short. No new group starts once
+  the rows of completed groups plus the expected rows of groups in progress
+  reach the target, and the groups in progress finish. The output can therefore
+  exceed the target by part of a group: for a target of 100, groups of 35, 40,
+  and 30 rows return 105 rows. The expected rows of a group do not depend on how
+  far it has run, so long flexible groups are neither favored nor dropped. A
+  failed group's rows are discarded and the next group is drawn. A run that
+  tries every group without reaching the target is a shortfall.
+- New group IDs are never generated, which is why `num_records` cannot exceed
+  the training data.
+
 ### Progress Checkpoints
 
-Partial results are saved at 25%, 50%, and 75% completion based on total expected records across all groups.
+Partial results are saved at 25%, 50%, and 75% of the expected output: the total expected records across all groups, at most `num_records`.
 
 ---
 
@@ -580,7 +616,7 @@ time_series:
 generation:
   enforce_timeseries_fidelity: true
   invalid_fraction_threshold: 0.95
-  num_records: 1000
+  num_records: auto  # every group; set a number to target the output size
   patience: 1
   temperature: 0.8
 
@@ -669,12 +705,15 @@ Rationale:
 
 ### 7. Time-Range Based Generation
 
-Decision: Number of records is determined by time range and interval, not target count.
+Decision: Each group's length is determined by its time range and interval, or
+its final-row marker, not by a target count. `num_records` chooses how many
+groups to generate, and can end a single series early.
 
 Rationale:
-- Ensures complete time coverage for each group.
-- `num_records` parameter is only for progress tracking.
+- Ensures complete time coverage for each generated group.
 - Groups complete when stop timestamp is reached.
+- Keeping every row already generated, instead of cutting at the target, keeps
+  grouped series whole, at the cost of a small overshoot.
 
 ---
 

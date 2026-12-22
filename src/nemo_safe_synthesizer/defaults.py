@@ -16,6 +16,9 @@ from pathlib import Path
 DEFAULT_ARTIFACTS_PATH = Path("./safe-synthesizer-artifacts").resolve()
 DEFAULT_CONFIG_SAVE_NAME = "safe-synthesizer-config.json"
 
+# number of records tabular generation targets when ``generation.num_records`` is "auto"
+DEFAULT_NUM_RECORDS = 1000
+
 # logging parameters
 LOG_DASHES = "-" * 100
 LOG_NUM_ERRORS = 10

@@ -19,6 +19,7 @@ from ...data_processing.validation import (
     check_column_has_no_nulls,
     check_column_present,
     check_no_pseudo_column_collision,
+    check_timeseries_num_records,
 )
 from ...defaults import PSEUDO_GROUP_COLUMN
 from ...errors import DataError, ParameterError
@@ -34,6 +35,7 @@ __all__ = [
     "OrderbyColumnCheck",
     "PseudoColumnCheck",
     "TimeSeriesDataShapeCheck",
+    "TimeSeriesNumRecordsCheck",
     "TimeSeriesValueColumnCheck",
     "TimestampColumnCheck",
 ]
@@ -309,3 +311,23 @@ class TimeSeriesDataShapeCheck(DataFrameCheck):
             validate_timeseries_source_data(ctx.data, ctx.config)
         except (TimeSeriesDataValidationError, TimeSeriesParameterValidationError) as exc:
             collector.error(self.issue_codes[exc.reason], str(exc))
+
+
+class TimeSeriesNumRecordsCheck(DataFrameCheck):
+    """Block time-series runs whose explicit ``num_records`` exceeds the training split's row count."""
+
+    name = "timeseries.num_records"
+    label = "Time-series output size"
+
+    @override
+    def enabled(self, ctx: PreflightContext) -> bool:
+        return super().enabled(ctx) and ctx.config.time_series.is_timeseries
+
+    @override
+    def check(self, ctx: DataFrameView, collector: IssueCollector) -> None:
+        emit_on_raise(
+            collector,
+            lambda: check_timeseries_num_records(ctx.config.generation.num_records, len(ctx.data)),
+            expect=ParameterError,
+            code="num_records_exceeds_training_rows",
+        )

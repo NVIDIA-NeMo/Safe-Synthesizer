@@ -8,6 +8,7 @@ from __future__ import annotations
 import calendar
 import json
 import math
+import random
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from vllm.sampling_params import SamplingParams
 
 from .. import utils
 from ..config import SafeSynthesizerParameters
+from ..config.types import AUTO_STR
 from ..data_processing.record_utils import ParsedRecord, _parse_timestamp_to_seconds
 from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
@@ -207,7 +209,7 @@ class GroupState:
     """Consecutive batches that did not advance the accepted timestamp."""
 
     termination_reason: str | None = None
-    """Final flexible time-series outcome: ``terminal``, ``cap``, or ``failure``."""
+    """Final outcome: flexible ``terminal`` or ``cap``, single-series ``num_records``, or ``failure``."""
 
     total_prompts: int = 0
     """Number of generation prompts attempted for this group."""
@@ -226,7 +228,7 @@ class _ResponseOutcome(NamedTuple):
     """Rows that passed every check and continue the group, in generation order, through the series' end."""
 
     termination_reason: str | None
-    """Flexible ``terminal`` or ``cap`` stop accepted in this response, if any."""
+    """Flexible ``terminal`` or ``cap`` stop, or single-series ``num_records`` target, reached in this response, if any."""
 
     reached_stop: bool = False
     """Whether a row that passed every check reached or passed the stop timestamp."""
@@ -255,6 +257,39 @@ class GroupProcessingResult(Enum):
     """Group failed after exhausting a consecutive retry condition."""
 
 
+class _GroupAdmission:
+    """Choose which time-series groups to start, and when to stop starting new ones.
+
+    Without a target, every group starts, in training order. With a target,
+    groups are drawn in random order without replacement, and no new group
+    starts once the rows of completed groups plus the expected rows of groups
+    in progress reach the target. Groups in progress always finish, so a run
+    can end above the target but never cuts a group short. A failed group's
+    rows are discarded, so later groups can take its place. Expected rows do
+    not depend on how far a group has run, so long groups are not favored or
+    dropped.
+    """
+
+    def __init__(self, groups: Sequence[TimeSeriesGroupValue], target_records: int | None, rng: random.Random) -> None:
+        self.target_records = target_records
+        self.pending = list(groups)
+        if target_records is not None:
+            rng.shuffle(self.pending)
+
+    def should_admit(self, active_states: Sequence[GroupState], completed_records: int) -> bool:
+        """Whether to start another group, given the groups in progress and the rows of completed groups."""
+        if not self.pending:
+            return False
+        if self.target_records is None:
+            return True
+        expected_active = sum(max(state.expected_records, state.total_valid_records, 1) for state in active_states)
+        return completed_records + expected_active < self.target_records
+
+    def pop(self) -> TimeSeriesGroupValue:
+        """Remove and return the next group to start."""
+        return self.pending.pop(0)
+
+
 class TimeseriesBackend(VllmBackend):
     """Time-series aware generator that enforces chronological constraints.
 
@@ -265,14 +300,17 @@ class TimeseriesBackend(VllmBackend):
 
     Key Concepts:
         - Deterministic Time-Range Generation: For fixed-shape training data, the number of records generated is
-          determined by the configured time range and interval, not by a target
-          count. Specifically: (stop_timestamp - start_timestamp) / interval_seconds.
-          The ``config.generation.num_records`` parameter is used only for progress
-          tracking, not to limit output.
+          determined by the configured time range and interval. Specifically:
+          (stop_timestamp - start_timestamp) / interval_seconds.
         - Flexible Marker Generation: For automatically routed training data,
           generated rows must have contiguous sequence indices. A final-row marker
           completes the group, while the largest source-group length provides a
           safety cap. Internal control columns are removed from final output.
+        - Record Target: An explicit ``config.generation.num_records`` also ends a
+          single ungrouped series once its accepted rows reach it, and for grouped
+          data decides how many randomly drawn groups to generate (see
+          ``_GroupAdmission``). Rows already accepted are kept, so the output can
+          slightly exceed it. With ``"auto"``, every group is generated in full.
         - Sliding Window: The backend maintains a window of recent records
           (controlled by ``_history_window_size``) that are included in each prompt
           to provide context for the LLM, ensuring generated records follow the
@@ -287,9 +325,10 @@ class TimeseriesBackend(VllmBackend):
           marked invalid.
 
     Generation Flow (parallel group mode):
-        1. Initialize GroupState for each group with a partial first record
-        2. While groups remain pending or active:
-           a. Fill active slots with pending groups (up to max_groups_per_batch)
+        1. Order the groups (``_GroupAdmission``)
+        2. While groups remain to admit or are active:
+           a. Fill active slots with admitted groups (up to max_groups_per_batch),
+              initializing each GroupState with a partial first record
            b. Build prompts for all active groups using their prefix or history
            c. Generate completions for all prompts in a single LLM batch call
            d. Process LLM outputs into per-group Batch objects
@@ -306,13 +345,15 @@ class TimeseriesBackend(VllmBackend):
            h. Log per-group progress summary
 
     Stopping Conditions:
-        Generation stops when all groups finish (either completed or failed). Individual
-        groups and the overall generation can stop for different reasons:
+        Generation stops when every admitted group finishes (either completed or failed)
+        and no further group is admitted. Individual groups and the overall
+        generation can stop for different reasons:
 
         Per-Group Stopping:
             - Completion (success): A deterministic group completes at
               ``_stop_timestamp_value``. A flexible group completes at its
-              final-row marker or source-derived record cap.
+              final-row marker or source-derived record cap. A single series
+              also completes once its accepted rows reach ``_target_records``.
             - Failure (low valid fraction or no progress): A group fails after
               ``config.generation.patience`` consecutive batches where either the
               invalid record fraction remains above the configured threshold or
@@ -320,13 +361,15 @@ class TimeseriesBackend(VllmBackend):
               rows they accepted in earlier batches are discarded from the output.
 
         Global Stopping:
-            - Natural completion: Generation ends when both the pending groups
-              queue and active groups list are empty (all groups processed).
+            - Natural completion: Generation ends when no group is active and
+              ``_GroupAdmission`` admits no more, either because every group was
+              tried or because completed groups reached the ``num_records`` target.
             - Per-group retry state is authoritative; batch-level stop signals
               from `GenerationBatches` are cleared while groups remain active.
 
-        The final status is ``COMPLETE`` only when every group completed and
-        ``INCOMPLETE`` when any group failed. ``num_records`` does not affect it.
+        With an explicit ``num_records``, the final status is ``COMPLETE`` when
+        completed groups reached it and ``INCOMPLETE`` (a shortfall) otherwise.
+        With ``"auto"``, it is ``COMPLETE`` only when every group completed.
 
     Attributes:
         _samples_per_prompt (int): Minimum number of completion samples per
@@ -345,6 +388,9 @@ class TimeseriesBackend(VllmBackend):
         _timestamp_interval_seconds (int | None): Expected interval between
             consecutive timestamps. Used for chronological validation.
         _group_column (str): Column name used to group time-series data.
+        _target_records (int | None): Explicit ``num_records``; ``None`` for ``"auto"``.
+        _group_order_rng (random.Random): Shuffles the group order when
+            ``_target_records`` is set.
         _group_ordinals (dict[TimeSeriesGroupValue, int]): Mapping of group IDs
             to stable, non-sensitive positions used in diagnostics.
         _group_prefixes (dict[TimeSeriesGroupValue, str]): Mapping of group IDs to
@@ -377,6 +423,9 @@ class TimeseriesBackend(VllmBackend):
         self._stop_seconds = self._parse_timestamp_seconds(self._stop_timestamp_value)
         self._timestamp_interval_seconds = settings.timestamp_interval_seconds
         self._group_column = settings.group_column
+        num_records = config.generation.num_records
+        self._target_records = None if num_records == AUTO_STR else num_records
+        self._group_order_rng = random.Random()
         self._raw_generations_path = self.workdir.generate.path / "raw_generations.jsonl"
         self._flexible_metrics_path = self.workdir.generate.path / "flexible_timeseries_metrics.json"
         self._internal_output_path = self.workdir.generate.path / "synthetic_data_internal.csv"
@@ -605,6 +654,13 @@ class TimeseriesBackend(VllmBackend):
         expected_per_group = self._compute_expected_records_per_group()
         return expected_per_group * len(self._groups)
 
+    def _expected_output_records(self) -> int:
+        """Rows the run is expected to output: every group's expected rows, at most the requested ``num_records``."""
+        total = self._compute_total_expected_records()
+        if self._target_records is None:
+            return total
+        return min(total, self._target_records) if total > 0 else self._target_records
+
     def _is_chronological_for_group(self, records: list[dict], group_state: GroupState) -> bool:
         """Check if records continue from the group's last timestamp.
 
@@ -807,7 +863,20 @@ class TimeseriesBackend(VllmBackend):
                 if record.is_valid:
                     record.invalidate(_FOLLOWS_INVALID_ROW_ERROR)
         accepted, reached_stop = self._split_at_stop_timestamp(accepted)
+        if termination_reason is None and self._reaches_series_target(state, accepted):
+            termination_reason = "num_records"
         return _ResponseOutcome(accepted, termination_reason, reached_stop, past_stop_record)
+
+    def _reaches_series_target(self, state: GroupState, records: list[ParsedRecord]) -> bool:
+        """Whether a single series' accepted rows, with ``records``, reach its ``num_records`` target.
+
+        Rows past the target are kept, as grouped generation keeps a group's
+        rows past its target, so the series can end slightly above it.
+        """
+        target = self._target_records
+        if target is None or self._group_column != PSEUDO_GROUP_COLUMN or not records:
+            return False
+        return state.total_valid_records + len(records) >= target
 
     def _split_at_stop_timestamp(self, records: list[ParsedRecord]) -> tuple[list[ParsedRecord], bool]:
         """Cut accepted rows at the stop timestamp.
@@ -839,9 +908,10 @@ class TimeseriesBackend(VllmBackend):
         responses, so a tie never loses the stop. When no response has an
         accepted row, they keep the first response that jumped past the stop.
         Flexible groups keep the first response whose accepted rows end with the
-        final-row marker, otherwise the first response with any accepted row.
-        Choosing the most rows in flexible mode would favor responses that
-        continue past the point where the group should end.
+        final-row marker or reach a single series' ``num_records``, otherwise the
+        first response with any accepted row. Choosing the most rows in flexible
+        mode would favor responses that continue past the point where the group
+        should end.
 
         Args:
             outcomes: Validated outcomes from ``_evaluate_responses``.
@@ -863,7 +933,7 @@ class TimeseriesBackend(VllmBackend):
         for index, outcome in enumerate(outcomes):
             if not outcome.accepted:
                 continue
-            if outcome.termination_reason == "terminal":
+            if outcome.termination_reason in ("terminal", "num_records"):
                 return index
             if first_valid_index is None:
                 first_valid_index = index
@@ -1070,46 +1140,73 @@ class TimeseriesBackend(VllmBackend):
             raw_file.write(json.dumps(payload, ensure_ascii=False))
             raw_file.write("\n")
 
+    def _completed_group_records(self) -> int:
+        """Accepted rows of completed groups, which are the rows the run outputs."""
+        return sum(
+            state.total_valid_records
+            for state in self._sequence_group_states.values()
+            if state.completed and not state.failed
+        )
+
     def _resolve_timeseries_status(self) -> GenerationStatus:
-        """Return ``COMPLETE`` only when every group finished; ``num_records`` does not apply."""
+        """Return ``COMPLETE`` when the requested ``num_records`` was reached, or with ``"auto"``, when every group finished."""
+        if self._target_records is not None:
+            reached = self._completed_group_records() >= self._target_records
+            return GenerationStatus.COMPLETE if reached else GenerationStatus.INCOMPLETE
         states = self._sequence_group_states.values()
         if states and all(state.completed and not state.failed for state in states):
             return GenerationStatus.COMPLETE
         return GenerationStatus.INCOMPLETE
 
     def _log_timeseries_status(self, status: GenerationStatus) -> None:
-        """Log the final generation status in groups, or in records for a single sequence.
+        """Log the final generation status, with requested and generated rows when ``num_records`` is set.
 
-        Replaces ``GenerationBatches.log_status``, whose progress is measured
-        against ``num_records``, which time-series generation does not use as a
-        target. Grouped data reports completed groups out of all groups. A
-        single ungrouped sequence is only incomplete when it failed, and a
-        failed sequence keeps no records, so the message says how far it got.
+        Replaces ``GenerationBatches.log_status``, whose progress counts rows
+        that time-series generation can still discard. A single ungrouped
+        sequence reports its rows: a failed sequence keeps none, so the message
+        says how far it got. Grouped data with ``"auto"`` reports completed
+        groups out of all groups. With a target, grouped data falls short only
+        after every group was tried.
         """
+        target = self._target_records
+        generated = self._completed_group_records()
         if status == GenerationStatus.COMPLETE:
-            logger.info("🎉 Generation complete 🎉")
+            requested = "" if target is None else f" -> generated {generated} records for the {target} requested"
+            logger.info(f"🎉 Generation complete 🎉{requested}")
             return
         states = list(self._sequence_group_states.values())
         if self._group_column == PSEUDO_GROUP_COLUMN and len(states) == 1:
             state = states[0]
-            expected = f" out of {state.expected_records}" if state.expected_records > 0 else ""
-            logger.warning(
-                f"😬 Generation incomplete -> the sequence failed after {state.total_valid_records}{expected} "
-                "records, so no records were kept."
-            )
+            if state.failed or target is None:
+                expected = f" out of {state.expected_records}" if state.expected_records > 0 else ""
+                logger.warning(
+                    f"😬 Generation incomplete -> the sequence failed after {state.total_valid_records}{expected} "
+                    "records, so no records were kept."
+                )
+            else:
+                logger.warning(
+                    f"😬 Generation incomplete -> the sequence ended after {generated} out of {target} requested records."
+                )
             return
         completed = sum(state.completed and not state.failed for state in states)
-        logger.warning(f"😬 Generation incomplete -> {completed} out of {len(self._groups)} groups were generated.")
+        if target is None:
+            logger.warning(f"😬 Generation incomplete -> {completed} out of {len(self._groups)} groups were generated.")
+            return
+        failed = sum(state.failed for state in states)
+        logger.warning(
+            f"😬 Generation incomplete -> generated {generated} out of {target} requested records after trying all "
+            f"{len(self._groups)} groups ({completed} completed, {failed} failed)."
+        )
 
     def _discard_failed_group_records(self) -> None:
         """Invalidate accepted rows of failed groups so they are excluded from output."""
         failed_states = [state for state in self._sequence_group_states.values() if state.failed]
         if failed_states:
             logger.warning(
-                "Discarding rows from failed time-series groups; generation is incomplete.",
+                "Discarding rows from failed time-series groups.",
                 extra={
                     "failed_groups": len(failed_states),
-                    "total_groups": len(self._sequence_group_states),
+                    "started_groups": len(self._sequence_group_states),
                     "failed_group_ordinals": [state.group_ordinal for state in failed_states],
                 },
             )
@@ -1143,10 +1240,12 @@ class TimeseriesBackend(VllmBackend):
             for state in self._sequence_group_states.values()
         ]
         reason_counts = {
-            reason: sum(group["reason"] == reason for group in groups) for reason in ("terminal", "cap", "failure")
+            reason: sum(group["reason"] == reason for group in groups)
+            for reason in ("terminal", "cap", "num_records", "failure")
         }
         metrics = {
             "status": self._resolve_timeseries_status().value,
+            "target_records": self._target_records,
             "flexible_timeseries": True,
             "sequence_max_records": metadata.max_records,
             "groups": groups,
@@ -1313,7 +1412,7 @@ class TimeseriesBackend(VllmBackend):
             batch: The batch containing results for this group.
             accepted_records: Retained records that passed data actions.
             invalid_fraction_threshold: Threshold for invalid fraction.
-            termination_reason: Explicit flexible time-series stop reason, when detected.
+            termination_reason: Flexible or single-series ``num_records`` stop reason, when detected.
             reached_stop: Whether the kept sample reached or passed the stop
                 timestamp, including rows discarded past it. The group completes
                 only when its accepted rows also reach the last timestamp in
@@ -1464,7 +1563,11 @@ class TimeseriesBackend(VllmBackend):
             "total_groups": len(self._groups),
         }
         total_expected_records = self._compute_total_expected_records()
-        if total_expected_records > 0 and not self._flexible_timeseries:
+        if self._target_records is not None:
+            overall_data["target_records"] = self._target_records
+            kept_records = sum(state.total_valid_records for state in states if not state.failed)
+            overall_data["progress_fraction"] = round(kept_records / self._target_records, 4)
+        elif total_expected_records > 0 and not self._flexible_timeseries:
             overall_data["expected_records"] = total_expected_records
 
         log_table(logger, batch_data, "Batch Progress")
@@ -1535,26 +1638,24 @@ class TimeseriesBackend(VllmBackend):
         invalid_fraction_threshold = self.config.generation.invalid_fraction_threshold
         max_groups_per_batch = max(1, self._max_prompts_per_batch // self._samples_per_prompt)
 
-        # Initialize states for all groups
-        all_group_states: dict[TimeSeriesGroupValue, GroupState] = {
-            group_id: self._init_group_state(group_id) for group_id in self._groups
-        }
-        self._sequence_group_states = all_group_states
-
-        pending_groups = list(self._groups)
+        admission = _GroupAdmission(self._groups, self._target_records, self._group_order_rng)
+        self._sequence_group_states = {}
         active_states: list[GroupState] = []
         all_groups_succeeded = True
 
+        target = "" if self._target_records is None else f" until {self._target_records} records are generated"
         logger.info(
-            f"Starting parallel generation for {len(self._groups)} groups "
+            f"Starting parallel generation for up to {len(self._groups)} groups{target} "
             f"(max {max_groups_per_batch} groups per batch, {self._samples_per_prompt} samples per prompt)",
         )
 
-        while pending_groups or active_states:
-            # Fill active slots with pending groups
-            while len(active_states) < max_groups_per_batch and pending_groups:
-                next_group = pending_groups.pop(0)
-                state = all_group_states[next_group]
+        while True:
+            completed_records = self._completed_group_records()
+            while len(active_states) < max_groups_per_batch and admission.should_admit(
+                active_states, completed_records
+            ):
+                state = self._init_group_state(admission.pop())
+                self._sequence_group_states[state.group_id] = state
                 active_states.append(state)
                 logger.debug(
                     "Activated time-series group for parallel generation.",
@@ -1773,10 +1874,11 @@ class TimeseriesBackend(VllmBackend):
         accepted final-row marker or the maximum source-group length.
 
         Note:
-            ``config.generation.num_records`` is used for progress tracking but
-            does not limit time-series output or decide completion. The status is
-            ``COMPLETE`` only when every group finishes; otherwise it is
-            ``INCOMPLETE`` and rows from failed groups are discarded. Groups are
+            An explicit ``config.generation.num_records`` sets the output size
+            (see Record Target in the class docstring), and the status is
+            ``COMPLETE`` when it is reached. With ``"auto"``, every group is
+            generated and the status is ``COMPLETE`` only when every group
+            finishes. Rows from failed groups are always discarded. Groups are
             the same as those seen during training in
             ``model_metadata.timeseries_group_values``.
 
@@ -1805,7 +1907,6 @@ class TimeseriesBackend(VllmBackend):
         """
         self._prepare_flexible_timeseries_artifacts()
         generation_start = time.monotonic()
-        num_records = self.config.generation.num_records
 
         sampling_params = SamplingParams(
             temperature=self.config.generation.temperature,
@@ -1823,15 +1924,15 @@ class TimeseriesBackend(VllmBackend):
         )
 
         batches = GenerationBatches(
-            target_num_records=num_records,
+            target_num_records=self._target_records,
             data_actions_fn=data_actions_fn,
         )
 
         # Use parallel group generation (single-sequence is just 1 group)
         num_groups = len(self._groups)
 
-        # Compute total expected records across all groups for snapshot thresholds
-        total_expected_records = self._compute_total_expected_records()
+        # Snapshot thresholds follow the expected output size
+        total_expected_records = self._expected_output_records()
         progress_snapshots = self._build_progress_snapshots(total_expected_records, is_group_based=False)
 
         logger.info(
