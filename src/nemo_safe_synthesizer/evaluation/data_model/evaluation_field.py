@@ -67,11 +67,11 @@ def field_type(column: ColumnProfile) -> FieldType:
 
     - ``EMPTY``: every value is missing.
     - ``OTHER``: the profile's ``evaluate_quality`` is false, so no quality metric scores it,
-      such as IDs, names and dates that aren't categorical. Changes in #867.
+      such as IDs and dates that aren't categorical.
     - ``CATEGORICAL``: categorical; metrics compare each value's share.
     - ``NUMERIC``: INTEGER or DECIMAL and not categorical; metrics compare histograms.
-    - ``TEXT``: TEXT and not categorical, which ``evaluate_quality`` allows only for free text;
-      scored by the text metrics. Changes in #867.
+    - ``TEXT``: TEXT and not categorical, such as free text, names, cities and ZIP codes; scored
+      by the text metrics.
     """
     if column.value_type == ValueType.EMPTY:
         return FieldType.EMPTY
@@ -183,7 +183,9 @@ class EvaluationField(BaseModel):
         Returns:
             A fully populated ``EvaluationField`` with computed distributions
             and stability score. NUMERIC columns compare histograms and CATEGORICAL columns
-            compare each value's share; other columns get no distribution.
+            compare each value's share, with blanks as a value of their own, so a synthetic copy
+            that is all blank scores by how full the training copy is. Other columns, and columns
+            with no training values, get no distribution.
         """
         training_field_features = describe_values(name, training, field_type)
         synthetic_field_features = describe_values(name, synthetic, field_type)
@@ -191,7 +193,7 @@ class EvaluationField(BaseModel):
         synthetic_distribution = None
         distribution_distance = None
         distribution_stability = None
-        has_values = training_field_features.count > 0 and synthetic_field_features.count > 0
+        has_values = training_field_features.count > 0
 
         # TODO Synthesizer only, but not making conditional until more new config/control is baked up.
         if field_type == FieldType.NUMERIC and has_values:

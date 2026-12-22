@@ -70,6 +70,7 @@ def report_context(data: EvaluationReportData) -> dict[str, Any]:
         "synthetic_quality_score": _score_context(SQSScore, data.scores.synthetic_quality),
         "data_privacy_score": _score_context(DataPrivacyScore, data.scores.data_privacy),
         "dataset_statistics": data.dataset,
+        "left_out_columns": data.left_out_columns,
         "column_correlation_stability": _metric_context(
             Correlation, metrics.column_correlation_stability, figure=_correlation_figure
         ),
@@ -272,6 +273,7 @@ def _pii_context(pii: PIIReplacement | None, replay: PIIReplayMetric | None) -> 
     ]
     groups = _pii_column_groups(rows, replay_data)
     replay_note = _pii_replay_note(replay)
+    kept = replay.kept_columns if replay is not None else []
     return {
         "replacement_off": not pii.replaced,
         "rows": rows,
@@ -282,7 +284,13 @@ def _pii_context(pii: PIIReplacement | None, replay: PIIReplayMetric | None) -> 
         "mappings": pii.value_mappings,
         "groups": groups,
         "replay_note": replay_note,
-        "headline": _pii_headline(rows, groups, replay_note),
+        "kept_note": (
+            f"PII Replay didn't check {', '.join(kept)}, because {'its' if len(kept) == 1 else 'their'} "
+            "replace setting is false."
+            if kept
+            else None
+        ),
+        "headline": _pii_headline(rows, groups, replay_note, kept),
     }
 
 
@@ -318,22 +326,29 @@ def _pii_replay_note(replay: PIIReplayMetric | None) -> str | None:
     if replay is None:
         return None
     if reason := replay.skipped_reason:
+        if replay.entries:
+            return f"PII detection didn't run, so replay compared whole values: {reason}."
         return f"PII replay was not run: {reason}."
     if replay.enabled is False:
         return "PII replay was turned off with evaluation.pii_replay_enabled."
     return None
 
 
-def _pii_headline(rows: list[dict], groups: list[dict], replay_note: str | None) -> str:
+def _pii_headline(rows: list[dict], groups: list[dict], replay_note: str | None, kept: list[str]) -> str:
     """Return the short summary shown on the collapsed PII card, such as ``9 columns replaced``.
 
     With replacement on, it counts the replaced columns; with replacement off, the columns PII was found in.
+    PII columns kept with ``replace: false`` weren't checked, so they never read as no PII found.
     """
     if rows:
         return f"{len(rows)} column{'' if len(rows) == 1 else 's'} replaced"
     if groups:
         return f"PII in {len(groups)} column{'' if len(groups) == 1 else 's'}, not replaced"
-    return "Replay not run" if replay_note else "No PII found"
+    if replay_note:
+        return "Replay not run"
+    if kept:
+        return f"{len(kept)} PII column{'' if len(kept) == 1 else 's'} kept, not checked"
+    return "No PII found"
 
 
 def _pii_entity(pii_type: str, found: int, replay: dict) -> dict:

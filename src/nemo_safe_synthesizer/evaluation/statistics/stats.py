@@ -18,9 +18,7 @@ from typing import TypeAlias
 
 import numpy as np
 import pandas as pd
-from category_encoders.count import CountEncoder
 from joblib import Parallel, delayed
-from pandas.api.types import is_numeric_dtype
 from scipy.spatial.distance import jensenshannon
 from scipy.stats import pearsonr
 from sklearn.decomposition import PCA
@@ -35,6 +33,8 @@ from dython.nominal import correlation_ratio, theils_u  # noqa
 _DEFAULT_JOB_COUNT = 4
 _DEFAULT_REPLACE_VALUE = 0.0
 UNIQUENESS_THRESHOLD = 0.1
+BLANK_LABEL = "(blank)"
+"""The value every missing value counts as in column distributions, whether it's ``None``, ``NaN`` or ``pd.NA``."""
 
 
 def count_memorized_lines(training_df: pd.DataFrame, synthetic_df: pd.DataFrame) -> int:
@@ -47,55 +47,26 @@ def count_memorized_lines(training_df: pd.DataFrame, synthetic_df: pd.DataFrame)
     Returns:
         Number of rows present in both dataframes after deduplication.
     """
-
-    # Look for cases where col is numeric in one df, object in the other. Attempt to cast to float.
-    def _uptype_object_to_float(
-        l: pd.DataFrame,  # noqa: E741
-        r: pd.DataFrame,  # noqa: E741
-    ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        for col in set(l.columns).intersection(set(r.columns)):
-            if is_numeric_dtype(l[col]) or is_numeric_dtype(r[col]):
-                if not is_numeric_dtype(l[col]) or not is_numeric_dtype(r[col]):
-                    try:
-                        l = l.astype({col: "float"})  # noqa: E741
-                        r = r.astype({col: "float"})  # noqa: E741
-                    except (TypeError, ValueError, OverflowError):
-                        # Keep non-convertible mixed columns in their original dtype.
-                        pass
-        return l, r
-
-    # Convert any numeric fields within a df to 'float' first.
-    def _floatify(df: pd.DataFrame) -> pd.DataFrame:
-        conversions = {}
-        for col in df.columns:
-            if is_numeric_dtype(df[col]):
-                conversions[col] = "float"
-        return df.astype(conversions)
-
-    # If one col in a df is numeric and the corresponding one in the other df is NOT, cast to 'object'.
-    def _objectify(
-        l: pd.DataFrame,  # noqa: E741
-        r: pd.DataFrame,  # noqa: E741
-    ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        conversions = {}
-        for col in l.columns:
-            if col in r.columns:
-                if not is_numeric_dtype(l[col]) or not is_numeric_dtype(r[col]):
-                    conversions[col] = "object"
-        return l.astype(conversions), r.astype(conversions)
-
-    # Do the casts.
-    l, r = _uptype_object_to_float(training_df, synthetic_df)  # noqa: E741
-    l, r = _objectify(_floatify(l), _floatify(r))  # noqa: E741
+    # pandas won't join columns of different kinds, such as an all-blank column that is float64 in a
+    # DataFrame input and object in the synthetic data, or datetimes against their text, so both
+    # copies become object.
+    mixed = {
+        col: "object"
+        for col in training_df.columns.intersection(synthetic_df.columns)
+        if training_df[col].dtype.kind != synthetic_df[col].dtype.kind
+    }
+    training_df, synthetic_df = training_df.astype(mixed), synthetic_df.astype(mixed)
 
     # Do an inner join on the intersection of columns present in both dfs.
-    inner_join = pd.merge(l.drop_duplicates(), r.drop_duplicates())
+    inner_join = pd.merge(training_df.drop_duplicates(), synthetic_df.drop_duplicates())
 
     return len(inner_join)
 
 
 def get_categorical_field_distribution(field: pd.Series) -> DistributionDict:
     """Compute the normalized value-count distribution of a categorical column.
+
+    Every missing value counts as ``BLANK_LABEL``, so the share of blanks is compared too.
 
     Args:
         field: Column series to analyze.
@@ -105,8 +76,9 @@ def get_categorical_field_distribution(field: pd.Series) -> DistributionDict:
     """
     distribution = {}
     if len(field) > 0:
-        for v in field:
-            distribution[str(v)] = distribution.get(str(v), 0) + 1
+        for v, missing in zip(field, field.isna()):
+            label = BLANK_LABEL if missing else str(v)
+            distribution[label] = distribution.get(label, 0) + 1
         series_len = float(len(field))
         for k in distribution.keys():
             distribution[k] = distribution[k] * 100 / series_len
@@ -158,6 +130,9 @@ def get_numeric_distribution_bins(training: pd.Series, synthetic: pd.Series) -> 
 def get_numeric_field_distribution(field: pd.Series, bins: np.ndarray | pd.IntervalIndex | int) -> DistributionDict:
     """Compute the normalized distribution of a numeric column cut into bins.
 
+    Missing values count in a bin of their own, ``BLANK_LABEL``, as they do in categorical
+    distributions, so the share of blanks is compared too.
+
     Args:
         field: Numeric column series.
         bins: Bin edges (typically from ``get_numeric_distribution_bins``).
@@ -167,6 +142,9 @@ def get_numeric_field_distribution(field: pd.Series, bins: np.ndarray | pd.Inter
     """
     binned_data = pd.cut(field, bins, include_lowest=True)  # ty: ignore[no-matching-overload]
     distribution = {}
+    blanks = int(field.isna().sum())
+    if blanks:
+        distribution[BLANK_LABEL] = blanks
     for d in binned_data:
         if str(d) != "nan":
             distribution[str(d)] = distribution.get(str(d), 0) + 1
@@ -277,7 +255,7 @@ def calculate_theils_u(x: pd.Series, y: pd.Series) -> float:
 
 def calculate_correlation(
     df: pd.DataFrame,
-    nominal_columns: list[str] | None = None,
+    nominal_columns: list[str],
     job_count: int = _DEFAULT_JOB_COUNT,
     opt: bool = False,
 ) -> pd.DataFrame:
@@ -289,7 +267,8 @@ def calculate_correlation(
 
     Args:
         df: Input dataframe.
-        nominal_columns: Columns to treat as categorical.
+        nominal_columns: Columns the dataset profile marks categorical; every other column of
+            ``df`` must hold numbers.
         job_count: Number of parallel jobs for pairwise computations.
         opt: If ``True``, globally replace NaNs with ``0`` for speed
             (slightly less accurate).
@@ -298,17 +277,13 @@ def calculate_correlation(
         Square correlation dataframe indexed and columned by ``df.columns``.
     """
     # PLAT-1131 Ensure that all nominal columns are present in df.
-    if nominal_columns is not None:
-        _df_cols = df.columns
-        nominal_columns = [col for col in nominal_columns if col in _df_cols]
+    nominal_columns = [col for col in nominal_columns if col in df.columns]
     # If opt is True, then go the faster (just not quite as accurate) route of global replace missing with 0
     if opt:
         df.replace([np.inf, -np.inf], np.nan, inplace=True)
         df.fillna(_DEFAULT_REPLACE_VALUE, inplace=True)
 
     columns = df.columns
-    if nominal_columns is None:
-        nominal_columns = list()
 
     df_cp = df.copy()
     # Replace NaNs with NaN proxy only for nominal columns. This helps with more consistency in FCS regardless of the generated row counts.
@@ -326,15 +301,10 @@ def calculate_correlation(
         if df_cp[c].nunique() == 1:
             single_value_columns.append(c)
         elif c not in nominal_columns:
-            if df_cp[c].dtype == "object":
-                nominal_columns.append(c)
-            else:
-                numeric_columns.append(c)
+            numeric_columns.append(c)
 
         column_to_index[c] = i
 
-    # Replace NaNs with NaN proxy one more time since the nominal column might have updated.
-    df_cp[nominal_columns] = df_cp[nominal_columns].fillna(f"safe-synthesizer-{uuid.uuid4().hex}")
     nominal = [x for x in nominal_columns if x not in single_value_columns]
     df_rows = df_cp.shape[0]
     high_unique_nominal = []
@@ -461,79 +431,6 @@ def calculate_correlation(
     corr_final.fillna(value=np.nan, inplace=True)
 
     return corr_final
-
-
-def normalize_dataset(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize a dataframe for PCA: fill missing values, encode categoricals, and standardize.
-
-    Args:
-        df: Raw dataframe to prepare.
-
-    Returns:
-        Standardized dataframe (mean 0, std 1) with all columns numeric.
-    """
-    df_cp = df.copy()
-    # Divide the dataframe into numeric and categorical
-    nominal_columns = list(df_cp.select_dtypes(include=["object", "category", "boolean"]).columns)
-    int64_dtypes = df_cp.columns[df_cp.dtypes == pd.Int64Dtype()]
-    # Convert pandas boolean dtype columns to object to replace possible NaNs with "Missing" values:
-    boolean_dtypes = df_cp[nominal_columns].columns[
-        df_cp[nominal_columns].dtypes.apply(lambda x: isinstance(x, pd.BooleanDtype))
-    ]
-    df_cp[boolean_dtypes] = df_cp[boolean_dtypes].astype("object")
-    numeric_columns = []
-    for c in df_cp.columns:
-        if c not in nominal_columns:
-            numeric_columns.append(c)
-    df_cat = df_cp.reindex(columns=nominal_columns)
-    df_num = df_cp.reindex(columns=numeric_columns)
-    df_cat_labels = pd.DataFrame()
-    # Fill missing values and encode categorical columns by the frequency of each value
-    if len(numeric_columns) > 0:
-        if len(int64_dtypes) > 0:
-            # pd.Int64Dtype only accepts integers, hence convert any float median to an integer.
-            df_num[int64_dtypes] = df_num[int64_dtypes].fillna(df_num[int64_dtypes].median().astype(int))
-
-        df_num = df_num.fillna(df_num.median())
-
-    if len(nominal_columns) > 0:
-        df_cat = df_cat.fillna("Missing")
-        encoder = CountEncoder()
-        df_cat_labels = pd.DataFrame(encoder.fit_transform(df_cat))
-
-    # Merge numeric and categorical back into one dataframe
-    if len(nominal_columns) == 0:
-        new_df = df_num
-    elif len(numeric_columns) == 0:
-        new_df = df_cat_labels
-    else:
-        new_df = pd.concat([df_num, df_cat_labels], axis=1, sort=False)
-
-    # Finally, standardize all values
-    all_columns = nominal_columns + numeric_columns
-    new_df = pd.DataFrame(StandardScaler().fit_transform(new_df), columns=all_columns)
-
-    return new_df
-
-
-def compute_pca(df: pd.DataFrame, n_components: int = 2) -> pd.DataFrame:
-    """Run PCA on a single dataframe after normalization.
-
-    Args:
-        df: Dataframe to decompose.
-        n_components: Number of principal components to keep.
-
-    Returns:
-        Dataframe with columns ``pc1``, ``pc2``, etc.
-    """
-    seed = 444
-    df_ = df.replace([np.inf, -np.inf], np.nan, inplace=False).dropna(axis="columns", how="all")
-
-    df_norm = normalize_dataset(df_)
-    pca = PCA(n_components=n_components, random_state=seed)
-    projected = pca.fit_transform(df_norm)
-    columns = [f"pc{i + 1}" for i in range(n_components)]
-    return pd.DataFrame(data=projected, columns=columns)
 
 
 def compute_joined_pcas(

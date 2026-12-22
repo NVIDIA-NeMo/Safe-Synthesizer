@@ -42,26 +42,25 @@ def _frame(points: int = 200, seed: int = 0) -> pd.DataFrame:
 def test_select_value_columns_keeps_explicit_order_and_drops_duplicates():
     frame = _frame()
 
-    columns, error, excluded = select_value_columns(
+    columns, error = select_value_columns(
         _datasets(frame, frame.copy()), ["zeta", "alpha", "zeta"], "time", "group", "test"
     )
 
     assert columns == ["zeta", "alpha"]
     assert error is None
-    assert excluded == []
 
 
 def test_select_value_columns_reports_invalid_explicit_columns_with_label():
     frame = _frame()
 
-    columns, error, _ = select_value_columns(
+    columns, error = select_value_columns(
         _datasets(frame, frame.copy()), ["missing", "group"], "time", "group", "rolling stats"
     )
 
     assert columns == []
     assert error is not None
     assert error.startswith("Invalid rolling stats value columns: ")
-    assert "'missing' is missing from training and synthetic data" in error
+    assert "'missing' is missing from training data" in error
     assert "'group' is used for timestamp or sequence grouping" in error
 
 
@@ -69,7 +68,7 @@ def test_select_value_columns_excludes_timestamp_group_and_pseudo_group_columns(
     frame = _frame()
     frame[PSEUDO_GROUP_COLUMN] = frame["count"]
 
-    columns, error, _ = select_value_columns(_datasets(frame, frame.copy()), None, "time", "group", "test")
+    columns, error = select_value_columns(_datasets(frame, frame.copy()), None, "time", "group", "test")
 
     assert error is None
     assert columns == ["alpha", "count", "zeta"]
@@ -80,11 +79,10 @@ def test_select_value_columns_keeps_training_numeric_column_that_collapsed_in_sy
     synthetic_df = training_df.copy()
     synthetic_df["count"] = 0
 
-    columns, error, excluded = select_value_columns(_datasets(training_df, synthetic_df), None, "time", "group", "test")
+    columns, error = select_value_columns(_datasets(training_df, synthetic_df), None, "time", "group", "test")
 
     assert error is None
     assert "count" in columns
-    assert excluded == []
 
 
 def test_resolve_group_column_treats_missing_pseudo_group_as_global():
@@ -101,7 +99,7 @@ def test_resolve_group_column_reports_missing_configured_column():
     group_column, error = resolve_group_column(_datasets(frame, frame.copy()), config)
 
     assert group_column is None
-    assert error == "Configured group column 'sequence' is missing from a dataset."
+    assert error == "Configured group column 'sequence' is missing from the training data."
 
 
 def test_resolve_group_column_without_config_is_global():
@@ -124,13 +122,6 @@ def test_shared_groups_sample_is_seeded_sorted_and_reports_one_sided_groups():
     assert only_training == ["X"]
     assert only_synthetic == ["Y"]
     assert shared_count == 6
-
-
-def test_shared_groups_is_empty_when_a_dataset_lacks_the_group_column():
-    training = pd.DataFrame({"group": list("AB")})
-    synthetic = pd.DataFrame({"other": list("AB")})
-
-    assert shared_groups(training, synthetic, "group", 3, seed=5) == ([], [], [], 0)
 
 
 def test_shared_groups_without_group_column_is_one_global_sequence():
@@ -165,8 +156,8 @@ def test_select_value_columns_can_leave_out_categorical_number_columns():
     frame["flag"] = np.resize([0, 1], len(frame))
     datasets = _datasets(frame, frame.copy())
 
-    columns, _, _ = select_value_columns(datasets, None, "time", "group", "test")
-    without_categorical, _, _ = select_value_columns(datasets, None, "time", "group", "test", include_categorical=False)
+    columns, _ = select_value_columns(datasets, None, "time", "group", "test")
+    without_categorical, _ = select_value_columns(datasets, None, "time", "group", "test", include_categorical=False)
 
     assert "flag" in columns
     assert "flag" not in without_categorical

@@ -183,7 +183,7 @@ display(Markdown(f"```yaml\n{SETTINGS_PATH.read_text().rstrip()}\n```"))
 #   pattern: null
 #   categorical: false
 #   replace: false   # was true
-#   evaluate_quality: false   # changes in #867
+#   evaluate_quality: true
 #   depends_on: []
 # ```
 #

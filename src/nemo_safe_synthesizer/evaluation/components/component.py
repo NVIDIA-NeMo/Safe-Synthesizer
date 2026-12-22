@@ -28,6 +28,13 @@ class Component(ABC, BaseModel):
     score: EvaluationScore = Field(
         default=EvaluationScore(), description="The computed EvaluationScore for this component."
     )
+    scored_columns: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns a quality metric scored, in training column order: empty when it has no score, and for "
+            "metrics that don't score columns one by one, such as the privacy metrics."
+        ),
+    )
 
     @staticmethod
     def from_evaluation_datasets(

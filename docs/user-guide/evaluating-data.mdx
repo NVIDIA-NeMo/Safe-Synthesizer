@@ -83,6 +83,38 @@ map is intentionally neither logged nor persisted.
 For out-of-memory errors during evaluation, see
 [Troubleshooting &gt; OOM During Evaluation](/user-guide/troubleshooting#out-of-memory-during-evaluation).
 
+### Which Columns Are Scored
+
+Each column has a value type, an entity type, and a categorical flag. The value type is integer, decimal, date and time, text, or empty. The entity type says what the column holds, for example `first_name`, `state`, `free_text`, or `other`. The same settings apply to the training and synthetic data. You can set any of them in `data.columns`.
+
+- Categorical: the column has few distinct values for its size. With n non-blank values, that means at most √n distinct values, with at most ∛n of them appearing only once. Blanks don't count, so a mostly blank column whose few values are all different isn't categorical. Columns whose entity type is gender, ethnic background, state, or country always are. A column stored as pandas `category` in the input is categorical too, unless it's replaced. Otherwise, replaced columns, unique identifiers, free text, and empty columns never are. The time-series timestamp column never is. Generation uses only values seen in training, and the metrics compare how often each value appears.
+- Numeric: other whole-number and decimal columns. The metrics compare histograms.
+- Text: text columns that aren't categorical, for example notes, names, cities, and ZIP codes. The text metrics check that synthetic values look like the training values. They don't check that each value is real.
+
+A column's `evaluate_quality` flag says whether the quality metrics score it. Unless you set it in `data.columns`, it is false for:
+
+- empty columns, and JSON columns that aren't categorical;
+- identifier-like columns, which hold IDs, phone numbers, national IDs, card numbers, API keys, IP addresses, or dates of birth;
+- date and time columns that aren't categorical.
+
+It is true for every other column. Replaced columns are scored too. Set `evaluate_quality: false` on a column to leave it out.
+
+The table shows which columns each metric scores. The first six are quality metrics. They score only columns whose `evaluate_quality` is true.
+
+| Metric | Scores |
+| :- | :- |
+| Column Distribution Stability | Categorical columns, by each value's share. Other integer and decimal columns, by histogram. |
+| Column Correlation Stability | Categorical, integer, and decimal columns |
+| Deep Structure Stability | Categorical, integer, and decimal columns |
+| Text Structure Similarity | Text columns that aren't categorical |
+| Text Semantic Similarity | Text columns that aren't categorical, when there is a holdout |
+| Autocorrelation Similarity (time series) | Integer and decimal columns, or the columns you list in `evaluation.time_series.autocorrelation.value_columns`. Never the timestamp or group column. |
+| Membership Inference Protection | Every column except those in `evaluation.mia_excluded_columns` |
+| Attribute Inference Protection | Every column, identifiers included |
+| PII Replay | Every PII column except those with `replace: false`. Free text where PII detection found PII. |
+
+The report's Training Data table lists every column. For each one, it shows the value type, entity type, categorical flag, and the quality metrics that scored it. When no metric scored a column, it gives the reason. When the data has more columns than `evaluation.sqs_report_columns`, the report samples that many. The columns left out skip the table and the quality metrics, and are named below it.
+
 ### Minimum Data Requirements
 
 Several evaluation metrics have minimum data requirements:
@@ -106,8 +138,9 @@ Common reasons a metric shows `UNAVAILABLE`:
   `Correlation` apply only to numeric and categorical columns; `TextSemanticSimilarity`
   and `TextStructureSimilarity` apply only to text columns. A dataset with no
   text columns will show `UNAVAILABLE` for text metrics, and vice versa. This is
-  by design. See [Which Columns Are Scored](/product-overview/evaluation#which-columns-are-scored)
-  for how each column's type is decided.
+  by design. See [Which Columns Are Scored](#which-columns-are-scored)
+  for how each column's type is decided and which columns each metric scores. The report's Training
+  Data table gives the reason for each column that no quality metric scored.
 - No holdout split -- `TextSemanticSimilarity` and `MembershipInferenceProtection`
   both require a held-out test set. If `data.holdout` is `0` (no holdout), these
   metrics are skipped and marked `UNAVAILABLE`.

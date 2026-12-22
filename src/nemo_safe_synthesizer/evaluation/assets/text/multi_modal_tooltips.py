@@ -16,8 +16,8 @@ tooltips = {
         The SQS (Synthetic Quality Score) is a measure of how well the synthetic data matches the input data. A higher SQS indicates a better match.
         SQS is comprised of five metrics. Column Correlation Stability, Deep Structure Stability, and Column Distribution Stability are calculated and
         then averaged for any numeric and categorical columns in the datasets. Text Structure Similarity and Text Semantic Similarity are calculated and
-        then averaged for any free text columns in the datasets. Finally, to calculate the overall SQS, a weighted average of the numeric and
-        categorical metrics and the text metrics is taken based on the number of numeric, categorical, and free text columns in the datasets.
+        then averaged for any text columns that aren't categorical, such as notes, names, cities and ZIP codes. Finally, to calculate the overall SQS,
+        a weighted average of the numeric and categorical metrics and the text metrics is taken based on the number of columns each part scored.
         If there are no columns of the required type, the metrics will show up as N/A.
     """,
     "training_columns_info": """
@@ -48,13 +48,14 @@ tooltips = {
         Numeric bin edges are rounded, and categories with fewer than 5 training records are grouped into "Other".
     """,
     "text_structure_similarity_info": """
-        Text Structure Similarity is a measure of how well the synthetic data matches the training data in terms of the structure of the text for any free text columns that are present,
+        Text Structure Similarity is a measure of how well the synthetic data matches the training data in terms of the structure of the text for any text columns that aren't categorical,
         including character/word/sentence counts. A higher similarity indicates a better match.
     """,
     "text_semantic_similarity_info": """
-        Text Semantic Similarity measures how well free text columns in the synthetic data capture the meaning of the original text,
+        Text Semantic Similarity measures how well text columns that aren't categorical in the synthetic data capture the meaning of the original text,
         while penalizing memorization. A higher score is better. The text semantic similarity is based on cosine similarities of sentence embeddings,
         and is higher with higher similarity between the synthetic and test data, penalized for memorization by the similarity between the synthetic and training data being too high.
+        It needs a holdout, so a run without one has no Text Semantic Similarity score.
     """,
     "autocorrelation_similarity_info": """
         Autocorrelation Similarity checks whether synthetic sequences move over time like the training sequences: whether values carry over from one step to the next,

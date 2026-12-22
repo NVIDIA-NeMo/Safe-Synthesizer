@@ -36,7 +36,6 @@ from ...observability import get_logger
 from .time_series_common import (
     FigureSpec,
     TimeSeriesComponent,
-    excluded_columns_note,
     group_frame,
     group_sort_key,
     resolve_group_column,
@@ -302,7 +301,7 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
             return WindowGroupMIA._build_unavailable(group_error, {})
 
         # Flags and small codes repeat across sequences, so a close match on them says little about copying.
-        columns, column_error, excluded_columns = select_value_columns(
+        columns, column_error = select_value_columns(
             datasets,
             cfg.value_columns,
             timestamp_column,
@@ -313,9 +312,7 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
         if column_error is not None:
             return WindowGroupMIA._build_unavailable(column_error, {})
         if not columns:
-            return WindowGroupMIA._build_unavailable(
-                "No shared numeric value columns.", {"excluded_columns": excluded_columns}
-            )
+            return WindowGroupMIA._build_unavailable("No numeric value columns.", {})
         if cfg.value_columns is None and len(columns) > cfg.max_columns:
             columns = sorted(random.Random(_SAMPLING_SEED).sample(columns, k=cfg.max_columns))
 
@@ -333,7 +330,6 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
         synthetic_windows = WindowGroupMIA._build_windows(synthetic, window, 1, WINDOW_GROUP_MIA_MAX_SYNTHETIC_WINDOWS)
         details: dict[str, Any] = {
             "columns": columns,
-            "excluded_columns": excluded_columns,
             "window_size": window,
             "counts": WindowGroupMIA._count_windows(training_windows, synthetic_windows, holdout_windows),
         }
@@ -379,7 +375,6 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
         exact_loss = flags.exact_copy_loss(max(details["exact_copy_rate"] - holdout_exact_rate, 0.0))
         protection = flags.protection(max(debiased_loss, exact_loss))
         score = EvaluationScore.finalize_grade(raw_score=protection, score=10.0 * protection, is_privacy=True)
-        score.notes = excluded_columns_note(excluded_columns)
 
         details.update(
             {
@@ -401,9 +396,8 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
 
     @staticmethod
     def _build_unavailable(reason: str, details: dict[str, Any]) -> WindowGroupMIA:
-        """Return a component without a score, noting ``reason`` and any numeric columns left out."""
-        notes = [reason, excluded_columns_note(details.get("excluded_columns", []))]
-        return WindowGroupMIA(score=EvaluationScore(notes=" ".join(note for note in notes if note)), details=details)
+        """Return a component without a score, noting ``reason``."""
+        return WindowGroupMIA(score=EvaluationScore(notes=reason), details=details)
 
     @staticmethod
     def _get_holdout_sequences(
@@ -421,9 +415,6 @@ class WindowGroupMIA(TimeSeriesComponent[WindowMembershipInferenceMetric]):
         holdout = datasets.test
         if holdout is None or holdout.empty:
             return None, "No holdout data is available."
-        missing = [column for column in [group_column, *columns] if column not in holdout]
-        if missing:
-            return None, "The holdout data is missing columns: " + ", ".join(repr(column) for column in missing) + "."
         return WindowGroupMIA._get_sequences(holdout, columns, group_column, timestamp_column), None
 
     @staticmethod

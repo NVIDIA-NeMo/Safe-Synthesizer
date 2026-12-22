@@ -56,6 +56,13 @@ class EvaluationDatasets(BaseModel):
     evaluation_fields: list[EvaluationField] = Field(
         default=list(), description="Per-column evaluation metadata and distribution scores."
     )
+    left_out_columns: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Training columns left out of the sampled column table and standard quality metrics, in training "
+            "order: those not picked when columns were sampled down to evaluation.sqs_report_columns."
+        ),
+    )
 
     # DataFrame fields make pydantic... le sad panda
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -81,7 +88,7 @@ class EvaluationDatasets(BaseModel):
         return self.get_columns_of_type({FieldType.CATEGORICAL})
 
     def get_text_columns(self) -> list[str]:
-        """Return the columns of field type ``TEXT``, which the text metrics score."""
+        """Return the TEXT columns that aren't categorical, which the text metrics score."""
         return self.get_columns_of_type({FieldType.TEXT})
 
     @model_validator(mode="after")
@@ -134,8 +141,9 @@ class EvaluationDatasets(BaseModel):
         test: pd.DataFrame | None = None,
         target_column_count: int = DEFAULT_SQS_REPORT_COLUMNS,
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None]:
-        """Reduce dataframes to shared columns, optionally subsampling columns.
+        """Sample the training columns down to ``target_column_count``, and keep the same columns in every frame.
 
+        The synthetic and test frames hold every training column, as ``from_dataframes`` gives them.
         A fixed random seed ensures reproducible column selection across evaluation components.
 
         Args:
@@ -147,44 +155,22 @@ class EvaluationDatasets(BaseModel):
         Returns:
             Tuple of (training, synthetic, test) dataframes restricted to the
             selected column set.
-
-        Raises:
-            ValueError: If training and synthetic share no columns.
         """
-        # Check and subsample columns. Columns keep the training order: set order follows string hashes, which
-        # change between processes, and attribute inference picks its quasi-identifiers by column order.
-        synthetic_columns = set(synthetic.columns)
-        shared_columns = [col for col in training.columns if col in synthetic_columns]
-        if len(shared_columns) == 0:
-            raise ValueError(
-                "Training and Synthetic dataframes contain no columns in common. Please check dataframes for mismatch."
-            )
-        if target_column_count < len(shared_columns):
-            logger.info(f"Found {len(shared_columns)} shared columns. Sampling down to {target_column_count} columns.")
+        # Columns keep the training order: set order follows string hashes, which change between processes, and
+        # attribute inference picks its quasi-identifiers by column order.
+        selected_columns = list(training.columns)
+        if target_column_count < len(selected_columns):
+            logger.info(f"Found {len(selected_columns)} columns. Sampling down to {target_column_count} columns.")
             # Use a fixed seed for reproducibility. In particular, we want to sample the
             # same columns for correlation and everything else.
             r = random.Random()
             r.seed(2112)
-            col_set = set(r.sample(shared_columns, k=target_column_count))
+            col_set = set(r.sample(selected_columns, k=target_column_count))
             selected_columns = [col for col in training.columns if col in col_set]
-        else:
-            # Even without sampling, we only want to use shared columns.
-            selected_columns = shared_columns
-        training = training.reindex(columns=selected_columns)
-        synthetic = synthetic.reindex(columns=selected_columns)
-
-        # Check and subsample test columns, or split out a test set if not provided.
+        training = training[selected_columns]
+        synthetic = synthetic[selected_columns]
         if test is not None and not test.empty:
-            # The test split keeps the training split's columns, which are already sampled, in their order.
-            test_columns = set(test.columns)
-            test_shared_columns = [col for col in training.columns if col in test_columns]
-            if len(test_shared_columns) == 0:
-                raise ValueError(
-                    "Test dataframe has no columns in common with Training and Synthetic dataframes. Please check dataframes for mismatch."
-                )
-            else:
-                test = test.reindex(columns=test_shared_columns)
-
+            test = test[selected_columns]
         return training, synthetic, test
 
     @staticmethod
@@ -223,7 +209,8 @@ class EvaluationDatasets(BaseModel):
 
         Args:
             training: Training dataframe.
-            synthetic: Synthetic dataframe.
+            synthetic: Synthetic dataframe. A training column it lacks is scored as all blank, as in
+                generated data whose records leave the column out.
             test: Optional holdout dataframe for text-similarity and privacy metrics.
             column_statistics: Per-column PII entity metadata.
             rows: Target row count for subsampling.
@@ -234,13 +221,23 @@ class EvaluationDatasets(BaseModel):
 
         Returns:
             A fully initialized ``EvaluationDatasets``.
+
+        Raises:
+            ValueError: If a frame is empty, or the training and synthetic data share no column.
         """
         # Spot check df's before doing anything.
         EvaluationDatasets.check_dataframe(training, "Training")
         EvaluationDatasets.check_dataframe(synthetic, "Synthetic")
+        if training.columns.intersection(synthetic.columns).empty:
+            raise ValueError("The training and synthetic data have no columns in common.")
+        synthetic = with_training_columns(synthetic, training)
+        test = None if test is None else with_training_columns(test, training)
         # Sample while we have config params in hand.
+        left_out_columns: list[str] = []
         if enable_sampling:
+            all_training_columns = list(training.columns)
             training, synthetic, test = EvaluationDatasets.subsample_columns(training, synthetic, test, cols)
+            left_out_columns = [str(column) for column in all_training_columns if column not in training.columns]
             training, synthetic = EvaluationDatasets.subsample_rows(training, synthetic, rows)
 
         return EvaluationDatasets(
@@ -249,4 +246,24 @@ class EvaluationDatasets(BaseModel):
             test=test,
             column_statistics=column_statistics,
             dataset_profile=dataset_profile,
+            left_out_columns=left_out_columns,
         )
+
+
+def with_training_columns(frame: pd.DataFrame, training: pd.DataFrame) -> pd.DataFrame:
+    """Return ``frame`` with every training column first, in training order, and its other columns after them.
+
+    A training column ``frame`` lacks is all blank, in the training column's dtype, as generated data
+    holds a column its records leave out. Generated data already holds every training column, so a
+    column is missing only from frames a caller passes to evaluation directly. Other columns, such
+    as a timestamp column time-series training added, are kept.
+    """
+    blanks = {
+        name: pd.Series(index=frame.index, dtype=training[name].dtype)
+        for name in training.columns
+        if name not in frame.columns
+    }
+    if blanks:
+        frame = pd.concat([frame, pd.DataFrame(blanks, index=frame.index)], axis=1)
+    others = [name for name in frame.columns if name not in training.columns]
+    return frame[[*training.columns, *others]]

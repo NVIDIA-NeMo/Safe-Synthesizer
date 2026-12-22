@@ -1,7 +1,8 @@
 {% from "jinja/components/score_gauge.j2" import score_ring %}
 {% from "jinja/components/icon.j2" import icon %}
 
-{% macro metric_card(id, name, score, description, tooltip, expandable=true) -%}
+{#- note: why the metric has no score, such as a missing holdout; shown under the description. -#}
+{% macro metric_card(id, name, score, description, tooltip, expandable=true, note=none) -%}
 <article class="metric-card{% if expandable %} metric-card--expandable{% endif %}" id="{{ id }}" data-metric-card>
     <div class="metric-card-summary">
         {% if expandable %}
@@ -22,6 +23,9 @@
                 {% endif %}
             </span>
             <span class="metric-card-description">{{ description }}</span>
+            {% if note %}
+            <span class="metric-card-description metric-card-note">{{ note }}</span>
+            {% endif %}
         </span>
         {{ score_ring(score, size="sm") }}
     </div>

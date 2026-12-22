@@ -19,7 +19,7 @@ from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity impo
 from nemo_safe_synthesizer.evaluation.components.data_privacy_score import DataPrivacyScore
 from nemo_safe_synthesizer.evaluation.components.membership_inference_protection import MembershipInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay, PIIReplayData
-from nemo_safe_synthesizer.evaluation.components.text_semantic_similarity import TextSemanticSimilarity
+from nemo_safe_synthesizer.evaluation.components.text_semantic_similarity import NO_HOLDOUT_NOTE, TextSemanticSimilarity
 from nemo_safe_synthesizer.evaluation.components.window_group_mia import WindowGroupMIA
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import EvaluationScore, Grade, PrivacyGrade
 from nemo_safe_synthesizer.evaluation.render import _get_template, render_report
@@ -502,6 +502,25 @@ def test_pii_card_lists_detected_columns_as_not_replaced_when_replacement_was_of
     assert "PII replacement was off, so the model was trained on the original values" in html
 
 
+def test_text_semantic_card_says_it_needs_a_holdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without a holdout the real metric stops before loading its embedding model, so the stub isn't needed.
+    monkeypatch.setattr(multimodal_report_module, "TextSemanticSimilarity", TextSemanticSimilarity)
+    # Cities with too many distinct values to be categorical go to the text metrics.
+    frame = pd.DataFrame({"city": [f"Springfield {i}" for i in range(100)], "age": range(100)})
+    config = SafeSynthesizerParameters(
+        evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_enabled=False)
+    )
+
+    report = profiled_report(frame, frame.copy(), config=config)
+
+    semantic = next(item for item in report.components if isinstance(item, TextSemanticSimilarity))
+    assert semantic.score.score is None
+    assert semantic.score.notes == NO_HOLDOUT_NOTE
+    output = render_report(report)
+    assert output is not None
+    assert NO_HOLDOUT_NOTE.replace("'", "&#39;") in output
+
+
 def test_pii_card_says_why_replay_was_not_run() -> None:
     report = _replacement_off_report(None, PIIReplay(skipped_reason="PII could not be detected (no GPU)"))
 
@@ -514,6 +533,29 @@ def test_pii_card_says_why_replay_was_not_run() -> None:
     assert "No PII was found" not in html
 
 
+def test_pii_card_keeps_the_detection_failure_when_replay_compares_whole_values(
+    fixture_training_df, fixture_synthetic_df
+) -> None:
+    config = SafeSynthesizerParameters(
+        replace_pii=None, evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False)
+    )
+    # The profile classifies email as PII, so replay compares its whole values without detection.
+    emails = [f"user{i}@example.com" for i in range(len(fixture_training_df))]
+
+    report = profiled_report(
+        training=fixture_training_df.assign(email=emails),
+        synthetic=fixture_synthetic_df.assign(email=emails[: len(fixture_synthetic_df)]),
+        config=config,
+        pii_replay_skipped_reason="PII could not be detected (no GPU)",
+    )
+
+    pii = _context(report)["pii_replacement"]
+    assert pii["groups"]
+    assert pii["replay_note"] == (
+        "PII detection didn't run, so replay compared whole values: PII could not be detected (no GPU)."
+    )
+
+
 def test_pii_card_says_no_pii_was_found_when_detection_found_none() -> None:
     report = _replacement_off_report({}, PIIReplay())
 
@@ -521,6 +563,16 @@ def test_pii_card_says_no_pii_was_found_when_detection_found_none() -> None:
 
     assert _context(report)["pii_replacement"]["headline"] == "No PII found"
     assert "No PII was found in the training data." in html
+
+
+def test_pii_card_names_kept_pii_columns_instead_of_saying_no_pii_was_found() -> None:
+    report = _replacement_off_report({}, PIIReplay(kept_columns=["doctor", "account_id"]))
+
+    html = _render_pii_card(report)
+
+    assert _context(report)["pii_replacement"]["headline"] == "2 PII columns kept, not checked"
+    assert "PII Replay didn't check doctor, account_id, because their replace setting is false." in html
+    assert "No PII was found" not in html
 
 
 def test_no_pii_card_without_replacement_detection_or_a_skip_reason() -> None:

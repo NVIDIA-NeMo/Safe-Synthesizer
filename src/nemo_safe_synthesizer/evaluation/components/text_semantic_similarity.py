@@ -24,7 +24,6 @@ from ...evaluation.constants import (
     MIN_RECORDS_FOR_TEXT_METRICS_WITHOUT_WARNING,
 )
 from ...evaluation.data_model.evaluation_datasets import EvaluationDatasets
-from ...evaluation.data_model.evaluation_field import FieldType
 from ...evaluation.data_model.evaluation_score import EvaluationScore
 from ...evaluation.statistics import stats
 from ...observability import get_logger
@@ -54,6 +53,10 @@ def _suppress_ks_exact_fallback() -> Iterator[None]:
             category=RuntimeWarning,
         )
         yield
+
+
+NO_HOLDOUT_NOTE = "Needs a holdout to compare the synthetic text with, and this run has none."
+"""Why Text Semantic Similarity has no score when the run has no holdout."""
 
 
 class TextSemanticSimilarityDatum(BaseModel):
@@ -97,24 +100,22 @@ class TextSemanticSimilarity(Component):
     ) -> TextSemanticSimilarity:
         """Compute text semantic similarity across all text columns.
 
-        ``sentence_model`` loads the model the columns are embedded with; it is called once.
+        ``sentence_model`` loads the model the columns are embedded with; it is called once. The
+        score compares the synthetic values with holdout values, so without a holdout it is
+        unavailable, and its notes say why.
         """
+        if not evaluation_datasets.get_text_columns():
+            return TextSemanticSimilarity(score=EvaluationScore())
         sentence_model = functools.cache(sentence_model)
         if evaluation_datasets.test is None or evaluation_datasets.test.empty:
-            return TextSemanticSimilarity(
-                score=EvaluationScore(
-                    notes="Unable to calculate Text Semantic Similarity. No holdout test dataframe provided."
-                )
-            )
+            return TextSemanticSimilarity(score=EvaluationScore(notes=NO_HOLDOUT_NOTE))
 
         nrows = min(
             len(evaluation_datasets.training), len(evaluation_datasets.synthetic)
         )  # MIN_RECORDS_FOR_TEXT_AND_PRIVACY_METRICS ?
 
         text_semantic_similarity_dict = dict()
-        text_fields = [
-            f.name for f in evaluation_datasets.evaluation_fields if f.training_field_features.type == FieldType.TEXT
-        ]
+        text_fields = evaluation_datasets.get_text_columns()
 
         for field in text_fields:
             training = evaluation_datasets.training[field]
@@ -219,6 +220,11 @@ class TextSemanticSimilarity(Component):
             score = score_numerator / score_denominator
             return TextSemanticSimilarity(
                 score=EvaluationScore.finalize_grade(score, score),
+                scored_columns=[
+                    str(field)
+                    for field, datum in text_semantic_similarity_dict.items()
+                    if datum.text_semantic_similarity.score is not None
+                ],
                 text_semantic_similarity_dict=text_semantic_similarity_dict,
             )
 

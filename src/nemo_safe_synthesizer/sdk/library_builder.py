@@ -738,8 +738,9 @@ class SafeSynthesizer(ConfigBuilder):
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
 
-        Scans every column whose entity type PII replacement can replace, whatever its ``replace`` setting,
-        using the entity types resolved before holdout, so no LLM runs. The training data is unchanged. A
+        Scans every column whose entity type PII replacement can replace, except columns with
+        ``replace: false``, which PII replay skips, using the entity types resolved before holdout, so
+        no LLM runs. The training data is unchanged. A
         failure only skips PII replay: the run continues with a warning, and the report says why.
         """
         from ..config.replace_pii import ReplacePiiConfig
@@ -752,7 +753,7 @@ class SafeSynthesizer(ConfigBuilder):
             settings = self._nss_config.data.columns
             if not settings or any(column.entity_type == AUTO_STR for column in settings.values()):
                 raise ParameterError("the columns' entity types were not resolved")
-            plan = replacement_plan(settings, every_pii_column=True)
+            plan = replacement_plan(settings, include_auto=True)
             result = TabularPiiReplacer(
                 ReplacePiiConfig(), plan=plan, dataset_profile=self._profile, data_config=self._nss_config.data
             ).detect(training_df)

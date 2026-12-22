@@ -30,7 +30,6 @@ _EXACT_MATCH = ClosestMatch(
 _DETAILS = WindowMembershipInferenceDetails(
     evaluation_mode=WindowEvaluationMode.FULL,
     columns=["temperature", "pressure"],
-    excluded_columns=[],
     window_size=2,
     counts=None,
     exact_copy_rate=1 / 3,

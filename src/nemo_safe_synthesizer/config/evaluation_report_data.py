@@ -220,6 +220,9 @@ class PIIReplayMetric(Metric):
     synthetic_total_records: int = Field(description="Synthetic rows checked.")
     entries: list[PIIReplayEntry] = Field(description="Replay counts per column and PII type.")
     skipped_reason: str | None = Field(description="Why PII replay did not run in full, or null.")
+    kept_columns: list[str] = Field(
+        description="PII columns replay didn't check because their `replace` setting is false."
+    )
 
 
 class TimeSeriesMetric(Metric):
@@ -333,9 +336,6 @@ class AutocorrelationDetails(ReportDataModel):
             "Group and column pairs left out, at most the first 12 the report lists; `counts.skipped` is the total."
         )
     )
-    excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them."
-    )
     groups_only_in_training_count: int = Field(description="Groups found only in the training data.")
     groups_only_in_synthetic_count: int = Field(description="Groups found only in the synthetic data.")
 
@@ -415,9 +415,6 @@ class WindowMembershipInferenceDetails(ReportDataModel):
         description="'full', 'copy_diagnostics_only' without a usable holdout, or 'unavailable'."
     )
     columns: list[str] = Field(description="Columns in each window, in the order of window values.")
-    excluded_columns: list[str] = Field(
-        description="Numeric training columns left out because the synthetic data lacks them."
-    )
     window_size: int | None = Field(description="Steps per window, or null.")
     counts: WindowCounts | None = Field(description="Window counts, or null.")
     exact_copy_rate: float | None = Field(
@@ -526,6 +523,22 @@ class ColumnResult(ReportDataModel):
         description="Training and synthetic distributions, or null for columns that are not charted, such as text."
     )
     pii: ColumnPIIStatistics | None = Field(description="PII statistics, or null without PII detection.")
+    value_type: str = Field(
+        description=(
+            "How the column's values are stored, from the dataset profile: 'integer', 'decimal', 'datetime', "
+            "'text' or 'empty'."
+        ),
+    )
+    entity_type: str = Field(
+        description="What the column holds, from the dataset profile, such as 'first_name' or 'other'."
+    )
+    categorical: bool = Field(description="Whether the dataset profile marks it categorical.")
+    scored_by: list[str] = Field(
+        default_factory=list, description="Names of the quality metrics that scored the column, in report order."
+    )
+    skip_reason: str | None = Field(
+        default=None, description="Why no quality metric scored the column, or null when one did."
+    )
 
 
 class PatternSymbol(ReportDataModel):
@@ -592,10 +605,14 @@ class EvaluationReportData(ReportDataModel):
     metrics: Metrics = Field(description="Per-metric results.")
     dataset: DatasetCounts | None = Field(description="Dataset counts, or null when they were not computed.")
     columns: list[ColumnResult] = Field(
+        description=("Evaluated training columns, in training order, sampled down to `evaluation.sqs_report_columns`.")
+    )
+    left_out_columns: list[str] = Field(
+        default_factory=list,
         description=(
-            "Evaluated training columns, in training order: those also in the synthetic data, "
-            "sampled down to `evaluation.sqs_report_columns`."
-        )
+            "Training columns not in `columns`, in training order: those not picked when columns were sampled "
+            "down to `evaluation.sqs_report_columns`."
+        ),
     )
     any_column_transformed: bool = Field(
         description="Whether PII replacement transformed any training column, including ones not in `columns`."

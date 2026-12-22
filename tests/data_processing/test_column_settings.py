@@ -13,6 +13,7 @@ import pytest
 
 from nemo_safe_synthesizer.config.columns import SETTING_FIELDS, ColumnSettings, ValueType
 from nemo_safe_synthesizer.config.replace_pii import EntityType
+from nemo_safe_synthesizer.config.types import AUTO_STR
 from nemo_safe_synthesizer.data_processing.column_settings import (
     Classification,
     allowed_entity_types,
@@ -421,9 +422,12 @@ class TestReplacementPlan:
         assert plan.columns_to_replace[0].depends_on[0].entity_type == EntityType.GENDER
         assert plan.data_to_sampler_value_mapping == {"sex": {"F": ["female"], "M": ["male"]}}
 
-    def test_for_detection_lists_every_pii_column_whatever_its_replace_setting(self):
-        plan = replacement_plan(self._settings(), every_pii_column=True)
-        assert [spec.column_name for spec in plan.columns_to_replace] == ["name", "doctor", "phone"]
+    def test_for_detection_also_lists_auto_columns_but_not_kept_ones(self):
+        settings = self._settings()
+        settings["phone"] = settings["phone"].model_copy(update={"replace": AUTO_STR})
+        assert [spec.column_name for spec in replacement_plan(settings).columns_to_replace] == ["name"]
+        plan = replacement_plan(settings, include_auto=True)
+        assert [spec.column_name for spec in plan.columns_to_replace] == ["name", "phone"]
 
     def test_a_dependency_on_a_kept_name_column_is_a_config_error(self):
         settings = self._settings()

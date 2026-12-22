@@ -72,6 +72,7 @@ from ..config.evaluation_report_data import (
 from ..config.parameters import SafeSynthesizerParameters
 from ..config.replace_pii import PiiReplacementPlan
 from ..config.types import AUTO_STR
+from ..data_processing.dataset_profile import quality_skip_reason
 from ..package_info import __version__
 from ..pii_replacer.planning.patterns import describe_pattern
 from ..pii_replacer.replacement.descriptions import SAMPLER_LABELS, describe_replacement
@@ -144,7 +145,8 @@ def build_report_data(report: MultimodalReport) -> EvaluationReportData:
             ),
         ),
         dataset=_maybe(_dataset_counts, _find(report, DatasetStatistics)),
-        columns=_columns(distribution, datasets) if distribution is not None else [],
+        columns=_columns(distribution, datasets, _quality_components(report)) if distribution is not None else [],
+        left_out_columns=datasets.left_out_columns,
         any_column_transformed=any(s.is_transformed for s in (datasets.column_statistics or {}).values()),
         differential_privacy=DifferentialPrivacySettings(
             enabled=dp_enabled,
@@ -339,6 +341,7 @@ def _pii_replay_metric(component: PIIReplay, config: SafeSynthesizerParameters |
         synthetic_total_records=component.synthetic_total_records,
         entries=[PIIReplayEntry.model_validate(to_json_safe(datum)) for datum in component.pii_replay_data],
         skipped_reason=component.skipped_reason,
+        kept_columns=component.kept_columns,
     )
 
 
@@ -378,26 +381,62 @@ def _column_pii(statistics: ColumnStatistics | None) -> ColumnPIIStatistics | No
     )
 
 
-def _columns(component: ColumnDistribution, datasets: EvaluationDatasets) -> list[ColumnResult]:
+# The quality metrics in the order the report shows them.
+_QUALITY_COMPONENTS: tuple[type[Component], ...] = (
+    Correlation,
+    DeepStructure,
+    ColumnDistribution,
+    TextSemanticSimilarity,
+    TextStructureSimilarity,
+    AutocorrelationSimilarity,
+)
+
+
+def _quality_components(report: EvaluationReport) -> list[Component]:
+    return [component for kind in _QUALITY_COMPONENTS if (component := _find(report, kind)) is not None]
+
+
+def _columns(
+    component: ColumnDistribution, datasets: EvaluationDatasets, quality: Sequence[Component]
+) -> list[ColumnResult]:
     tabular_columns = set(datasets.get_tabular_columns())
-    return [
-        ColumnResult(
-            name=field.name,
-            training=_column_profile(field.training_field_features),
-            synthetic=_column_profile(field.synthetic_field_features),
-            distribution_distance=to_json_safe(field.distribution_distance),
-            distribution_stability=(
-                _score(field.distribution_stability) if field.distribution_stability is not None else None
-            ),
-            distribution=(
-                distribution_for_field(field, datasets.training[field.name], datasets.synthetic[field.name])
-                if field.name in tabular_columns
-                else None
-            ),
-            pii=_column_pii(field.column_statistics),
+    results = []
+    for field in component.evaluation_fields:
+        profile = datasets.dataset_profile[str(field.name)]
+        scored_by = [metric.name for metric in quality if str(field.name) in metric.scored_columns]
+        results.append(
+            ColumnResult(
+                name=field.name,
+                training=_column_profile(field.training_field_features),
+                synthetic=_column_profile(field.synthetic_field_features),
+                distribution_distance=to_json_safe(field.distribution_distance),
+                distribution_stability=(
+                    _score(field.distribution_stability) if field.distribution_stability is not None else None
+                ),
+                distribution=(
+                    distribution_for_field(field, datasets.training[field.name], datasets.synthetic[field.name])
+                    if field.name in tabular_columns
+                    else None
+                ),
+                pii=_column_pii(field.column_statistics),
+                value_type=profile.value_type.value,
+                entity_type=profile.entity_type.value,
+                categorical=profile.categorical,
+                scored_by=scored_by,
+                skip_reason=None if scored_by else _skip_reason(str(field.name), datasets),
+            )
         )
-        for field in component.evaluation_fields
-    ]
+    return results
+
+
+def _skip_reason(name: str, datasets: EvaluationDatasets) -> str:
+    """Return why no quality metric scored a column of ``datasets``."""
+    profile = datasets.dataset_profile[name]
+    if (reason := quality_skip_reason(profile)) is not None:
+        return reason
+    if not profile.evaluate_quality:
+        return "evaluate_quality is false in data.columns"
+    return "No quality metric could score it; see each metric's notes"
 
 
 def _autocorrelation_metric(component: AutocorrelationSimilarity) -> AutocorrelationSimilarityMetric:
@@ -419,7 +458,6 @@ def _autocorrelation_metric(component: AutocorrelationSimilarity) -> Autocorrela
                 AutocorrelationProfile.model_validate({"reason": None, **item}) for item in details.get("profiles", [])
             ],
             skipped=[SkippedComparison.model_validate(item) for item in details.get("skipped", [])[:SKIPPED_MAX_ROWS]],
-            excluded_columns=details.get("excluded_columns", []),
             groups_only_in_training_count=len(details.get("groups_only_in_training", [])),
             groups_only_in_synthetic_count=len(details.get("groups_only_in_synthetic", [])),
         ),
@@ -442,7 +480,6 @@ def window_membership_inference_metric(component: WindowGroupMIA) -> WindowMembe
         details=WindowMembershipInferenceDetails(
             evaluation_mode=details.get("evaluation_mode", WindowEvaluationMode.UNAVAILABLE),
             columns=details.get("columns", []),
-            excluded_columns=details.get("excluded_columns", []),
             window_size=details.get("window_size"),
             counts=WindowCounts.model_validate(counts) if counts is not None else None,
             exact_copy_rate=details.get("exact_copy_rate"),

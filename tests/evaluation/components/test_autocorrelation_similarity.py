@@ -220,7 +220,7 @@ def test_autocorrelation_similarity_reports_missing_explicit_group_column():
     component = AutocorrelationSimilarity.from_evaluation_datasets(_datasets(frame, frame.copy()), config)
 
     assert component.score.score is None
-    assert component.score.notes == "Configured group column 'missing_group' is missing from a dataset."
+    assert component.score.notes == "Configured group column 'missing_group' is missing from the training data."
 
 
 def test_autocorrelation_similarity_short_and_constant_series_are_unavailable_instead_of_perfect():
@@ -298,8 +298,8 @@ def test_autocorrelation_similarity_rejects_invalid_explicit_value_columns():
 
     assert component.score.score is None
     assert component.score.notes is not None
-    assert "'missing' is missing from training and synthetic data" in component.score.notes
-    assert "'label' is not numeric in training data" in component.score.notes
+    assert "'missing' is missing from training data" in component.score.notes
+    assert "'label' is a text column, not integer or decimal" in component.score.notes
 
 
 def test_autocorrelation_similarity_scores_synthetic_constant_collapse_as_failure():
@@ -332,7 +332,6 @@ def test_autocorrelation_similarity_scores_collapsed_synthetic_integer_column(co
 
     profiled = {item["column"]: item for item in component.details["profiles"]}
     assert set(profiled) == {"count", "value"}
-    assert component.details["excluded_columns"] == []
     if len(collapsed_values) == 1:
         assert profiled["count"]["similarity"] == 0
         assert component.score.score is not None
