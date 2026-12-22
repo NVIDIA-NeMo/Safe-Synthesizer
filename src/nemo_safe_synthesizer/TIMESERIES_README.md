@@ -99,12 +99,11 @@ flexible processing. If any of these four shape constraints does not hold, prepr
 zero-based `_time_idx` within each group and an `_is_last_row` marker to the
 final source row. A configured source timestamp remains a synthesized column;
 `_time_idx` becomes the checked generation-time sequence column with interval
-one. If training-time preprocessing actions remove rows, the index, marker, and
-record cap are recomputed afterward. The profile lacks these added columns, so
+one. The profile lacks these added columns, so
 `control_column_schemas` gives their generation schema: the index runs from 0
 to the record cap minus one, and the marker is `false` or `true`; a generated
 elapsed-seconds timestamp runs from 0 to the common stop. During generation, source timestamps are
-checked after data actions restore the source representation: they must not
+checked in the source representation: they must not
 decrease within a group and must follow `timestamp_interval_seconds` when it is
 set. Both control columns are removed from final output; the input's column
 order, which the dataset profile lists, is restored, followed by any columns
@@ -342,7 +341,7 @@ TimeseriesBackend(VllmBackend)
 2. Token-Prompt Assembly: Reproduce the training prompt and sequence special-token boundary, then append the prefix or history bytes.
 3. Batch Generation: Clamp completion length to the remaining context and generate multiple candidate suffixes (default 5) per prompt for each active group.
 4. Record Reconstruction: During the first iteration, prepend the JSON-only prefix before parsing each candidate.
-5. Response Selection: Apply data actions and post-processing checks to every response, then keep one per group. Deterministic groups keep the response with the most accepted rows; flexible groups keep the first response whose accepted rows end with the final-row marker, otherwise the first response with an accepted row. A response rejected by data actions therefore never displaces another valid response.
+5. Response Selection: Apply post-processing checks to every response, then keep one per group. Deterministic groups keep the response with the most accepted rows; flexible groups keep the first response whose accepted rows end with the final-row marker, otherwise the first response with an accepted row. A response rejected by these checks therefore never displaces another valid response.
 6. History Update: Switch from the prefix to a sliding history containing exact accepted record text.
 7. Repeat: Continue until each group completes. Deterministic groups complete at the stop timestamp; flexible groups complete at an accepted final-row marker or the maximum source-group length.
 
@@ -369,7 +368,7 @@ All time series use parallel group generation (single-sequence is just 1 group):
    d. Process LLM outputs into per-group Batch objects
    e. For each group:
       - Validate chronological order against group's last timestamp
-      - Apply data actions and post-processing checks to every response
+      - Apply post-processing checks to every response
       - Retain one validated response (deterministic: most accepted rows; flexible: first with an end marker, else first valid) and discard others
       - Update group state (history, last_timestamp)
       - Deterministic: check if stop timestamp reached (marks group complete)

@@ -20,7 +20,6 @@ from .validation import (
 )
 
 __all__ = [
-    "finalize_flexible_timeseries_controls",
     "prepare_flexible_timeseries_data",
     "resolve_flexible_timeseries_metadata",
 ]
@@ -131,33 +130,3 @@ def _assign_sequence_controls(data: pd.DataFrame, group_column: str, metadata: F
     data[metadata.marker_column] = False
     final_indices = data.groupby(group_column, sort=False).tail(1).index
     data.loc[final_indices, metadata.marker_column] = True
-
-
-def finalize_flexible_timeseries_controls(
-    data: pd.DataFrame,
-    config: SafeSynthesizerParameters,
-    metadata: FlexibleTimeseriesMetadata,
-) -> tuple[pd.DataFrame, FlexibleTimeseriesMetadata]:
-    """Recompute flexible control columns after training-time preprocessing.
-
-    Preprocessing actions can drop rows after the sequence index and final-row
-    marker were assigned, which would leave index gaps or groups without a
-    final-row marker. Indices and markers are reassigned in the current row
-    order, and the record cap is updated to the longest remaining group.
-
-    Args:
-        data: Preprocessed training data in the flexible representation.
-        config: Resolved parameters, which name the group column.
-        metadata: Flexible metadata resolved before preprocessing.
-
-    Returns:
-        The data with consistent control columns and the updated metadata. Generation stops at
-        ``max_records - 1``, which the caller saves as the time-series ``stop_timestamp``.
-    """
-    group_column = config.data.group_training_examples_by
-    if data.empty or group_column is None:
-        return data, metadata
-    working = data.reset_index(drop=True)
-    _assign_sequence_controls(working, group_column, metadata)
-    max_records = int(working.groupby(group_column, sort=False).size().max())
-    return working, metadata.model_copy(update={"max_records": max_records})

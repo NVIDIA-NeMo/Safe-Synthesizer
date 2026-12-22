@@ -1026,7 +1026,6 @@ class SafeSynthesizer(ConfigBuilder):
             # Dates stay datetimes, so grouped records sort by date; the assembler writes each date
             # in the input's own format as it builds the training text.
             training_data=self._training_df,
-            action_executor=None,
             workdir=self._workdir,
             dataset_profile=self._profile,
         )

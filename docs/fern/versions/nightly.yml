@@ -94,6 +94,9 @@ navigation:
   - page: Architecture
     path: ../../developer-guide/architecture.mdx
     slug: developer-guide/architecture
+  - page: Column Types
+    path: ../../developer-guide/column-types.mdx
+    slug: developer-guide/column-types
   - page: Configuration Management
     path: ../../developer-guide/configuration_management.mdx
     slug: developer-guide/configuration_management

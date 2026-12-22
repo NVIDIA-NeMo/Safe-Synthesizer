@@ -340,11 +340,20 @@ class SafeSynthesizerParameters(Parameters):
         Only fields explicitly set on ``self`` are carried into the merge before
         applying ``patch``. This preserves file/CLI precedence while keeping
         default values implicit for future ``exclude_unset`` dumps.
+
+        The holdout seed (``data.random_state``) is always carried, so the rebuilt config splits
+        the data as ``self`` did. A ``data`` section left at its default is not in the dump, so the
+        seed drawn for it would be lost. Only the seed is carried from such a section, and the
+        section stays unset in the result: other values it resolved, such as an ``auto``
+        ``max_sequences_per_example``, are resolved again for each patched config.
         """
         model_type = type(self)
+        values = self.model_dump(exclude_unset=True)
+        data_left_default = "data" not in values
+        values.setdefault("data", {}).setdefault("random_state", self.data.random_state)
         base = CompiledConfigPatch.from_mapping(
             model_type,
-            self.model_dump(exclude_unset=True),
+            values,
             origin="base config",
             precedence=0,
             unknown_fields="reject",
@@ -362,7 +371,11 @@ class SafeSynthesizerParameters(Parameters):
             precedence=1,
             unknown_fields=unknown_fields,
         )
-        return base.combine(override).apply()
+        result = base.combine(override).apply()
+        if data_left_default and "data" not in normalized:
+            # Keep the section unset, as in self, so dumps stay sparse; its seed is still recorded as set.
+            result.model_fields_set.discard("data")
+        return result
 
     def with_runtime_overrides(self, runtime: SafeSynthesizerParameters) -> "SafeSynthesizerParameters":
         """Apply supported resume-time overrides onto a copy of self.
