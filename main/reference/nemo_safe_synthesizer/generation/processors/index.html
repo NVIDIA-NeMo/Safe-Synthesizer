@@ -5877,6 +5877,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.generation.processors.ParsedResponse.completion_tokens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;completion_tokens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#nemo_safe_synthesizer.generation.processors.ParsedResponse.valid_records" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9438,6 +9449,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#nemo_safe_synthesizer.generation.processors.ParsedResponse.completion_tokens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;completion_tokens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#nemo_safe_synthesizer.generation.processors.ParsedResponse.valid_records" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9789,7 +9811,7 @@
             </td>
           </tr>
           <tr class="doc-section-item">
-            <td><code><a class="autorefs autorefs-internal" title="              ParsedResponse(records=list(), tokenization_time_sec=0.0, prompt_number=None)
+            <td><code><a class="autorefs autorefs-internal" title="              ParsedResponse(records=list(), tokenization_time_sec=0.0, prompt_number=None, completion_tokens=0)
 
   
       dataclass
@@ -10253,7 +10275,7 @@ reason for invalidation.</p>
 
 
 <h3 id="nemo_safe_synthesizer.generation.processors.ParsedResponse" class="doc doc-heading">
-<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>              <code class="highlight language-python"><span class="n">ParsedResponse</span><span class="p">(</span><span class="n">records</span><span class="o">=</span><span class="nb">list</span><span class="p">(),</span> <span class="n">tokenization_time_sec</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">prompt_number</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>              <code class="highlight language-python"><span class="n">ParsedResponse</span><span class="p">(</span><span class="n">records</span><span class="o">=</span><span class="nb">list</span><span class="p">(),</span> <span class="n">tokenization_time_sec</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">prompt_number</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">completion_tokens</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span></code>
 
   <span class="doc doc-labels">
       <small class="doc doc-label doc-label-dataclass"><code>dataclass</code></small>
@@ -10351,6 +10373,22 @@ downstream aggregation code (parsed dicts, original text,
             <td>
               <div class="doc-md-description">
                 <p>Index of the prompt within the batch (set by the processor call).</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><a class="autorefs autorefs-internal" title="            completion_tokens = 0
+
+  
+      class-attribute
+      instance-attribute
+   (nemo_safe_synthesizer.generation.processors.ParsedResponse.completion_tokens)" href="#nemo_safe_synthesizer.generation.processors.ParsedResponse.completion_tokens">completion_tokens</a></code></td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Number of tokens in the completion (set by <code>Batch.process</code>); 0 when the backend does not report them.</p>
               </div>
             </td>
           </tr>
@@ -10477,6 +10515,29 @@ downstream aggregation code (parsed dicts, original text,
     <div class="doc doc-contents ">
 
         <p>Index of the prompt within the batch (set by the processor call).</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="nemo_safe_synthesizer.generation.processors.ParsedResponse.completion_tokens" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <code class="highlight language-python"><span class="n">completion_tokens</span> <span class="o">=</span> <span class="mi">0</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#nemo_safe_synthesizer.generation.processors.ParsedResponse.completion_tokens" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Number of tokens in the completion (set by <code>Batch.process</code>); 0 when the backend does not report them.</p>
 
     </div>
 
