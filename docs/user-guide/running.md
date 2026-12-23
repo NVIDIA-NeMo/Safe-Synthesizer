@@ -527,6 +527,47 @@ offsets, it also stays text.
 PII replacement never changes a column's type. A date column stays a date column and keeps its
 format. An integer column's replacement pattern must write integers, such as `######`.
 
+#### Currency and formatted numbers
+
+A column whose values all share one number format is read as numbers. The synthetic data is
+written back in the same format, for example `$1,234.50` or `12.5%`.
+
+Supported formats:
+
+- currency: `$1,234.50`, `USD 1,234.50`
+- percentages: `12.5%`
+- negatives in parentheses: `(5.00)`
+- scientific notation: `1.5E3`, `1.23E+05`, `1.5e3`
+- a number with one unit word: `163.1 lbs`
+
+Synthetic values keep the column's number of decimals. For example, `$5` in a column of
+`$1,234.50` values is written as `$5.00`.
+
+A number may have a currency sign or code before or after it, or `%` after it. It may also have
+one word after it, like a unit.
+
+These columns stay text:
+
+- codes like `Q1`, `Room 5` or `12B`
+- columns that mix units, like `5 lbs` and `2 kg`
+- numbers with more than 15 significant digits
+
+`data.locale` sets which characters separate thousands and decimals. Numbers are written back
+with the same characters.
+
+With no locale, `,` separates thousands and `.` starts the decimals. Some values mean different
+numbers in English and German. For example, `1,234` is 1234 in English but 1.234 in German. A
+column of such values stays text unless you set `data.locale`.
+
+With `data.locale: de_DE`, `1.234` is 1234 and `1,5` is 1.5. Numbers with `.` decimals, like
+`1.5`, then stay text. Leave `data.locale` unset if your file writes numbers the English way, as
+pandas and database exports do.
+
+The locale doesn't affect Parquet number and date columns.
+
+PII replacement keeps a number column's format. The fake values look like the column's other
+values, for example `$4,321.50`.
+
 A DataFrame passed to `.with_data_source(df)` keeps its numeric, date and boolean columns. Only
 its text columns are read with the rules above. The synthetic data has the input's dtypes,
 including `category`. If a generated column has a blank or a value its dtype can't hold, it comes

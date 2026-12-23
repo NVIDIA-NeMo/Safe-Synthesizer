@@ -1200,9 +1200,8 @@ class SafeSynthesizer(ConfigBuilder):
                 to ``workdir.output_file`` when ``None``.
         """
         self._stage = RunStageEnum.SAVING
-        if TYPE_CHECKING:
-            assert self.results is not None
-            assert isinstance(self.results.synthetic_data, pd.DataFrame)
+        if self.results is None:
+            raise InternalError("save_results needs evaluate() to have run first")
 
         workdir = self._workdir
         if workdir is None:
@@ -1216,9 +1215,10 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
-        # DATETIME columns with the input's date format.
-        format_for_output(self.results.synthetic_data, self._profile).to_csv(str(output_file), index=False)
+        # Written from the generated records in their value types, not results.synthetic_data, whose restored
+        # text such as "$1,234.50" can't be formatted again. DECIMAL columns are written with the input's
+        # decimal places, so 12.5 is written 12.50, and DATETIME columns with the input's date format.
+        format_for_output(self.generator.gen_results.df, self._profile).to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report
