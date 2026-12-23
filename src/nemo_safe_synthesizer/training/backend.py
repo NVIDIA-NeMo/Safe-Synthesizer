@@ -101,8 +101,8 @@ class TrainingBackend(metaclass=abc.ABCMeta):
             ``preprocess`` phase runs on the training DataFrame before
             tokenization in ``prepare_training_data``.
         workdir: Working directory for artifacts; required.
-        dataset_profile: The job's dataset profile, which gives each date
-            column's pattern for the training text.
+        dataset_profile: The job's dataset profile, which gives each date column's pattern for
+            the training text and says which columns are categorical.
 
     Raises:
         ValueError: If ``workdir`` is not provided.

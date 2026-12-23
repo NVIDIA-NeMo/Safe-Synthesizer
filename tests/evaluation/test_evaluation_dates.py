@@ -15,10 +15,9 @@ from nemo_safe_synthesizer.config.parameters import SafeSynthesizerParameters
 from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile, read_columns
 from nemo_safe_synthesizer.evaluation.components.attribute_inference_protection import AttributeInferenceProtection
 from nemo_safe_synthesizer.evaluation.components.pii_replay import PIIReplay
-from nemo_safe_synthesizer.evaluation.reports.multimodal.multimodal_report import MultimodalReport
 from nemo_safe_synthesizer.pii_replacer.transform_result import ColumnStatistics
 
-from .conftest import profiled_evaluation_datasets
+from .conftest import profiled_evaluation_datasets, profiled_report
 
 MONTHS = [f"2024-{i % 12 + 1:02d}-01" for i in range(144)]
 # Days after the 12th, so each value reads only month first.
@@ -65,7 +64,7 @@ class TestEvaluationReadsDatetimes:
             )
         }
         config = SafeSynthesizerParameters(evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False))
-        report = MultimodalReport.from_dataframes(
+        report = profiled_report(
             training, synthetic, column_statistics=statistics, config=config, dataset_profile=profile
         )
         replay = next(component for component in report.components if isinstance(component, PIIReplay))
@@ -79,7 +78,7 @@ class TestEvaluationReadsDatetimes:
         config = SafeSynthesizerParameters(
             evaluation=EvaluationParameters(mia_enabled=False, aia_enabled=False, pii_replay_columns=["birth_date"])
         )
-        report = MultimodalReport.from_dataframes(training, synthetic, config=config, dataset_profile=profile)
+        report = profiled_report(training, synthetic, config=config, dataset_profile=profile)
         replay = next(component for component in report.components if isinstance(component, PIIReplay))
         [datum] = replay.pii_replay_data
         assert datum.total_synthetic_data == 30

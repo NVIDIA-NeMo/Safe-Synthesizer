@@ -3,9 +3,9 @@
 
 """JSON-schema-to-regex compiler for structured generation.
 
-Converts a subset of JSON Schema into a regular expression that can be
-used by vLLM's structured-output backend to constrain model output to
-valid JSONL records.
+Converts the JSON Schema that ``make_json_schema`` builds into a regular
+expression that vLLM's structured-output backend uses to constrain model
+output to valid JSONL records.
 """
 
 from __future__ import annotations
@@ -14,16 +14,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
-from outlines_core._json_schema import (  # noqa: F401  # ty:ignore[unresolved-import]
-    BOOLEAN,
-    DATE,
-    DATE_TIME,
-    NULL,
-    NUMBER,
-    STRING,
-    TIME,
-    UUID,
-)
+from outlines_core._json_schema import NULL, NUMBER  # ty:ignore[unresolved-import]
 from range_regex import bounded_regex_for_range
 
 from ..observability import get_logger
@@ -38,20 +29,6 @@ logger = get_logger()
 # Allows: \" \\ \/ \b \f \n \r \t and \uXXXX
 JSON_STRING_INNER = r'([^"\\\x00-\x1F\x7F-\x9F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})'
 JSON_STRING = rf'"{JSON_STRING_INNER}*"'
-
-
-# Helper method not exported by outlines_core and outlines doesn't have it anymore
-# past outlines==0.11.8
-def _get_num_items_pattern(min_items: int | None, max_items: int | None, **kwargs) -> str | None:
-    """Return a regex quantifier ``{min,max}`` for array/object items."""
-    min_items = int(min_items or 0)
-    if max_items is None:
-        return rf"{{{max(min_items - 1, 0)},}}"
-    else:
-        max_items = int(max_items)
-        if max_items < 1:
-            return None
-        return rf"{{{max(min_items - 1, 0)},{max_items - 1}}}"
 
 
 def _build_object_key_prefix(name: str, whitespace_pattern: str) -> str:
@@ -153,74 +130,7 @@ def _string_type_regex(instance: dict[str, Any], **kwargs) -> str:
         if int(max_items) < int(min_items):
             raise ValueError("maxLength must be greater than or equal to minLength")
         return f'"{JSON_STRING_INNER}{{{min_items},{max_items}}}"'
-    elif pattern := instance.get("pattern"):
-        # Normalize double backslashes (common in JSON Schema/text) to single for Python regex engine
-        # so that patterns like "^foo\\d{2}$" behave as intended (\\d -> \d)
-        normalized = pattern.replace("\\\\", "\\")
-        # If schema pattern is anchored, anchor only the content between JSON quotes
-        if normalized[0] == "^" and normalized[-1] == "$":
-            return rf'"{normalized[1:-1]}"'
-        else:
-            return rf'"{normalized}"'
-    elif format := instance.get("format", None):
-        if format == "date-time":
-            return DATE_TIME
-        elif format == "uuid":
-            return UUID
-        elif format == "date":
-            return DATE
-        elif format == "time":
-            return TIME
-        else:
-            raise NotImplementedError(f"Format {format} is not supported")
-
     return JSON_STRING
-
-
-def _type_array_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> str:
-    num_repeats = _get_num_items_pattern(instance.get("minItems"), instance.get("maxItems"))
-    if num_repeats is None:
-        return rf"\[{whitespace_pattern}\]"
-
-    allow_empty = "?" if int(instance.get("minItems", 0)) == 0 else ""
-
-    if "items" in instance:
-        items_regex = _build_regex(instance["items"], whitespace_pattern)
-        return rf"\[{whitespace_pattern}(({items_regex})(,{whitespace_pattern}({items_regex})){num_repeats}){allow_empty}{whitespace_pattern}\]"
-    else:
-        # Here we need to make the choice to exclude generating list of objects
-        # if the specification of the object is not given, even though a JSON
-        # object that contains an object here would be valid under the specification.
-        types: list[dict[str, Any]] = [
-            {"type": "boolean"},
-            {"type": "null"},
-            {"type": "number"},
-            {"type": "integer"},
-            {"type": "string"},
-        ]
-        regexes = [_build_regex(t, whitespace_pattern) for t in types]
-        return rf"\[{whitespace_pattern}({'|'.join(regexes)})(,{whitespace_pattern}({'|'.join(regexes)})){num_repeats}){allow_empty}{whitespace_pattern}\]"
-
-
-def _type_object_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> str:
-    # pattern for json object with values defined by instance["additionalProperties"]
-    # enforces value type constraints recursively, "minProperties", and "maxProperties"
-    # doesn't enforce "required", "dependencies", "propertyNames" "any/all/on Of"
-    num_repeats = _get_num_items_pattern(
-        instance.get("minProperties"),
-        instance.get("maxProperties"),
-    )
-    if num_repeats is None:
-        return rf"\{{{whitespace_pattern}\}}"
-
-    allow_empty = "?" if int(instance.get("minProperties", 0)) == 0 else ""
-
-    value_pattern = _build_regex(instance["additionalProperties"], whitespace_pattern)
-    key_value_pattern = f"{STRING}{whitespace_pattern}:{whitespace_pattern}{value_pattern}"
-    key_value_successor_pattern = f"{whitespace_pattern},{whitespace_pattern}{key_value_pattern}"
-    multiple_key_value_pattern = f"({key_value_pattern}({key_value_successor_pattern}){num_repeats}){allow_empty}"
-
-    return r"\{" + whitespace_pattern + multiple_key_value_pattern + whitespace_pattern + r"\}"
 
 
 def _type_int_regex(instance: dict[str, Any], **kwargs) -> str:
@@ -256,8 +166,6 @@ def _type_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> 
     dispatch = {
         "string": _string_type_regex,
         "integer": _type_int_regex,
-        "array": _type_array_regex,
-        "object": _type_object_regex,
     }
 
     kwargs = {"instance": instance, "whitespace_pattern": whitespace_pattern}
@@ -265,24 +173,19 @@ def _type_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> 
         # match first on the list type as the other will attempt to hash it to index into
         # the dict
         case list(instance_type):
-            # Here we need to make the choice to exclude generating an object
-            # if the specification of the object is not give, even though a JSON
-            # object that contains an object here would be valid under the specification.
             # TODO: it appears a list of types can still have additional
             # constraints like minimum or minLength, but make_json_schema
             # doesn't emit those right now, would be nice to emit those, but
             # then the handling here needs to change, alternately we use the
             # anyOf keyword as at
             # https://cswr.github.io/JsonSchema/spec/multiple_types/
-            regexes = [_build_regex({"type": t}, whitespace_pattern) for t in instance_type if t != "object"]
+            regexes = [_build_regex({"type": t}, whitespace_pattern) for t in instance_type]
             return rf"({'|'.join(regexes)})"
         case x if x in dispatch:
             return dispatch[x](**kwargs)  # ty: ignore[invalid-argument-type] -- kwargs values are correct per-key; ty can't narrow the union through dict unpacking
 
         case "number":
             return NUMBER
-        case "boolean":
-            return BOOLEAN
         case "null":
             return NULL
         case _:
@@ -292,12 +195,11 @@ def _type_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> 
 def _build_regex(instance: dict[str, Any], whitespace_pattern: str, **kwargs) -> str:
     """Convert a JSON schema fragment into a regex string.
 
-    Supports the subset of JSON Schema needed for TabFT schemas --
-    ``properties``, ``enum``, and ``type`` keywords.  This is not a
-    general-purpose JSON-to-regex converter.
-
-    Notable unsupported keywords: ``additionalProperties``,
-    ``oneOf``/``anyOf``/``allOf``, and ``$ref``.
+    Compiles what ``make_json_schema`` builds: ``properties`` and ``required``,
+    ``enum``, and the ``string``, ``integer``, ``number`` and ``null`` types (alone
+    or in a list), with ``minLength``/``maxLength`` and ``minimum``/``maximum``
+    bounds. This is not a general-purpose JSON-to-regex converter; anything else
+    raises ``NotImplementedError``.
 
     Adapted from
     `outlines <https://github.com/dottxt-ai/outlines/blob/0b4d12b0b/outlines/fsm/json_schema.py#L99>`_.
@@ -345,12 +247,8 @@ def build_json_based_regex(
 ) -> str:
     """Build a regex that constrains LLM output to valid JSONL records.
 
-    Supports ``properties``, ``required``, ``enum``, primitive ``type`` values,
-    arrays/objects with min/max item or property counts, string length bounds,
-    ``pattern``, and ``format`` values for date-time, date, time, and UUID.
-    Use vLLM's native JSON schema structured-output path for unsupported schema
-    features such as ``additionalProperties``, composition keywords, and
-    ``$ref``.
+    Compiles the schema ``make_json_schema`` builds (see ``_build_regex``). Use
+    vLLM's native JSON schema structured-output path for other schemas.
 
     Args:
         schema: JSON schema dictionary describing the record format.

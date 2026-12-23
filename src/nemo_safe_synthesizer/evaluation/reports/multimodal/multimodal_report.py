@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 import pandas as pd
@@ -34,6 +35,7 @@ from ....evaluation.components.membership_inference_protection import (
     MembershipInferenceProtection,
 )
 from ....evaluation.components.pii_replay import PIIReplay
+from ....evaluation.components.privacy_metric_utils import load_sentence_model
 from ....evaluation.components.sqs_score import SQSScore
 from ....evaluation.components.text_semantic_similarity import TextSemanticSimilarity
 from ....evaluation.components.text_structure_similarity import TextStructureSimilarity
@@ -83,7 +85,8 @@ class MultimodalReport(EvaluationReport):
         column_statistics: dict[str, ColumnStatistics] | None = None,
         config: SafeSynthesizerParameters | None = None,
         pii_replay_skipped_reason: str | None = None,
-        dataset_profile: DatasetProfile | None = None,
+        *,
+        dataset_profile: DatasetProfile,
     ) -> MultimodalReport:
         """Build a complete multi-modal evaluation report from dataframes.
 
@@ -97,16 +100,14 @@ class MultimodalReport(EvaluationReport):
             column_statistics: Per-column PII entity metadata.
             config: Pipeline configuration controlling which metrics are enabled.
             pii_replay_skipped_reason: Why PII replay could not run, shown in the report, or ``None``.
-            dataset_profile: The job's dataset profile. Columns it lacks, or every column when it is
-                None, are profiled from ``training``.
+            dataset_profile: The job's dataset profile, with every training column. All three
+                frames must hold its value types, as a job's splits and generated records do.
 
         Returns:
             A fully populated ``MultimodalReport`` ready for rendering.
         """
-        # Profile once, on every training row, so subsampling can't change a column's type.
-        training, synthetic, test, dataset_profile = EvaluationDatasets.profile_frames(
-            training, synthetic, test, dataset_profile
-        )
+        # The text metrics and the privacy attacks share one load of the sentence model.
+        sentence_model = functools.cache(load_sentence_model)
         evaluation_datasets = EvaluationDatasets.from_dataframes(
             training=training,
             synthetic=synthetic,
@@ -125,7 +126,7 @@ class MultimodalReport(EvaluationReport):
         )
         if config and config.get("aia_enabled"):
             attribute_inference_protection = AttributeInferenceProtection.from_evaluation_datasets(
-                evaluation_datasets, config
+                evaluation_datasets, config, sentence_model=sentence_model
             )
         components.append(attribute_inference_protection)
 
@@ -134,7 +135,7 @@ class MultimodalReport(EvaluationReport):
         )
         if config and config.get("mia_enabled"):
             membership_inference_protection = MembershipInferenceProtection.from_evaluation_datasets(
-                evaluation_datasets, config
+                evaluation_datasets, config, sentence_model=sentence_model
             )
         components.append(membership_inference_protection)
 
@@ -176,7 +177,9 @@ class MultimodalReport(EvaluationReport):
         column_distribution = ColumnDistribution.from_evaluation_datasets(evaluation_datasets)
         correlation = Correlation.from_evaluation_datasets(evaluation_datasets)
         deep_structure = DeepStructure.from_evaluation_datasets(evaluation_datasets)
-        text_semantic_similarity = TextSemanticSimilarity.from_evaluation_datasets(evaluation_datasets)
+        text_semantic_similarity = TextSemanticSimilarity.from_evaluation_datasets(
+            evaluation_datasets, sentence_model=sentence_model
+        )
         text_structure_similarity = TextStructureSimilarity.from_evaluation_datasets(evaluation_datasets)
         sqs_score = SQSScore.from_components(
             [column_distribution, correlation, deep_structure, text_semantic_similarity, text_structure_similarity]
@@ -193,13 +196,10 @@ class MultimodalReport(EvaluationReport):
         ]
 
         if config is not None and config.time_series_evaluation_enabled:
-            time_series_datasets = EvaluationDatasets.from_dataframes(
-                training=training,
-                synthetic=synthetic,
-                test=test,
-                column_statistics=column_statistics,
-                dataset_profile=dataset_profile,
-                enable_sampling=False,
+            # The time-series metrics read only the full frames and the profile, so skip the validator's
+            # per-column fields and memorized-line count.
+            time_series_datasets = EvaluationDatasets.model_construct(
+                training=training, synthetic=synthetic, test=test, dataset_profile=dataset_profile
             )
             components.extend(
                 component_cls.from_evaluation_datasets(time_series_datasets, config)

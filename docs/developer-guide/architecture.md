@@ -336,7 +336,6 @@ Components include: Data Privacy Score, PII Replay Detection, Membership Inferen
 
 - LLM Utilities (`llm/`): model metadata, loading, and memory management
 - Privacy Module (`privacy/dp_transformers/`): Opacus integration for DP-SGD
-- Artifacts (`artifacts/`): data quality checks, field analysis, metadata management
 - Records System (`data_processing/records/`): JSON record and fragment handling
 
 ---

@@ -730,7 +730,8 @@ class HuggingFaceBackend(TrainingBackend):
         # Exclude PSEUDO_GROUP_COLUMN from schema (internal column for ungrouped time series)
         # The schema describes the records as the model reads them, with dates as text.
         schema_df = self._training_text(training_df).drop(columns=[PSEUDO_GROUP_COLUMN], errors="ignore")
-        self.dataset_schema = make_json_schema(schema_df)
+        # The job's profile says which columns are categorical; the allowed values come from the training split.
+        self.dataset_schema = make_json_schema(schema_df, self.dataset_profile)
         self.training_df = training_df
         self.test_df = test_df
 

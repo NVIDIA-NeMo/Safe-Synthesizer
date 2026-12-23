@@ -44,7 +44,8 @@ class Evaluator:
         test_df: Holdout (test) dataframe used by text-similarity and privacy metrics.
         workdir: Working directory for persisting artifacts.
         pii_replay_skipped_reason: Why PII replay could not run, shown in the report, or ``None``.
-        dataset_profile: The job's dataset profile, or ``None`` to profile the training data.
+        dataset_profile: The job's dataset profile. The training, test and synthetic frames hold
+            its value types, as a job's splits and generated records do.
     """
 
     summary: SafeSynthesizerSummary
@@ -59,13 +60,14 @@ class Evaluator:
         self,
         config: SafeSynthesizerParameters,
         generate_results: GenerateJobResults | pd.DataFrame,
+        *,
+        training_df: pd.DataFrame,
+        dataset_profile: DatasetProfile,
         pii_replacer_time: float | None = None,
         column_statistics: dict[str, ColumnStatistics] | None = None,
-        training_df: pd.DataFrame | None = None,
         test_df: pd.DataFrame | None = None,
         workdir: Workdir | None = None,
         pii_replay_skipped_reason: str | None = None,
-        dataset_profile: DatasetProfile | None = None,
     ):
         self.config = config
         self.generate_results = generate_results
@@ -87,7 +89,7 @@ class Evaluator:
         evaluation_start = time.monotonic()
         output = self.generate_results if isinstance(self.generate_results, pd.DataFrame) else self.generate_results.df
         report = MultimodalReport.from_dataframes(
-            training=self.training_df,  # ty: ignore[invalid-argument-type]
+            training=self.training_df,
             synthetic=output,
             test=self.test_df,
             config=self.config,
