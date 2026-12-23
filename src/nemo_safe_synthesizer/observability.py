@@ -73,6 +73,7 @@ __all__ = [
     "initialize_observability",
     "configure_logging_from_workdir",
     "get_logger",
+    "log_table",
     "TracedContext",
     "traced",
     "traced_user",
@@ -209,7 +210,7 @@ def _format_table_value(key: str, value: object) -> str:
     """Format values for user-facing Rich tables."""
     if isinstance(value, float):
         is_fraction = key.endswith("_fraction") or (
-            0 < value < 1 and key not in ("loss", "eval_loss") and not key.endswith(("_sec", "_seconds"))
+            0 < value < 1 and key not in ("loss", "eval_loss") and not key.endswith(("_sec", "_seconds", "_per_second"))
         )
         return f"{value:.2%}" if is_fraction else f"{value:.2f}"
     if isinstance(value, Mapping):
@@ -787,6 +788,15 @@ def get_logger(name: str | None = None) -> CategoryLogger:
     # This allows the package to be used as a library without taking over
     # the parent application's logging configuration
     return CategoryLogger(logging.getLogger(name))
+
+
+def log_table(logger: CategoryLogger, data: Mapping[str, object], title: str, *, debug: bool = False) -> None:
+    """Log ``data`` as a titled table through ``logger.user``, at info level or, with ``debug``, at debug level.
+
+    The console renders it as a Rich ASCII table; JSON logs keep the key/value pairs.
+    """
+    log = logger.user.debug if debug else logger.user.info
+    log("", extra={"ctx": {"render_table": True, "tabular_data": data, "title": title}})
 
 
 class TracedContext:
