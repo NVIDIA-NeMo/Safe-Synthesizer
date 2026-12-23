@@ -21,7 +21,6 @@ from nemo_safe_synthesizer.cli.settings import CLISettings
 from nemo_safe_synthesizer.cli.utils import merge_overrides
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import EntityType
-from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
 from nemo_safe_synthesizer.telemetry import DeploymentTypeEnum, TaskStatusEnum
 from nemo_safe_synthesizer.tooling import PreflightRenderContext
 
@@ -626,7 +625,6 @@ class TestValidateMode:
         cli_runner: CliRunner,
         dummy_csv: Path,
         mock_config: MagicMock,
-        mock_dataframe: MagicMock,
         mock_workdir: MagicMock,
         patched_run_dependencies: dict,
     ):
@@ -635,10 +633,9 @@ class TestValidateMode:
         ``run``/``train``.
         """
         mock_config.training.pretrained_model = "stub-model"
-        mock_dataframe.columns = ["col1", "col2"]
-        mock_dataframe.__len__.return_value = 2
 
         mock_ss = patched_run_dependencies["safe_synthesizer"]
+        mock_ss._data_source = pd.DataFrame({"col1": [1, 3], "col2": [2, 4]})
         mock_ss.preflight_report = MagicMock()
         mock_ss._preflight_config_path = mock_workdir.run_dir / "safe-synthesizer-config.yaml"
 
@@ -689,6 +686,7 @@ class TestRunReplacePii:
         self,
         cli_runner: CliRunner,
         dummy_csv: Path,
+        mock_dataframe: MagicMock,
         mock_workdir: MagicMock,
         patched_run_dependencies: dict,
     ) -> None:
@@ -702,10 +700,9 @@ class TestRunReplacePii:
         setup_kwargs = patched_run_dependencies["common_setup"].call_args.kwargs
         assert setup_kwargs["phase"] == "replace_pii"
         assert setup_kwargs["skip_wandb"] is True
-        assert setup_kwargs["load_data"] is False
 
         nss = patched_run_dependencies["safe_synthesizer"]
-        nss.with_data_source.assert_called_once_with(CsvSource.load(str(dummy_csv)))
+        nss.with_data_source.assert_called_once_with(mock_dataframe)
         nss.plan_pii_replacement.assert_called_once_with(
             output_path=mock_workdir.run_dir / "safe-synthesizer-config.yaml"
         )
@@ -719,6 +716,7 @@ class TestRunReplacePii:
         self,
         cli_runner: CliRunner,
         dummy_csv: Path,
+        mock_dataframe: MagicMock,
         mock_workdir: MagicMock,
         patched_run_dependencies: dict,
     ) -> None:
@@ -734,10 +732,7 @@ class TestRunReplacePii:
             output_path=mock_workdir.run_dir / "input_pii_replaced.csv",
             config_output_path=mock_workdir.run_dir / "safe-synthesizer-config.yaml",
         )
-        (data_source,) = nss.with_data_source.call_args.args
-        assert isinstance(data_source, CsvSource)
-        assert data_source.content == dummy_csv.read_bytes()
-        assert data_source.read_text().to_dict("list") == {"col1": ["1", "3"], "col2": ["2", "4"]}
+        nss.with_data_source.assert_called_once_with(mock_dataframe)
         nss.plan_pii_replacement.assert_not_called()
         nss.process_data.assert_not_called()
         nss.train.assert_not_called()
@@ -767,9 +762,6 @@ class TestRunReplacePii:
             output_path=mock_workdir.run_dir / "input_pii_replaced.parquet",
             config_output_path=mock_workdir.run_dir / "safe-synthesizer-config.yaml",
         )
-        (data_source,) = nss.with_data_source.call_args.args
-        assert isinstance(data_source, pd.DataFrame)
-        assert data_source["zip"].tolist() == ["02054", "10001"]
 
     def test_apply_honors_output_file(
         self,
@@ -798,39 +790,6 @@ class TestRunReplacePii:
             output_path=output_file,
             config_output_path=mock_workdir.run_dir / "safe-synthesizer-config.yaml",
         )
-
-    def test_apply_reads_a_non_csv_source_as_a_dataframe(
-        self,
-        cli_runner: CliRunner,
-        tmp_path: Path,
-        patched_run_dependencies: dict,
-    ) -> None:
-        json_source = tmp_path / "input.json"
-        json_source.write_text('[{"col1": 1}]')
-
-        result = cli_runner.invoke(run, ["replace-pii", "--data-source", str(json_source)], catch_exceptions=False)
-
-        assert result.exit_code == 0
-        (data_source,) = patched_run_dependencies["safe_synthesizer"].with_data_source.call_args.args
-        assert data_source.to_dict("list") == {"col1": [1]}
-
-    def test_plan_only_reports_missing_input_dataframe(
-        self,
-        cli_runner: CliRunner,
-        mock_logger: MagicMock,
-        mock_config: MagicMock,
-        mock_workdir: MagicMock,
-        patched_run_dependencies: dict,
-    ) -> None:
-        common_setup = patched_run_dependencies["common_setup"]
-        common_setup.side_effect = None
-        common_setup.return_value = (mock_logger, mock_config, None, mock_workdir)
-
-        result = cli_runner.invoke(run, ["replace-pii", "--plan-only"])
-
-        assert result.exit_code == 1
-        assert "Input data is required to plan or apply PII replacement." in result.output
-        patched_run_dependencies["safe_synthesizer_cls"].assert_not_called()
 
     def test_plan_only_writes_reusable_yaml(
         self,

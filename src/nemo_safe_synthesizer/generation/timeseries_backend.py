@@ -23,6 +23,7 @@ from vllm.sampling_params import SamplingParams
 
 from .. import utils
 from ..config import SafeSynthesizerParameters
+from ..data_processing.dataset_profile import apply_value_types, format_for_output
 from ..data_processing.record_utils import ParsedRecord, _parse_timestamp_to_seconds
 from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
@@ -472,9 +473,13 @@ class TimeseriesBackend(VllmBackend):
             # For group-based snapshots, save all records generated so far
             # For record-based snapshots, limit to threshold records
             max_records = None if is_group_based else snapshot.threshold
-            df = batches.to_dataframe(self.columns, max_num_records=max_records)
+            df = apply_value_types(
+                batches.to_dataframe(self.columns, max_num_records=max_records), self._dataset_profile
+            )
             # Sort by group and timestamp for consistent output
             df = self._sort_dataframe(df)
+            # Written like the final output: dates and decimals with the input's patterns.
+            df = format_for_output(df, self._dataset_profile)
         except Exception:
             logger.exception(f"Failed to build DataFrame for {snapshot.label}% snapshot")
             return
@@ -1204,7 +1209,8 @@ class TimeseriesBackend(VllmBackend):
         if self._flexible_timeseries:
             internal_path = self._in_progress_path(self._internal_output_path)
             internal_path.parent.mkdir(parents=True, exist_ok=True)
-            internal_df.to_csv(internal_path, index=False)
+            # Written like the final output: dates and decimals with the input's patterns.
+            format_for_output(internal_df, self._dataset_profile).to_csv(internal_path, index=False)
         return internal_df
 
     def _sort_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -1862,6 +1868,7 @@ class TimeseriesBackend(VllmBackend):
             columns=self.columns,
             max_num_records=None,  # Time-range based, not count-based
             elapsed_time=self.elapsed_time,
+            dataset_profile=self._dataset_profile,
         )
 
         internal_df = self._write_internal_output(self.gen_results.df)

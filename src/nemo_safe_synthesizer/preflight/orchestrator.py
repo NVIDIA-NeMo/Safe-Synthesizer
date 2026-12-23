@@ -28,6 +28,7 @@ from .types import (
 if TYPE_CHECKING:
     from ..config.inference_environment import InferenceEnvironment
     from ..config.parameters import SafeSynthesizerParameters
+    from ..data_processing.dataset_profile import DatasetProfile
     from ..llm.metadata import ModelMetadata
 
 __all__ = ["CRASH_CODE", "run_preflight"]
@@ -165,6 +166,7 @@ def run_preflight(
     config: SafeSynthesizerParameters,
     metadata: ModelMetadata,
     *,
+    dataset_profile: DatasetProfile,
     registry: PreflightRegistry | None = None,
     stages: frozenset[PreflightStage] | None = None,
     inference: InferenceEnvironment | None = None,
@@ -179,6 +181,8 @@ def run_preflight(
             original input dataset.
         config: Resolved configuration (``AutoConfigResolver`` already ran).
         metadata: Model metadata (tokenizer and context length).
+        dataset_profile: The job's dataset profile, whose patterns the token budget check writes
+            dates with.
         stages: Optional subset of stages to execute. Used when callers
             need early DataFrame validation before later processing has
             produced the final training split.
@@ -191,7 +195,9 @@ def run_preflight(
     effective_registry = _registry.get_registry() if registry is None else registry
     _warn_unknown_disabled_checks(config, effective_registry)
 
-    ctx = PreflightContext(data=data, config=config, metadata=metadata, inference=inference)
+    ctx = PreflightContext(
+        data=data, config=config, metadata=metadata, inference=inference, dataset_profile=dataset_profile
+    )
     report = PreflightReport(checks=_run_registry(ctx, effective_registry, stages=stages))
     n_checks = len(report.checks)
     n_skipped = sum(1 for c in report.checks if c.status == "skipped")

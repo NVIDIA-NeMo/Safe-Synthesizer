@@ -132,7 +132,10 @@ def make_json_schema(df: pd.DataFrame, string_length_multiple: float = STRING_LE
         col_schema = check_enum_type(series) or {}
 
         if not col_schema:
-            col_types = [JSON_TYPE_MAP.get(t, "string") for t in series.apply(lambda x: type(x).__name__).unique()]
+            # Missing values are typed as "null" below; nullable columns would otherwise report pd.NA as a string.
+            col_types = [
+                JSON_TYPE_MAP.get(t, "string") for t in series.dropna().apply(lambda x: type(x).__name__).unique()
+            ]
 
             col_types = list(set(col_types))
 

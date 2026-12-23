@@ -4,9 +4,8 @@
 import pytest
 
 from nemo_safe_synthesizer.evaluation.components.column_distribution import ColumnDistribution
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
-    EvaluationDatasets,
-)
+
+from ..conftest import profiled_evaluation_datasets
 
 
 @pytest.mark.slow
@@ -20,7 +19,7 @@ def test_column_distribution(fixture_evaluation_datasets_5k):
 @pytest.mark.slow
 def test_column_distribution_text_other(fixture_training_df_5k):
     """Statistical analysis on 5k rows - computationally expensive."""
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
+    evaluation_datasets = profiled_evaluation_datasets(
         fixture_training_df_5k[["text", "other"]], fixture_training_df_5k[["text", "other"]], None
     )
     column_distribution = ColumnDistribution.from_evaluation_datasets(evaluation_datasets)

@@ -19,9 +19,11 @@ from nemo_safe_synthesizer.evaluation.components.time_series_common import (
 )
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 
+from ..conftest import profiled_evaluation_datasets
+
 
 def _datasets(training_df: pd.DataFrame, synthetic_df: pd.DataFrame) -> EvaluationDatasets:
-    return EvaluationDatasets.from_dataframes(training_df, synthetic_df, enable_sampling=False)
+    return profiled_evaluation_datasets(training_df, synthetic_df, enable_sampling=False)
 
 
 def _frame(points: int = 200, seed: int = 0) -> pd.DataFrame:
@@ -63,16 +65,6 @@ def test_select_value_columns_reports_invalid_explicit_columns_with_label():
     assert "'group' is used for timestamp or sequence grouping" in error
 
 
-def test_select_value_columns_rejects_explicit_column_stored_as_text_in_synthetic_data():
-    training_df = _frame()
-    synthetic_df = training_df.copy()
-    synthetic_df["count"] = synthetic_df["count"].map(lambda value: f"n{value}")
-
-    _, error, _ = select_value_columns(_datasets(training_df, synthetic_df), ["count"], "time", "group", "test")
-
-    assert error == "Invalid test value columns: 'count' is not numeric in synthetic data"
-
-
 def test_select_value_columns_excludes_timestamp_group_and_pseudo_group_columns():
     frame = _frame()
     frame[PSEUDO_GROUP_COLUMN] = frame["count"]
@@ -93,17 +85,6 @@ def test_select_value_columns_keeps_training_numeric_column_that_collapsed_in_sy
     assert error is None
     assert "count" in columns
     assert excluded == []
-
-
-def test_select_value_columns_excludes_columns_synthetic_data_stores_as_text():
-    training_df = _frame()
-    synthetic_df = training_df.copy()
-    synthetic_df["count"] = synthetic_df["count"].map(lambda value: f"n{value}")
-
-    columns, _, excluded = select_value_columns(_datasets(training_df, synthetic_df), None, "time", "group", "test")
-
-    assert "count" not in columns
-    assert excluded == ["count"]
 
 
 def test_resolve_group_column_treats_missing_pseudo_group_as_global():

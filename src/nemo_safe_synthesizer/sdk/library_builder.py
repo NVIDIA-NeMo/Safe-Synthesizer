@@ -14,14 +14,23 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from ..cli.artifact_structure import Workdir
+from ..cli.artifact_structure import Workdir, _DatasetDir
 from ..config import (
     SafeSynthesizerParameters,
 )
+from ..config.columns import ValueType
 from ..config.evaluation_report_data import EvaluationReportData
 from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
+from ..data_processing.actions.dates import strptime_pattern
+from ..data_processing.dataset_profile import (
+    DatasetProfile,
+    datetimes_to_text,
+    format_for_output,
+    read_saved_profile,
+    restore_input_dtypes,
+)
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
 from ..errors import InternalError, ParameterError
 from ..llm.utils import get_device_name
@@ -86,7 +95,7 @@ def _warn_for_saved_default_drift(saved_config: SafeSynthesizerParameters) -> No
         )
 
 
-def _migrate_saved_holdout_count(saved_config_input: Any, training_path: Path, test_path: Path) -> Any:
+def _migrate_saved_holdout_count(saved_config_input: Any, dataset_dir: _DatasetDir) -> Any:
     """Replace a saved row-count ``data.holdout`` with the fraction the cached split holds out.
 
     Runs trained before ``data.holdout`` became a fraction can save a row count
@@ -99,14 +108,17 @@ def _migrate_saved_holdout_count(saved_config_input: Any, training_path: Path, t
     holdout = data.get("holdout")
     if isinstance(holdout, bool) or not isinstance(holdout, int | float) or holdout < 1:
         return saved_config_input
-    if not training_path.exists():
+    if not dataset_dir.training.exists():
         raise ParameterError(
             f"The saved run config sets data.holdout to the row count {holdout:g}, and the cached train/test split "
             "is missing, so the data would have to be split again. Holdout row counts are no longer supported, "
             "so retrain with a fraction such as 0.05."
         )
-    n_train = len(pd.read_csv(training_path, usecols=[0]))
-    n_test = len(pd.read_csv(test_path, usecols=[0])) if test_path.exists() and test_path.stat().st_size > 0 else 0
+    # Imported here: pyarrow comes only with the engine extra.
+    import pyarrow.parquet as pq
+
+    n_train = pq.ParquetFile(dataset_dir.training).metadata.num_rows
+    n_test = pq.ParquetFile(dataset_dir.test).metadata.num_rows if dataset_dir.test.exists() else 0
     fraction = n_test / (n_train + n_test)
     logger.user.warning(
         f"Saved run config sets data.holdout to the row count {holdout:g}, which is no longer supported. "
@@ -250,41 +262,6 @@ def _emit_nss_telemetry(ss: SafeSynthesizer, status: TaskStatusEnum, task: str =
         handler.stop()  # Flushes the queue and sends
     except Exception:  # noqa: BLE001
         pass  # Telemetry is best-effort; never disrupt the pipeline
-
-
-def _has_input_shape(dataframe: pd.DataFrame, source_text: pd.DataFrame) -> bool:
-    """Return whether ``source_text`` has the columns and row count of ``dataframe``."""
-    return list(source_text.columns) == list(dataframe.columns) and len(source_text) == len(dataframe)
-
-
-def _restore_unchanged_text(
-    original: pd.DataFrame,
-    transformed: pd.DataFrame,
-    source_text: pd.DataFrame,
-) -> pd.DataFrame:
-    """Return ``transformed`` with every cell that replacement left unchanged taken from ``source_text``.
-
-    Columns are matched by name. A column ``source_text`` lacks keeps its transformed values, such as a
-    date the typed read combined from separate date and time columns with ``parse_dates``.
-
-    Example:
-        A ZIP code column read as integers holds ``2054`` for the file's ``"02054"``. Replacement
-        leaves it unchanged, so the output gets ``"02054"`` back, while replaced cells keep their
-        new values.
-    """
-    text = source_text.set_axis(original.index)
-    text_names = text.columns.tolist()
-    output = transformed.copy()
-    for position, name in enumerate(original.columns):
-        if text_names.count(name) != 1:
-            continue
-        before = original.iloc[:, position]
-        after = transformed.iloc[:, position]
-        # Nullable dtypes compare missing values as NA, which counts as changed until filled.
-        unchanged = before.eq(after).astype("boolean").fillna(False) | (before.isna() & after.isna())
-        merged = after.astype(object).where(~unchanged, text.iloc[:, text_names.index(name)])
-        output.isetitem(position, merged.to_numpy(dtype=object))
-    return output
 
 
 class SafeSynthesizer(ConfigBuilder):
@@ -447,13 +424,10 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         # Use source paths which point to parent workdir when resuming for generation
         config_file = self._workdir.source_config
-        training_path = self._workdir.source_dataset.training
-        test_path = self._workdir.source_dataset.test
-        assert isinstance(training_path, Path) and isinstance(test_path, Path)
 
         with config_file.open() as file:
             saved_config_input = json.load(file)
-        saved_config_input = _migrate_saved_holdout_count(saved_config_input, training_path, test_path)
+        saved_config_input = _migrate_saved_holdout_count(saved_config_input, self._workdir.source_dataset)
         unknown_fields_override = self._unknown_fields_override
         if runtime_config is not None and "unknown_fields" in runtime_config.model_fields_set:
             unknown_fields_override = runtime_config.unknown_fields
@@ -491,16 +465,13 @@ class SafeSynthesizer(ConfigBuilder):
         # Always prefer cached train/test splits to preserve the exact split from training.
         # This ensures evaluation metrics are consistent and privacy guarantees are maintained.
         # Only fall back to with_data_source() data if cached files are missing.
-        if training_path.exists():
+        source_dataset = self._workdir.source_dataset
+        if source_dataset.training.exists():
             logger.info("Loading cached train/test split from training run")
-            # training_path persists the original training split for evaluation.
-            self._original_training_df = pd.read_csv(training_path)
-            # test.csv may not exist (holdout=0) or may be empty (old runs with holdout=0).
-            if test_path.exists() and test_path.stat().st_size > 0:
-                self._test_df = pd.read_csv(test_path)
-            else:
+            # The training split persists the original training split for evaluation.
+            self._original_training_df, self._test_df, self._dataset_profile = _read_cached_splits(source_dataset)
+            if self._test_df is None:
                 logger.info("No test split loaded (holdout was disabled for this run)")
-                self._test_df = None
             # Mark that we have fully loaded from the saved run, including cached splits.
             self._loaded_from_save_path = True
         elif self._data_source is not None:
@@ -585,7 +556,6 @@ class SafeSynthesizer(ConfigBuilder):
         output_path: Path | str | None = None,
         *,
         config_output_path: Path | str | None = None,
-        source_text: pd.DataFrame | None = None,
     ) -> TransformResult:
         """Replace PII in the complete configured input dataframe.
 
@@ -600,30 +570,24 @@ class SafeSynthesizer(ConfigBuilder):
         Args:
             output_path: Optional destination for the replaced data, written as
                 Parquet when it ends in ``.parquet`` and as CSV otherwise.
-                Parquet keeps the dataframe's column types; CSV keeps unchanged
-                cells as they appeared in a CSV input (see ``source_text``).
+                Columns replacement didn't change are as the input had them: a
+                DataFrame or Parquet input's own columns, or, in a CSV written
+                from a CSV input, the file's own text, such as ``"N/A"``. The
+                returned ``transformed_df`` holds a CSV input's columns with
+                their saved formats and missing values as ``NaN``.
             config_output_path: Optional destination for the complete reusable
                 configuration. Its ``replace_pii.replacement_plan``, with its
                 comments, is also written to
                 ``pii_replacement_plan.yaml`` beside it; see
                 ``plan_pii_replacement``.
-            source_text: Optional copy of the input with every cell as the
-                text in its source file, such as ``pd.read_csv(path, dtype=str,
-                na_filter=False)``. The replaced CSV takes every cell that
-                replacement left unchanged from it, so values such as ZIP code
-                ``"02054"`` and ``"N/A"`` are written exactly as they appeared
-                instead of as ``2054`` and an empty cell. Defaults to a text
-                parse of the same bytes the input was read from when
-                ``with_data_source`` was given a CSV path, URL, or ``CsvSource``.
 
         Returns:
             The replacement result, including aggregate statistics and the
             transformed dataframe.
 
         Raises:
-            ParameterError: If PII replacement is disabled or invalid, no
-                dataframe data source is configured, or ``source_text`` does
-                not have the input's columns and row count.
+            ParameterError: If PII replacement is disabled or invalid, or no
+                dataframe data source is configured.
 
         Example::
 
@@ -648,7 +612,7 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_plan_source = None
         self._stage = None
         try:
-            result = self._replace_full_input_pii(output_path, config_output_path, source_text)
+            result = self._replace_full_input_pii(output_path, config_output_path)
             _emit_nss_telemetry(self, TaskStatusEnum.COMPLETED, task="replace_pii")
         except KeyboardInterrupt:
             _emit_nss_telemetry(self, TaskStatusEnum.CANCELED, task="replace_pii")
@@ -662,21 +626,22 @@ class SafeSynthesizer(ConfigBuilder):
         self,
         output_path: Path | str | None,
         config_output_path: Path | str | None,
-        source_text: pd.DataFrame | None,
     ) -> TransformResult:
+        # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
+        from ..data_processing.parquet_io import write_parquet
+
         resolved = self.plan_pii_replacement(output_path=config_output_path)
 
         config = self._nss_config
         dataframe = self._data_source
         if config is None or not isinstance(dataframe, pd.DataFrame):
             raise InternalError("PII replacement planning finished without a dataframe data source")
-        if source_text is not None and not _has_input_shape(dataframe, source_text):
-            raise ParameterError("source_text must have the same columns and row count as the data source")
         from ..pii_replacer import TabularPiiReplacer
 
         self._stage = RunStageEnum.PII_REPLACEMENT
         result = TabularPiiReplacer(
             resolved,
+            dataset_profile=self._profile,
             data_config=config.data,
             time_series=config.time_series,
         ).replace(dataframe)
@@ -684,32 +649,85 @@ class SafeSynthesizer(ConfigBuilder):
         self._replace_pii_config = result.resolved_config
         self._column_statistics = result.column_statistics
         self._pii_replacer_time = result.replacement_time_seconds
+        typed = result.transformed_df
+        profile = self._profile
+        if self._input_frame is not None:
+            # A DataFrame or Parquet input: untouched columns exactly as given, replaced ones in the input's types.
+            output = self._input_frame.copy(deep=False)
+            for name in _replaced_columns(result):
+                restored = restore_input_dtypes(typed[[name]], profile)[name]
+                output[name] = restored.set_axis(output.index)
+        else:
+            # A CSV input: every column written with its saved format, as a CSV holds them.
+            output = format_for_output(typed, profile)
 
         self._stage = RunStageEnum.SAVING
-        if output_path is not None and Path(output_path).suffix.lower() == ".parquet":
-            # Parquet stores column types, so the replaced frame is written as is.
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            result.transformed_df.to_parquet(output_path, index=False)
-            logger.info(f"Saved PII-replaced data to {output_path}")
-        elif output_path is not None:
-            replacement_output_path = Path(output_path)
-            replacement_output_path.parent.mkdir(parents=True, exist_ok=True)
-            # The text form is parsed only now, from the bytes the input was read from, so it costs no
-            # memory during planning and cannot disagree with the input if the file has since changed.
-            if source_text is None and self._data_source_csv is not None:
-                # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
-                source_text = self._data_source_csv.read_text().rename(columns=str)
-                # The text read can lack columns the typed read derived, such as combined dates, but has every row.
-                if len(source_text) != len(dataframe):
-                    raise InternalError("the text read of the CSV data source has a different row count")
-            output = (
-                result.transformed_df
-                if source_text is None
-                else _restore_unchanged_text(dataframe, result.transformed_df, source_text)
-            )
-            output.to_csv(replacement_output_path, index=False)
-            logger.info(f"Saved PII-replaced data to {replacement_output_path}")
+        if output_path is not None:
+            path = Path(output_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix.lower() == ".parquet":
+                write_parquet(output, path)
+            else:
+                self._with_csv_text(output, _replaced_columns(result)).to_csv(path, index=False)
+            logger.info(f"Saved PII-replaced data to {path}")
+        result.transformed_df = output
         return result
+
+    def _with_csv_text(self, output: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
+        """Return replace-only output for a CSV file, with a CSV input's cells as the file wrote them.
+
+        Columns replacement didn't change are the file's text, such as ``"N/A"`` or ``" 77516"``;
+        in replaced columns, cells left blank keep the file's text too. The text is read only now,
+        from the bytes the input was read from. Inputs not read as text are returned as they are.
+        """
+        if self._data_source_csv is None or self._input_frame is not None:
+            return output
+        # Column names become text as in ``_resolve_datasource``, so a headerless file's ``0`` matches ``"0"``.
+        text = self._data_source_csv.read_text().rename(columns=str)
+        if len(text) != len(output):
+            raise InternalError("the text read of the CSV data source has a different row count")
+        text = text.set_axis(output.index)
+        written = output.copy(deep=False)
+        for name in written.columns:
+            if name not in text.columns:
+                continue
+            if name in replaced:
+                written[name] = written[name].astype(object).where(written[name].notna(), text[name])
+            else:
+                written[name] = text[name]
+        return written
+
+    @property
+    def _profile(self) -> DatasetProfile:
+        """The dataset profile, made when the data is loaded or read back with a saved run's splits."""
+        if self._dataset_profile is None:
+            raise InternalError("the dataset profile was used before the data was loaded")
+        return self._dataset_profile
+
+    def _use_profile_timestamp_format(self) -> None:
+        """Give time series the timestamp format found at load, unless the user set one.
+
+        The dataset profile saves a DATETIME column's strftime format after checking that it reads and prints
+        back every value, so time series no longer guesses the format from the first timestamp.
+
+        Removed in #861: time series takes the timestamp format only from data.columns.
+        """
+        config = self._nss_config
+        if config is None:
+            return
+        time_series = config.time_series
+        if not time_series.is_timeseries or time_series.timestamp_format is not None:
+            return
+        column = self._profile.get(time_series.timestamp_column or "")
+        if column is None or column.value_type != ValueType.DATETIME or column.pattern is None:
+            return
+        timestamp_format = strptime_pattern(column.pattern)
+        logger.info(f"Using timestamp format {timestamp_format!r} for time-series column {column.name!r}")
+        self._nss_config = config.model_copy(
+            update={"time_series": time_series.model_copy(update={"timestamp_format": timestamp_format})}
+        )
+        # The time-series section too: ``resolve()``, as PII planning calls it, rebuilds the config from the sections.
+        self._time_series_config = self._time_series_config.model_copy(update={"timestamp_format": timestamp_format})
 
     def _detect_pii_for_replay(self, training_df: pd.DataFrame) -> None:
         """Detect PII in the training split without replacing it, so PII replay can run with replacement off.
@@ -727,6 +745,7 @@ class SafeSynthesizer(ConfigBuilder):
         try:
             result = TabularPiiReplacer(
                 ReplacePiiConfig(),
+                dataset_profile=self._profile,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
                 inference=self._inference,
@@ -767,7 +786,9 @@ class SafeSynthesizer(ConfigBuilder):
         Returns:
             Self for method chaining.
         """
+        # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
         from ..config.autoconfig import AutoConfigResolver
+        from ..data_processing.parquet_io import write_parquet
         from ..holdout.holdout import Holdout
         from ..llm.metadata import ModelMetadata
         from ..preflight import PreflightStage, run_preflight
@@ -788,6 +809,7 @@ class SafeSynthesizer(ConfigBuilder):
 
         self._resolve_nss_config()
         self._resolve_datasource()
+        self._use_profile_timestamp_format()
         workdir = self._workdir
         if workdir is None:
             raise InternalError("SafeSynthesizer workdir is unavailable")
@@ -807,6 +829,7 @@ class SafeSynthesizer(ConfigBuilder):
             ModelMetadata.stub(self._nss_config),
             stages=frozenset({PreflightStage.CONFIG, PreflightStage.DATAFRAME}),
             inference=self._inference,
+            dataset_profile=self._profile,
         )
         self.preflight_report = preflight
         if preflight.errors:
@@ -830,7 +853,8 @@ class SafeSynthesizer(ConfigBuilder):
         self._column_statistics = None
         self._pii_replay_skipped_reason = None
 
-        resolver = AutoConfigResolver(self._training_df, self._nss_config)
+        # Autoconfig's token estimate measures dates as training writes them.
+        resolver = AutoConfigResolver(datetimes_to_text(self._training_df, self._profile), self._nss_config)
         resolved_config = resolver()
         self._nss_config = resolved_config
 
@@ -842,6 +866,7 @@ class SafeSynthesizer(ConfigBuilder):
             # subset and can fall just below the 99% threshold.
             replacement_result = TabularPiiReplacer(
                 self._nss_config.replace_pii,
+                dataset_profile=self._profile,
                 data_config=self._nss_config.data,
                 time_series=self._nss_config.time_series,
             ).replace(original_training_df, check_pattern_coverage=False)
@@ -893,7 +918,11 @@ class SafeSynthesizer(ConfigBuilder):
             self._preflight_config_path = config_path
 
         preflight = run_preflight(
-            self._training_df, self._nss_config, metadata_for_preflight, inference=self._inference
+            self._training_df,
+            self._nss_config,
+            metadata_for_preflight,
+            inference=self._inference,
+            dataset_profile=self._profile,
         )
         self.preflight_report = preflight
         for issue in preflight.warnings:
@@ -920,14 +949,21 @@ class SafeSynthesizer(ConfigBuilder):
         # reloaded by load_from_save_path and used for evaluation metrics.
         assert self._workdir is not None
         self._workdir.ensure_directories()
-        # ``training.csv`` is the canonical persisted original training split.
-        self._original_training_df.to_csv(self._workdir.dataset.training, index=False)
+        # ``training.parquet`` is the canonical persisted original training split. Parquet keeps
+        # each column's value type from the dataset profile, so resuming reads the same values back.
+        # Its metadata holds the profile's stored form, from which resuming rebuilds the profile
+        # (see read_saved_profile).
+        write_parquet(
+            self._original_training_df,
+            self._workdir.dataset.training,
+            metadata=self._profile.stored_form(),
+        )
         if not self._training_df.equals(self._original_training_df):
             # The transformed (e.g. PII-replaced) training data is saved for
             # inspection only -- we don't need it in the generation or evaluation phase.
-            self._training_df.to_csv(self._workdir.dataset.transformed_training, index=False)
+            write_parquet(self._training_df, self._workdir.dataset.transformed_training)
         if self._test_df is not None:
-            self._test_df.to_csv(self._workdir.dataset.test, index=False)
+            write_parquet(self._test_df, self._workdir.dataset.test)
         return self
 
     @traced("SafeSynthesizer.train", category=LogCategory.RUNTIME)
@@ -945,8 +981,6 @@ class SafeSynthesizer(ConfigBuilder):
             RuntimeError: If called after ``load_from_save_path()`` or
                 before ``process_data()``.
         """
-        from datasets import Dataset
-
         from ..training.huggingface_backend import HuggingFaceBackend
 
         if self._loaded_from_save_path:
@@ -971,12 +1005,12 @@ class SafeSynthesizer(ConfigBuilder):
         self.trainer = HuggingFaceBackend(
             params=self._nss_config,
             model_metadata=self._llm_metadata,
-            training_dataset=Dataset.from_pandas(self._training_df),
+            # Dates stay datetimes, so grouped records sort by date; the assembler writes each date
+            # in the input's own format as it builds the training text.
+            training_data=self._training_df,
             action_executor=None,
-            verbose_logging=True,
-            maybe_split_dataset=True,
-            artifact_path=None,
             workdir=self._workdir,
+            dataset_profile=self._profile,
         )
         self.trainer.load_model()
         self.trainer.train()
@@ -1017,13 +1051,16 @@ class SafeSynthesizer(ConfigBuilder):
         assert self._workdir is not None
         # Select backend based on time_series configuration
         if self._nss_config.time_series and self._nss_config.time_series.is_timeseries:
-            self.generator = TimeseriesBackend(
-                config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
-            )
+            backend: type[VllmBackend] = TimeseriesBackend
         else:
-            self.generator = VllmBackend(
-                config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
-            )
+            backend = VllmBackend
+        # On resume, the profile was read back with the cached splits.
+        self.generator = backend(
+            config=self._nss_config,
+            model_metadata=self._llm_metadata,
+            workdir=self._workdir,
+            dataset_profile=self._profile,
+        )
 
         try:
             self.generator.initialize()
@@ -1065,15 +1102,17 @@ class SafeSynthesizer(ConfigBuilder):
                 and self._pii_replay_skipped_reason is None
             ):
                 self._detect_pii_for_replay(self._original_training_df)
+            # Evaluation reads each column in its profile's value type, so DATETIME columns are datetimes.
             self.evaluator = Evaluator(
                 config=self._nss_config,
-                generate_results=self.generator.gen_results,
+                generate_results=self.generator.gen_results.df,
                 pii_replacer_time=self._pii_replacer_time,
                 column_statistics=self._column_statistics,
                 training_df=self._original_training_df,
                 test_df=self._test_df,
                 workdir=self._workdir,
                 pii_replay_skipped_reason=self._pii_replay_skipped_reason,
+                dataset_profile=self._profile,
             )
             self.evaluator.evaluate()
             evaluation_time = self.evaluator.evaluation_time
@@ -1100,6 +1139,9 @@ class SafeSynthesizer(ConfigBuilder):
             report=report,
             generate_results=self.generator.gen_results,
         )
+        if isinstance(self.results.synthetic_data, pd.DataFrame):
+            # Columns that were pandas category, or text read as numbers, in a DataFrame input get that dtype back.
+            self.results.synthetic_data = restore_input_dtypes(self.results.synthetic_data, self._profile)
         return self
 
     def run(self, output_file: Path | str | None = None) -> None:
@@ -1174,7 +1216,9 @@ class SafeSynthesizer(ConfigBuilder):
                 output_file = workdir.output_file
 
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        self.results.synthetic_data.to_csv(str(output_file), index=False)
+        # DECIMAL columns are written with the input's decimal places, so 12.5 is written 12.50, and
+        # DATETIME columns with the input's date format.
+        format_for_output(self.results.synthetic_data, self._profile).to_csv(str(output_file), index=False)
         logger.info(f"Saved synthetic data to {output_file}")
 
         report_path = workdir.evaluation_report
@@ -1212,3 +1256,27 @@ class SafeSynthesizer(ConfigBuilder):
             except Exception:
                 logger.exception(f"Failed to save evaluation report data to {data_path}; continuing without it.")
         data_path.unlink(missing_ok=True)
+
+
+def _replaced_columns(result: TransformResult) -> set[str]:
+    """Return the names of the columns PII replacement changed."""
+    return {name for name, stats in result.column_statistics.items() if stats.is_transformed}
+
+
+def _read_cached_splits(dataset_dir: _DatasetDir) -> tuple[pd.DataFrame, pd.DataFrame | None, DatasetProfile]:
+    """Read a training run's cached training and test splits and its dataset profile.
+
+    The test split is missing when holdout was disabled.
+
+    Raises:
+        InternalError: If the training split holds no dataset profile; every run saves one there.
+    """
+    # Imported here: parquet_io needs pyarrow, which only the engine extra installs.
+    from ..data_processing.parquet_io import read_parquet
+
+    training = read_parquet(dataset_dir.training)
+    test = read_parquet(dataset_dir.test) if dataset_dir.test.exists() else None
+    profile = read_saved_profile(dataset_dir.training)
+    if profile is None:
+        raise InternalError(f"{dataset_dir.training} holds no dataset profile")
+    return training, test, profile

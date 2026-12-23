@@ -14,6 +14,7 @@ from nemo_safe_synthesizer.data_processing.actions.data_actions import (
     DropDuplicates,
     data_actions_fn,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.data_processing.record_utils import normalize_record_keys
 from nemo_safe_synthesizer.errors import GenerationError
 from nemo_safe_synthesizer.generation.batch import Batch
@@ -403,7 +404,9 @@ class TestGenerateJobResultsFromBatches:
         b = _make_batch_with_tokens([10, 20], [5], completion_tokens=100, tok_time=0.05)
         gen = GenerationBatches(batches=[b])
         gen.job_complete()
-        results = GenerateJobResults.from_batches(gen, max_num_records=None, columns=["a"], elapsed_time=2.0)
+        results = GenerateJobResults.from_batches(
+            gen, max_num_records=None, columns=["a"], elapsed_time=2.0, dataset_profile=DatasetProfile(columns=[])
+        )
 
         assert results.num_completion_tokens == 100
         assert results.num_valid_record_tokens == 30
@@ -419,7 +422,9 @@ class TestGenerateJobResultsFromBatches:
         b = _make_batch_with_tokens([], [], completion_tokens=0)
         gen = GenerationBatches(batches=[b])
         gen.job_complete()
-        results = GenerateJobResults.from_batches(gen, max_num_records=None, columns=["a"], elapsed_time=2.0)
+        results = GenerateJobResults.from_batches(
+            gen, max_num_records=None, columns=["a"], elapsed_time=2.0, dataset_profile=DatasetProfile(columns=[])
+        )
 
         assert results.num_completion_tokens is None
         assert results.tokens_per_second is None

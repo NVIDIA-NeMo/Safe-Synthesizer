@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.data_processing.assembler import (
     TrainingExampleAssembler,
     _should_flush_example,
 )
+from nemo_safe_synthesizer.data_processing.dataset_profile import read_columns
 from nemo_safe_synthesizer.data_processing.record_utils import (
     check_if_records_are_ordered,
     extract_records_from_jsonl_string,
@@ -805,6 +806,34 @@ def test_sequential_assembler_group_values(
     assert assembler._get_timeseries_group_values() == ["A", "B"]
 
 
+def test_sequential_assembler_writes_datetime_group_values_with_their_pattern(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_session_cache_dir: str,
+    fixture_sequential_metadata: ModelMetadata,
+):
+    """A DATETIME group column's values are registered as the text the training records write."""
+    df = pd.DataFrame(
+        {
+            "day": pd.to_datetime(["2024-01-15", "2024-01-15", "2024-02-01"]),
+            "time": [1, 2, 1],
+            "value": [10, 20, 30],
+        }
+    )
+
+    assembler = SequentialExampleAssembler(
+        dataset=Dataset.from_pandas(df, preserve_index=False),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_sequential_metadata,
+        group_training_examples_by="day",
+        order_training_examples_by="time",
+        cache_file_path=fixture_session_cache_dir,
+        seed=42,
+        datetime_patterns={"day": "%m/%d/%Y"},
+    )
+
+    assert assembler._get_timeseries_group_values() == ["01/15/2024", "02/01/2024"]
+
+
 def test_should_flush_example_boundary_conditions():
     """Test _should_flush_example returns correct values for boundary conditions.
 
@@ -1038,3 +1067,27 @@ def test_sequential_assembler_single_group_with_pseudo_column(
             # Pseudo group column should not appear in the records (excluded from JSONL)
             for record in records:
                 assert PSEUDO_GROUP_COLUMN not in record, f"Pseudo group column found in record: {record}"
+
+
+def test_grouped_assembler_orders_dates_by_date_and_writes_them_in_their_pattern(
+    fixture_tokenizer: PreTrainedTokenizer,
+    fixture_llm_metadata: ModelMetadata,
+    fixture_session_cache_dir: str,
+):
+    """A month-first date column is sorted by date, not as text, and trained on as the input wrote it."""
+    text = pd.DataFrame({"user": ["a", "a", "a"], "day": ["01/13/2020", "02/01/2019", "12/31/2019"]})
+    records, profile = read_columns(text, from_text=True)
+    assembler = GroupedDataExampleAssembler(
+        group_training_examples_by="user",
+        order_training_examples_by="day",
+        dataset=Dataset.from_pandas(records),
+        tokenizer=fixture_tokenizer,
+        metadata=fixture_llm_metadata,
+        cache_file_path=fixture_session_cache_dir,
+        seed=1,
+        datetime_patterns=profile.datetime_patterns(),
+    )
+    group_text = fixture_tokenizer.decode(assembler.training_dataset[0]["input_ids"], skip_special_tokens=True)
+    assert isinstance(group_text, str)
+    days = [json.loads(record)["day"] for record in extract_records_from_jsonl_string(group_text)]
+    assert days == ["02/01/2019", "12/31/2019", "01/13/2020"]

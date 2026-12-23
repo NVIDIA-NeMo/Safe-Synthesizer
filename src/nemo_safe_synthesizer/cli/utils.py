@@ -206,8 +206,7 @@ def common_setup(
     skip_wandb: bool = False,
     quiet: bool = False,
     run_name: str | None = None,
-    load_data: bool = True,
-) -> tuple["CategoryLogger", SafeSynthesizerParameters, pd.DataFrame | None, Workdir]:
+) -> tuple["CategoryLogger", SafeSynthesizerParameters, pd.DataFrame | CsvSource | None, Workdir]:
     """Common setup for all run commands using unified CLISettings.
 
     The setup order is:
@@ -228,9 +227,6 @@ def common_setup(
         quiet: If ``True``, suppress console log output (file logging is unaffected)
         run_name: Explicit run name for the artifact directory (e.g. ``"validate"``).
             When set, replaces the auto-generated timestamp so repeated runs reuse the same path.
-        load_data: If ``False``, skip step 4's dataset read and return ``None`` for the dataframe.
-            Dataset overrides from the registry still apply. ``replace-pii`` uses this to read the
-            source itself with ``fetch_data_source_for_replacement``.
 
     Returns:
         Tuple of (logger, config, dataframe, workdir). For generate-only runs with
@@ -275,19 +271,17 @@ def common_setup(
     # test_overrides_config_registry_and_cli for examples of how the resolution
     # is expected to work.
     synthesis_overrides: dict[str, Any] | None = dict()
-    df: pd.DataFrame | None = None
+    df: pd.DataFrame | CsvSource | None = None
     if settings.data_source:
         dataset_info = dataset_registry.get_dataset(settings.data_source)
         if not resume:
             synthesis_overrides = merge_dicts(synthesis_overrides, dataset_info.overrides or dict())
-        if load_data:
-            df = dataset_info.fetch()
+        # A CSV is kept as its bytes, so the SDK reads every cell as text and decides each column's type.
+        df = dataset_info.fetch()
     elif resume:
         # For generate-only runs without --data-source, verify cached dataset exists.
-        # test.csv may legitimately be absent when holdout=0.
-        cached_training = workdir.source_dataset.training
-        assert isinstance(cached_training, Path)
-        if not cached_training.exists():
+        # The test split may legitimately be absent when holdout=0.
+        if not workdir.source_dataset.training.exists():
             raise click.ClickException(
                 f"No cached dataset found in workdir: {workdir.source_dataset.path}\n\n"
                 "Either provide --data-source to load a dataset, or ensure the workdir "
@@ -326,23 +320,6 @@ def data_source_extension(settings: "CLISettings") -> str:
     if not settings.data_source:
         return ""
     return file_extension(_dataset_registry(settings).get_dataset(settings.data_source).get_url())
-
-
-def fetch_data_source_for_replacement(settings: "CLISettings") -> pd.DataFrame | CsvSource | None:
-    """Load ``settings.data_source`` for standalone PII replacement.
-
-    A CSV or TXT file is returned as a ``CsvSource`` holding the file's bytes, read once, so
-    the replaced output can later take unchanged cells from a text parse of those same bytes.
-    Other formats are returned as the dataframe from ``DatasetInfo.fetch``.
-
-    Returns:
-        The data source, or ``None`` when ``settings.data_source`` is not set.
-    """
-    if not settings.data_source:
-        return None
-    dataset = _dataset_registry(settings).get_dataset(settings.data_source)
-    csv_source = dataset.fetch_csv_source()
-    return dataset.fetch() if csv_source is None else csv_source
 
 
 def _apply_inference_cli_overrides(

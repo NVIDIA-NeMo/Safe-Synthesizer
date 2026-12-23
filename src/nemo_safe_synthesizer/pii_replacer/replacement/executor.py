@@ -23,7 +23,7 @@ from ..transform_result import (
     StructuredReplacementRecord,
 )
 from .addresses import AddressParts, detect_address_parts
-from .canonicalization import canonicalize_scalar, is_missing_scalar, readable_value
+from .canonicalization import canonicalize_scalar, is_missing_scalar
 from .collisions import IDENTIFIER_ENTITY_TYPES, CandidateChooser, ReplacementOutcome, ReplacementOwners, all_distinct
 from .detection import FreeTextDetector
 from .free_text import FreeTextColumnStatistics, FreeTextReplacementExecutor
@@ -773,7 +773,7 @@ def _resolved_dependency_values(
         if value is None:
             continue
         source_mappings = mappings.get(dependency.column_name, {})
-        normalized = readable_value(value).casefold()
+        normalized = value.normalized_value.casefold()
         resolved.append((entity_type, source_mappings.get(normalized, (normalized,))))
     return tuple(resolved)
 

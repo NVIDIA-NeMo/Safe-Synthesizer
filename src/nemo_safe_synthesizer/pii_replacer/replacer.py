@@ -18,6 +18,7 @@ from ..config.replace_pii import (
     ReplacePiiConfig,
 )
 from ..config.time_series import TimeSeriesParameters
+from ..data_processing.dataset_profile import DatasetProfile, convert_replaced_columns
 from ..errors import InternalError
 from ..observability import get_logger
 from .planning import resolve_replacement_config
@@ -42,13 +43,15 @@ class TabularPiiReplacer:
 
     The replacement module owns plan resolution, DAG execution, free-text span
     detection and rewriting, positional row identity, scope keys, synthetic
-    value generation, and statistics. ``replace`` returns a new dataframe and
-    never mutates the caller's frame or writes artifacts. The pipeline remains
+    value generation, and statistics. ``replace`` returns a new dataframe, in the
+    profile's value types, and never mutates the caller's frame or writes artifacts. The pipeline remains
     responsible for deciding whether and where to persist the resolved
     configuration.
 
     Args:
         config: PII replacement configuration, including the replacement plan.
+        dataset_profile: The dataset profile ``read_columns`` made from the input, which gives
+            each replaced column its value type.
         data_config: Input data configuration used to validate and execute the
             resolved plan.
         time_series: Optional time-series configuration used to protect ordering
@@ -61,11 +64,13 @@ class TabularPiiReplacer:
         self,
         config: ReplacePiiConfig,
         *,
+        dataset_profile: DatasetProfile,
         data_config: DataParameters,
         time_series: TimeSeriesParameters | None = None,
         inference: InferenceEnvironment | None = None,
     ) -> None:
         self._config = config
+        self._dataset_profile = dataset_profile
         self._data_config = data_config
         self._time_series = time_series
         self._inference = inference
@@ -79,8 +84,11 @@ class TabularPiiReplacer:
     ) -> TransformResult:
         """Return a replacement result for ``df`` without mutating ``df``.
 
+        Replacement writes new values as text; each replaced column is read back in its profile's
+        value type (see ``convert_replaced_columns``).
+
         Args:
-            df: Dataframe whose planned PII values should be replaced.
+            df: Dataframe whose planned PII values should be replaced, in the profile's value types.
             capture_replacement_map: Include sensitive per-occurrence replacement
                 provenance and accepted free-text span traces in the result. The
                 default leaves this data unavailable so ordinary calls do not
@@ -92,7 +100,8 @@ class TabularPiiReplacer:
                 the threshold does not reject a plan the full input accepted.
 
         Raises:
-            ParameterError: If the configured plan is invalid for ``df``.
+            ParameterError: If the configured plan is invalid for ``df``, or a replaced column's
+                new values don't fit its value type.
             GenerationError: If a replacement cannot be generated.
         """
         started = time.perf_counter()
@@ -108,8 +117,19 @@ class TabularPiiReplacer:
             logger.user.warning("The PII replacement plan lists no columns, so no values are replaced")
         executor = self._executor(resolved_config, capture_replacement_map=capture_replacement_map)
         execution = executor.execute(df)
+        plan = resolved_config.inline_plan
+        assert plan is not None  # _executor raises when the plan was not resolved
+        transformed = convert_replaced_columns(
+            execution.dataframe,
+            df,
+            self._dataset_profile,
+            {name for name, stats in execution.column_statistics.items() if stats.is_transformed},
+            plan_patterns={
+                spec.column_name: spec.pattern for spec in plan.columns_to_replace if spec.pattern is not None
+            },
+        )
         return TransformResult(
-            transformed_df=execution.dataframe,
+            transformed_df=transformed,
             column_statistics=execution.column_statistics,
             resolved_config=resolved_config,
             generation_statistics=execution.generation_statistics,

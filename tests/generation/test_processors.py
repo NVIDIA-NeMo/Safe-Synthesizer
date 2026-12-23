@@ -15,6 +15,7 @@ from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.generate import ValidationParameters
 from nemo_safe_synthesizer.data_processing.assembler import TrainingExampleAssembler
 from nemo_safe_synthesizer.data_processing.dataset import make_json_schema
+from nemo_safe_synthesizer.data_processing.record_utils import DATETIME_PATTERNS_KEY
 from nemo_safe_synthesizer.generation.processors import (
     GroupedDataProcessor,
     TabularDataProcessor,
@@ -167,6 +168,25 @@ def test_grouped_data_processor_out_of_order_records(
     assert len(response.invalid_records) == 5
     assert len(response.errors) == 5
     assert response.errors[-1] == ("Group not ordered", "groupby")
+
+
+# Purpose: A DATETIME order column is compared as dates parsed with its pattern, not as text.
+# Data: One group whose month-first dates are in date order but not in text order.
+# Asserts: All 3 records are valid, with no "Group not ordered" error.
+def test_grouped_data_processor_orders_dates_by_date(fixture_validation_config: ValidationParameters):
+    days = ["02/01/2019", "12/31/2019", "01/13/2020"]
+    schema = make_json_schema(pd.DataFrame({"user": ["a", "a", "b"], "day": days}))
+    group = BOS + "".join(f'{{"user":"a","day":"{day}"}}\n' for day in days) + EOS
+    response = GroupedDataProcessor(
+        schema={**schema, DATETIME_PATTERNS_KEY: {"day": "%m/%d/%Y"}},
+        config=fixture_validation_config,
+        group_by="user",
+        order_by="day",
+        bos_token=BOS,
+        eos_token=EOS,
+    )(1, group)
+    assert [record["day"] for record in response.valid_records] == days
+    assert response.errors == []
 
 
 # Purpose: group_by_accept_no_delineator=True treats raw JSONL (no BOS/EOS) as a single group.

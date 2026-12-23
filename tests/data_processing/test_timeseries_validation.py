@@ -222,24 +222,6 @@ def test_routing_does_not_fallback_for_null_timestamps():
     assert exc_info.value.reason is TimeSeriesValidationReason.TIMESTAMP_NULLS
 
 
-def test_flexible_metadata_reports_duplicate_source_columns_as_data_error():
-    data = pd.DataFrame(
-        [
-            ["A", 0, 1, 2],
-            ["A", 60, 3, 4],
-            ["B", 0, 5, 6],
-        ],
-        columns=["group", "ts", "value", "value"],
-    )
-    config = _routing_config()
-
-    with pytest.raises(TimeSeriesDataValidationError) as exc_info:
-        resolve_timeseries_routing(data, config)
-
-    assert exc_info.value.reason is TimeSeriesValidationReason.DUPLICATE_COLUMNS
-    assert "Rename or remove duplicate columns" in str(exc_info.value)
-
-
 def test_validate_start_stop_consistency_valid():
     """Validation passes when all groups have the same start/stop."""
     stats = [
@@ -287,6 +269,13 @@ def test_validate_start_stop_consistency_different_stops_raises():
         ),
         pytest.param(
             ["2024-01-01", "2024-01-02"],
+            {},
+            TimeSeriesParameterValidationError,
+            TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
+            id="no_format_from_the_profile",
+        ),
+        pytest.param(
+            ["2024-01-01", "2024-01-02"],
             {"timestamp_format": "%m/%d/%Y"},
             TimeSeriesParameterValidationError,
             TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH,
@@ -294,7 +283,7 @@ def test_validate_start_stop_consistency_different_stops_raises():
         ),
         pytest.param(
             ["01/01/2024", "01/2024"],
-            {},
+            {"timestamp_format": "%m/%d/%Y"},
             TimeSeriesDataValidationError,
             TimeSeriesValidationReason.TIMESTAMP_PARSE_FAILED,
             id="mixed_formats",
@@ -400,15 +389,16 @@ def test_validate_timeseries_data_does_not_mutate_inputs():
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
         timestamp_column="ts",
+        timestamp_format="%Y-%m-%d",
         group_training_examples_by="grp",
         rope_scaling_factor=1,
     )
-    assert config.time_series.timestamp_format is None
+    original_config = config.model_copy(deep=True)
 
     result = validate_timeseries_data(df, config)
 
     pd.testing.assert_frame_equal(df, original_df)
-    assert config.time_series.timestamp_format is None
+    assert config == original_config
     assert result.timestamp_format == "%Y-%m-%d"
 
 
@@ -457,14 +447,13 @@ def test_validate_timeseries_data_generated_timestamp_uses_unique_column_name():
 @pytest.mark.parametrize(
     "values,expected_reason",
     [
-        pytest.param([True, False, True], TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID, id="boolean"),
         pytest.param([0.0, float("nan"), 60.0], TimeSeriesValidationReason.TIMESTAMP_NULLS, id="nan"),
         pytest.param([0.0, float("inf"), 60.0], TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID, id="pos_inf"),
         pytest.param([0.0, float("-inf"), 60.0], TimeSeriesValidationReason.TIMESTAMP_ELAPSED_INVALID, id="neg_inf"),
     ],
 )
 def test_validate_timeseries_data_rejects_invalid_elapsed_second_values(values, expected_reason):
-    """Elapsed-seconds timestamps reject boolean, null, and infinite values before interval work."""
+    """Elapsed-seconds timestamps reject null and infinite values before interval work."""
     df = pd.DataFrame({"group": ["A", "A", "A"], "ts": values, "value": [1, 2, 3]})
     config = SafeSynthesizerParameters.from_params(
         is_timeseries=True,
@@ -574,3 +563,33 @@ def test_validate_timeseries_data_rejects_group_length_mismatch():
         validate_timeseries_data(df, config)
 
     assert exc_info.value.reason is TimeSeriesValidationReason.TIMESERIES_GROUP_LENGTH_MISMATCH
+
+
+def test_validate_timeseries_data_uses_datetime_timestamps_as_they_are():
+    """A job keeps the timestamp column as datetimes, so validation reads them without parsing text."""
+    timestamps = pd.to_datetime(["2024-01-01 08:30", "2024-01-02 08:30", "2024-01-01 08:30", "2024-01-02 08:30"])
+    df = pd.DataFrame({"grp": ["A", "A", "B", "B"], "ts": timestamps, "value": [1, 2, 3, 4]})
+    # The format only says how training writes the timestamps; it isn't used to read them.
+    config = SafeSynthesizerParameters.from_params(
+        is_timeseries=True,
+        timestamp_column="ts",
+        timestamp_format="%Y-%m-%d %H:%M",
+        group_training_examples_by="grp",
+        rope_scaling_factor=1,
+    )
+
+    result = validate_timeseries_data(df, config)
+
+    assert result.timestamp_format == "%Y-%m-%d %H:%M"
+    assert result.timestamp_interval_seconds == 86400
+    assert sorted(result.data["ts"].unique()) == sorted(timestamps.unique())
+
+
+def test_validate_timeseries_data_needs_a_format_to_write_datetime_timestamps():
+    df = pd.DataFrame({"ts": pd.to_datetime(["2024-01-01", "2024-01-02"]), "value": [1, 2]})
+    config = SafeSynthesizerParameters.from_params(is_timeseries=True, timestamp_column="ts", rope_scaling_factor=1)
+
+    with pytest.raises(TimeSeriesParameterValidationError) as exc_info:
+        validate_timeseries_data(df, config)
+
+    assert exc_info.value.reason is TimeSeriesValidationReason.TIMESTAMP_FORMAT_MISMATCH

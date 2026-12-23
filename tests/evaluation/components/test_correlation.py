@@ -8,18 +8,15 @@ import pytest
 from nemo_safe_synthesizer.evaluation.components.correlation import (
     Correlation,
 )
-from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import (
-    EvaluationDatasets,
-)
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_score import Grade
+
+from ..conftest import profiled_evaluation_datasets
 
 
 @pytest.mark.slow
 def test_correlation(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df):
     """Correlation matrix computation on 5k rows - computationally expensive."""
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
-        fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df
-    )
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df)
     correlation = Correlation.from_evaluation_datasets(evaluation_datasets)
 
     assert correlation.name == "Column Correlation Stability"
@@ -48,9 +45,7 @@ def test_correlation_all_numeric(fixture_training_df_5k, fixture_synthetic_df_5k
     fixture_training_df_5k = fixture_training_df_5k.drop(nominal_columns, axis=1)
     fixture_synthetic_df_5k = fixture_synthetic_df_5k.drop(nominal_columns, axis=1)
 
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
-        fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df
-    )
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df)
     correlation = Correlation.from_evaluation_datasets(evaluation_datasets)
 
     assert correlation.name == "Column Correlation Stability"
@@ -72,9 +67,7 @@ def test_correlation_not_enough_columns(fixture_training_df_5k, fixture_syntheti
     fixture_training_df_5k = fixture_training_df_5k[["num_cat", "text"]]
     fixture_synthetic_df_5k = fixture_synthetic_df_5k[["num_cat", "text"]]
 
-    evaluation_datasets = EvaluationDatasets.from_dataframes(
-        fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df
-    )
+    evaluation_datasets = profiled_evaluation_datasets(fixture_training_df_5k, fixture_synthetic_df_5k, fixture_test_df)
     correlation = Correlation.from_evaluation_datasets(evaluation_datasets)
 
     assert correlation.name == "Column Correlation Stability"

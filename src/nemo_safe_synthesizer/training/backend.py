@@ -24,6 +24,7 @@ from ..cli.artifact_structure import Workdir
 from ..config import SafeSynthesizerParameters
 from ..data_processing.actions.data_actions import ActionExecutor
 from ..data_processing.assembler import TrainingExamples
+from ..data_processing.dataset_profile import DatasetProfile
 from ..llm.metadata import ModelMetadata
 from ..observability import get_logger
 from ..privacy.dp_transformers.dp_utils import (
@@ -75,8 +76,8 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         params: NSS pipeline configuration.
         model_metadata: Pretrained model metadata (prompt template,
             sequence length, RoPE scaling, etc.).
-        training_dataset: Raw tabular HuggingFace ``Dataset`` to fine-tune
-            on. Converted to a DataFrame and run through preprocessing,
+        training_data: Training split to fine-tune on, with each column's
+            value type from the dataset profile. Run through preprocessing,
             schema inference, and tokenization during
             ``prepare_training_data``.
         data_fraction: Ratio of ``num_input_records_to_sample`` to
@@ -100,6 +101,8 @@ class TrainingBackend(metaclass=abc.ABCMeta):
             ``preprocess`` phase runs on the training DataFrame before
             tokenization in ``prepare_training_data``.
         workdir: Working directory for artifacts; required.
+        dataset_profile: The job's dataset profile, which gives each date
+            column's pattern for the training text.
 
     Raises:
         ValueError: If ``workdir`` is not provided.
@@ -160,7 +163,6 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         self,
         params: SafeSynthesizerParameters,
         model_metadata: ModelMetadata,
-        training_dataset: Dataset | None = None,
         data_fraction: float | None = None,
         true_dataset_size: int | None = None,
         eval_dataset: Dataset | None = None,
@@ -169,6 +171,8 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         action_executor: ActionExecutor | None = None,
         workdir: Workdir | None = None,
         *args,
+        training_data: pd.DataFrame,
+        dataset_profile: DatasetProfile,
         **kwargs,
     ):
         self.params = params
@@ -178,10 +182,11 @@ class TrainingBackend(metaclass=abc.ABCMeta):
         self.data_fraction = data_fraction
         self.true_dataset_size = true_dataset_size
         self.eval_dataset = eval_dataset
-        self.training_dataset = training_dataset
+        self.training_data = training_data
         self.generation_eval = generation_eval
         self.callbacks = callbacks or []
         self.action_executor = action_executor
+        self.dataset_profile = dataset_profile
         if not workdir:
             raise ValueError("workdir is required")
         self.workdir = workdir

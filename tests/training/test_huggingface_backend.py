@@ -19,6 +19,7 @@ from nemo_safe_synthesizer.config import (
     TrainingHyperparams,
 )
 from nemo_safe_synthesizer.config.training import QuantizationScheme
+from nemo_safe_synthesizer.data_processing.dataset_profile import DatasetProfile
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.training.callbacks import ProgressBarCallback, SafeSynthesizerWorkerCallback
 from nemo_safe_synthesizer.training.huggingface_backend import (
@@ -137,6 +138,8 @@ def backend(base_params, mock_model_metadata, mock_workdir):
     return HuggingFaceBackend(
         params=base_params,
         model_metadata=mock_model_metadata,
+        training_data=pd.DataFrame(),
+        dataset_profile=DatasetProfile(columns=[]),
         workdir=mock_workdir,
     )
 
@@ -147,6 +150,8 @@ def backend_with_validation(params_with_validation, mock_model_metadata, mock_wo
     return HuggingFaceBackend(
         params=params_with_validation,
         model_metadata=mock_model_metadata,
+        training_data=pd.DataFrame(),
+        dataset_profile=DatasetProfile(columns=[]),
         workdir=mock_workdir,
     )
 
@@ -157,6 +162,8 @@ def backend_with_dp(params_with_dp, mock_model_metadata, mock_workdir):
     backend = HuggingFaceBackend(
         params=params_with_dp,
         model_metadata=mock_model_metadata,
+        training_data=pd.DataFrame(),
+        dataset_profile=DatasetProfile(columns=[]),
         workdir=mock_workdir,
     )
     backend.tokenizer = MagicMock()
@@ -171,6 +178,8 @@ def backend_with_quantization(params_with_quantization, mock_model_metadata, moc
     return HuggingFaceBackend(
         params=params_with_quantization,
         model_metadata=mock_model_metadata,
+        training_data=pd.DataFrame(),
+        dataset_profile=DatasetProfile(columns=[]),
         workdir=mock_workdir,
     )
 
@@ -216,7 +225,8 @@ class TestFilterModelKwargs:
         kwargs = {
             "params": "should_be_removed",
             "model_metadata": "should_be_removed",
-            "training_dataset": "should_be_removed",
+            "training_data": "should_be_removed",
+            "dataset_profile": "should_be_removed",
             "device_map": "auto",
             "dtype": torch.float16,
         }
@@ -224,7 +234,8 @@ class TestFilterModelKwargs:
 
         assert "params" not in result
         assert "model_metadata" not in result
-        assert "training_dataset" not in result
+        assert "training_data" not in result
+        assert "dataset_profile" not in result
         assert result["device_map"] == "auto"
         assert result["dtype"] == torch.float16
 
@@ -291,6 +302,8 @@ class TestBuildBaseFrameworkParams:
             backend = HuggingFaceBackend(
                 params=base_params,
                 model_metadata=mock_model_metadata,
+                training_data=pd.DataFrame(),
+                dataset_profile=DatasetProfile(columns=[]),
                 workdir=mock_workdir,
             )
 
@@ -382,6 +395,8 @@ class TestResolvedModelLoading:
             backend = HuggingFaceBackend(
                 params=base_params,
                 model_metadata=mock_model_metadata,
+                training_data=pd.DataFrame(),
+                dataset_profile=DatasetProfile(columns=[]),
                 workdir=mock_workdir,
             )
 
@@ -550,6 +565,8 @@ class TestApplyRopeScaling:
         backend = HuggingFaceBackend(
             params=base_params,
             model_metadata=mock_model_metadata_with_rope_automodel,
+            training_data=pd.DataFrame(),
+            dataset_profile=DatasetProfile(columns=[]),
             workdir=mock_workdir,
         )
         framework_params = {}
