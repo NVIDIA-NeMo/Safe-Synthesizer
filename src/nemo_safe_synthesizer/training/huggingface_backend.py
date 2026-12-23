@@ -743,6 +743,7 @@ class HuggingFaceBackend(TrainingBackend):
         self._log_dataset_statistics(assembler)
 
         self.training_examples = assembler.assemble_training_examples(data_fraction=self.data_fraction)
+        self.model_metadata.trained_with_shuffled_order = assembler.shuffle_column_order
 
         logger.user.info(
             f"Number of training examples: {len(self.training_examples.train)}",
