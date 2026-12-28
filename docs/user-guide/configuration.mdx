@@ -191,7 +191,7 @@ using LoRA (Low-Rank Adaptation).
 | `training.validation_ratio` | `0.0` | Fraction of training data held out for validation loss monitoring | Leave at 0.0 unless you specifically want to monitor validation loss |
 | `training.max_vram_fraction` | `0.8` | Fraction of total GPU VRAM to allocate for training. Must be in [0, 1] | Lower if other GPU consumers are active on the same device |
 | `training.use_shuffled_order` | `false` | Train with each record's columns in a random order, redrawn for every pass over the data | Leave at `false`. See [Shuffled column order](#shuffled-column-order) |
-| `training.seed` | `null` | Seed for the column orders when `training.use_shuffled_order` is `true`. A fixed default (`0`) is used when unset | Leave unset unless you need different column orders across runs |
+| `training.seed` | `null` | Seed for training example assembly, which covers the validation split, the record order, and the column orders when `training.use_shuffled_order` is `true`. Auto-generated if `null` and saved in the resolved config | Set a fixed integer for reproducible training example assembly |
 
 <Note title="validation_ratio vs holdout">
 `training.validation_ratio` splits the training data to monitor
@@ -260,7 +260,7 @@ by `training.seed`. The default, `false`, keeps the dataset's column order.
 ```yaml
 training:
   use_shuffled_order: true
-  seed: 42   # optional, unset uses a fixed default seed
+  seed: 42   # optional, a random seed is drawn when unset
 ```
 
 Time-series training keeps the group and timestamp columns at the start of

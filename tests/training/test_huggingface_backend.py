@@ -1012,3 +1012,12 @@ def test_prepare_training_data_records_how_the_assembler_ordered_columns(backend
         backend.prepare_training_data()
 
     assert backend.model_metadata.trained_with_shuffled_order is shuffled
+
+
+def test_create_example_assembler_passes_the_training_seed(backend):
+    backend.params.training.seed = 1234
+    backend.tokenizer = MagicMock()
+    with patch("nemo_safe_synthesizer.training.huggingface_backend.TrainingExampleAssembler.from_data") as from_data:
+        backend._create_example_assembler(Dataset.from_dict({"a": [1, 2]}))
+
+    assert from_data.call_args.kwargs["seed"] == 1234

@@ -213,7 +213,6 @@ class _Assemblers:
             cache_file_path=self.cache_dir,
             seed=1,
             shuffle_column_order=shuffle_column_order,
-            column_order_seed=5,
         )
 
     def grouped(
@@ -228,7 +227,6 @@ class _Assemblers:
             cache_file_path=self.cache_dir,
             seed=1,
             shuffle_column_order=True,
-            column_order_seed=5,
         )
 
     def sequential(
@@ -243,7 +241,6 @@ class _Assemblers:
             cache_file_path=self.cache_dir,
             seed=1,
             shuffle_column_order=True,
-            column_order_seed=5,
         )
 
 
@@ -329,6 +326,22 @@ def test_tabular_assembler_shuffles_column_order_per_pass(
     assert [json.loads(t) for t in first] == [json.loads(t) for t in second]
     assert sum(a != b for a, b in zip(first, second, strict=True)) > len(first) // 2
     assert assembler.assemble_training_examples(data_fraction=2.0).train.num_rows >= 1
+
+
+def test_assembler_seed_controls_the_column_orders(fixture_iris_dataset: Dataset, fixture_assemblers: _Assemblers):
+    def texts(seed: int) -> list[str]:
+        assembler = TabularDataExampleAssembler(
+            dataset=fixture_iris_dataset,
+            tokenizer=fixture_assemblers.tokenizer,
+            metadata=fixture_assemblers.metadata,
+            cache_file_path=fixture_assemblers.cache_dir,
+            seed=seed,
+            shuffle_column_order=True,
+        )
+        return assembler.tokenized_records["text"]
+
+    assert texts(3) == texts(3)
+    assert texts(3) != texts(4)
 
 
 def test_shuffled_passes_do_not_double_count_record_tokens(
@@ -495,19 +508,18 @@ def test_from_data_passes_the_shuffle_option(
     }
     if grouped:
         params |= {"group_training_examples_by": "Chick", "order_training_examples_by": "Time"}
-    config = SafeSynthesizerParameters.from_params(**params)
-    config.training.seed = 13
     assembler = TrainingExampleAssembler.from_data(
         dataset=fixture_chickweight_dataset if grouped else fixture_iris_dataset,
         tokenizer=fixture_assemblers.tokenizer,
         metadata=fixture_assemblers.metadata,
-        config=config,
+        config=SafeSynthesizerParameters.from_params(**params),
+        seed=13,
         cache_file_path=fixture_assemblers.cache_dir,
     )
 
     assert isinstance(assembler, GroupedDataExampleAssembler if grouped else TabularDataExampleAssembler)
     assert assembler.shuffle_column_order is enabled
-    assert assembler._column_order_seed == 13
+    assert assembler.seed == 13
 
 
 def test_run_example_generation_passes_a_fresh_fingerprint(

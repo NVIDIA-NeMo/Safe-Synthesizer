@@ -669,6 +669,7 @@ class HuggingFaceBackend(TrainingBackend):
             dataset=hf_dataset,
             tokenizer=self.tokenizer,
             cache_file_path=self.training_output_dir,
+            seed=self.params.training.seed,
             is_timeseries=self.params.time_series.is_timeseries,
             timestamp_column=self.params.time_series.timestamp_column,
         )

@@ -160,8 +160,9 @@ def test_replace_pii_unknown_non_v2_field_uses_generic_error():
         SafeSynthesizerParameters.model_validate({"replace_pii": {"foo": 1}})
 
 
-def test_training_seed_defaults_to_unset_and_is_bounded():
-    assert SafeSynthesizerParameters().training.seed is None
+def test_training_seed_is_drawn_when_unset_and_is_bounded():
+    drawn = SafeSynthesizerParameters().training.seed
+    assert isinstance(drawn, int) and 0 <= drawn <= 2**32 - 1
     assert SafeSynthesizerParameters.from_params(**{"training.seed": 7}).training.seed == 7
     for value in (-1, 2**32):
         with pytest.raises(ValidationError):

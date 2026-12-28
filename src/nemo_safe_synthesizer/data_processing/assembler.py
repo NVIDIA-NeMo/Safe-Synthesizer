@@ -341,12 +341,13 @@ class TrainingExampleAssembler(ABC):
         test_size: Absolute number of records you want in the test set. If None
             or 0, there will be no test set and hence no evaluation during training.
         cache_file_path: Path to store the cached dataset for efficient data access.
-        seed: Seed for the random number generator and train-test split.
+        seed: Seed for every random step in assembly: the train-test split, the
+            record shuffling, and the column orders. A random seed is drawn when
+            None.
         shuffle_column_order: Write every record with its columns in a seeded
             random order, drawn again for each training pass. Columns in
             ``_fixed_leading_columns`` keep their place at the front and columns in
             ``_fixed_trailing_columns`` at the end.
-        column_order_seed: Seed for the column orders.
     """
 
     _fixed_leading_columns: tuple[str, ...] = ()
@@ -366,11 +367,9 @@ class TrainingExampleAssembler(ABC):
         seed: int | None = None,  # TODO: probably should include with metadata!
         *args,
         shuffle_column_order: bool = False,
-        column_order_seed: int | None = None,
         **kwargs,
     ):
         self.shuffle_column_order = shuffle_column_order
-        self._column_order_seed = column_order_seed or 0
         self._source_copies: dict[str, str] = {}
         if test_size is not None and test_size > 0 and test_size > len(dataset) - TRAIN_SET_SIZE_BUFFER:
             msg = (
@@ -391,7 +390,7 @@ class TrainingExampleAssembler(ABC):
         self.cache_file_path = fp / f"{DEFAULT_CACHE_PREFIX}_{uuid.uuid4().hex[:5]}"
         self.test_size = test_size
         self.keep_columns = keep_columns or []
-        self.seed = seed
+        self.seed: int = seed if seed is not None else int(np.random.default_rng().integers(2**32))
         self._window_rng = None
 
         self.schema_prompt = utils.create_schema_prompt(
@@ -479,11 +478,7 @@ class TrainingExampleAssembler(ABC):
         Returns:
             An assembler instance appropriate for the data type described by ``config``.
         """
-        kwargs = {
-            "shuffle_column_order": config.training.use_shuffled_order,
-            "column_order_seed": config.training.seed,
-            **kwargs,
-        }
+        kwargs = {"shuffle_column_order": config.training.use_shuffled_order, **kwargs}
         if config.time_series.is_timeseries:
             # group_by and order_by should be set by timeseries preprocessing
             # (adds pseudo-group if needed, sets order_by to timestamp column)
@@ -618,7 +613,7 @@ class TrainingExampleAssembler(ABC):
                 "text": shuffled_records_jsonl(
                     source,
                     list(self._source_copies),
-                    seed=self._column_order_seed,
+                    seed=self.seed,
                     pass_index=pass_index,
                     fixed_leading=self._fixed_leading_columns,
                     fixed_trailing=self._fixed_trailing_columns,
