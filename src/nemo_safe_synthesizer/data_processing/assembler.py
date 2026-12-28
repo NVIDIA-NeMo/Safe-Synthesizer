@@ -341,9 +341,9 @@ class TrainingExampleAssembler(ABC):
         test_size: Absolute number of records you want in the test set. If None
             or 0, there will be no test set and hence no evaluation during training.
         cache_file_path: Path to store the cached dataset for efficient data access.
-        seed: Seed for every random step in assembly: the train-test split, the
-            record shuffling, and the column orders. A random seed is drawn when
-            None.
+        seed: Seed for every random step in assembly, which covers the validation
+            set from ``test_size``, the record shuffling, and the column orders. A
+            random seed is drawn when None.
         shuffle_column_order: Write every record with its columns in a seeded
             random order, drawn again for each training pass. Columns in
             ``_fixed_leading_columns`` keep their place at the front and columns in

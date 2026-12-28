@@ -412,9 +412,9 @@ class TrainingHyperparams(Parameters):
             ge=0,
             le=2**32 - 1,
             description=(
-                "Seed for training example assembly: the validation split, the record order, and the "
-                "column orders when ``use_shuffled_order`` is true. Must be in [0, 2**32 - 1]. When unset, "
-                "a random seed is drawn and saved in the resolved configuration."
+                "Seed for training example assembly, which covers the validation set from ``validation_ratio``, "
+                "the record order, and the column orders when ``use_shuffled_order`` is true. "
+                "Must be in [0, 2**32 - 1]. When unset, a random seed is drawn and saved in the resolved configuration."
             ),
         ),
     ] = None
