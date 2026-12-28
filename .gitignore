@@ -62,9 +62,9 @@ docs/conf.py
 !docs/**/_snippets/**/*.log
 docs/**/_snippets/**/*.tgz
 
-# Fern reading pages generated from tutorial notebooks.
-# Keep the authored tutorial index.
+# Ignore fern pages generated from tutorial notebooks.
 /docs/tutorials/*.mdx
+# Keep the authored tutorial index.
 !/docs/tutorials/index.mdx
 
 # artifacts from running Jupyter notebooks
