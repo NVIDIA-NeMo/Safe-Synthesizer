@@ -632,11 +632,8 @@ This project uses [MkDocs Material](https://squidfunk.github.io/mkdocs-material/
 - **Runnable notebook** — run `mise run notebooks:convert` to generate
   `docs/tutorials/*.ipynb` without executing cells. Commit the generated
   notebook with its source. CI verifies the pair with `mise run check:notebooks`.
-- **Fern reading page** — run `mise run docs:fern:notebooks` to generate the
-  corresponding `docs/tutorials/<notebook>.mdx`. Include updates to these
-  generated pages while they are tracked. Once the
-  [Fern renderer change](https://github.com/NVIDIA-NeMo/Safe-Synthesizer/pull/863)
-  lands, check, serve, and preview generate gitignored copies.
+- **Fern reading page** — Fern check, serve, and preview generate the
+  gitignored `docs/tutorials/<notebook>.mdx` from the runnable notebook.
 
 ### Local Preview
 
@@ -697,8 +694,9 @@ Fern check, serve, and preview call `docs:fern:notebooks` before building the
 site. The task runs `tools/docs/export_fern_notebooks.py` with the `docs`
 dependency group and writes gitignored reading pages beside the checked-in
 `docs/tutorials/*.ipynb` files. The export includes Markdown and code cells.
-Use `mise run docs:fern:notebooks -- --check` to compare the existing pages
-against a fresh export in memory.
+Run `mise run docs:fern:notebooks` directly to regenerate just the reading
+pages. Add `-- --check` to compare the existing pages against a fresh export
+in memory without writing files.
 
 For a hosted preview, authenticate with `fern login` or set `FERN_TOKEN`, then run:
 
@@ -727,10 +725,9 @@ for production publishing and instance setup.
 
 #### Notebooks and visual review
 
-Edit the tutorial's authoritative source and regenerate any checked-in
-artifacts. Run `mise run docs:fern:notebooks` to regenerate the static reading
-pages without executing cells. Review the rendered pages, including code
-formatting and notebook and dataset download links.
+Follow the [tutorial notebook file rules](#tutorial-notebook-files) to update
+the Jupytext source and runnable notebook. Review the rendered pages in the
+Fern preview, including code formatting and notebook and dataset download links.
 
 Preview affected pages even when validation passes. Check cards, sidebar
 entries, tabs, admonitions, formulas, charts, Dev Notes bylines, and API symbol

@@ -37,10 +37,13 @@ and the custom domain `docs.nvidia.com/nemo/safe-synthesizer`. The NVIDIA Fern
 team has confirmed the URLs and provisioned the preview token. Production
 publishing and frozen Fern release versions are not configured.
 
-The API Reference entry is omitted pending generated API pages; inline Python
-symbol names currently have no API links. Fern check, serve, and preview
-generate gitignored tutorial MDX from the runnable notebooks without executing
-cells or including saved outputs. Historical versions remain on GitHub Pages.
+The API Reference entry is omitted pending generated API pages. Inline Python
+symbol names currently have no API links. Historical versions remain on GitHub Pages.
+
+Jupytext files in `docs/notebook_source/` are the tutorial sources. Contributors
+regenerate and commit the runnable notebooks in `docs/tutorials/`. Fern check,
+serve, and preview generate gitignored tutorial MDX from those notebooks without
+executing cells or including saved outputs. See the [tutorial notebook file rules](../../CONTRIBUTING.md#tutorial-notebook-files).
 
 ## Required during migration: update both formats
 
