@@ -290,6 +290,7 @@ records.
 | `generation.structured_generation.use_single_sequence` | `false` | Match exactly one sequence when `max_sequences_per_example` is 1 | Leave at default |
 | `generation.enforce_timeseries_fidelity` | `false` | Enforce time series order, intervals, and timestamps | Enable for time series data |
 | `generation.attention_backend` | `"auto"` | vLLM attention backend | Leave at `"auto"` |
+| `generation.conditional_dataset` | `null` | Path or URL to a request dataset of values to hold during generation. Generation-only runs only | See [Conditional Generation](/user-guide/conditional-generation) |
 
 Advanced group-by validation knobs live under `generation.validation`:
 

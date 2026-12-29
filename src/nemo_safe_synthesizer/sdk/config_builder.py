@@ -29,6 +29,7 @@ from ..config.unknown_fields import (
 )
 from ..configurator.parameters import Parameters
 from ..data_processing.csv_source import CsvSource
+from ..errors import ParameterError
 from ..telemetry import _telemetry_enabled
 
 DataSource = pd.DataFrame | str | CsvSource
@@ -91,6 +92,7 @@ class ConfigBuilder:
 
         self._data_source: DataSource | None = None
         self._data_source_csv: CsvSource | None = None
+        self._conditional_dataset: DataSource | None = None
         self._hf_token_secret: str | None = None
 
     @property
@@ -136,6 +138,34 @@ class ConfigBuilder:
         """
         self._data_source = df_source
         self._data_source_csv = None
+        return self
+
+    def with_conditional_dataset(self, request: DataSource) -> Self:
+        """Set the request dataset for conditional generation from a trained model.
+
+        The SDK form of ``generation.conditional_dataset``. Each row holds
+        values for some of the model's columns, and the model generates the
+        rest. A dataframe stays in memory and is not written to the resolved
+        configuration. Use it on the generation-only path, after
+        ``load_from_save_path()``; training runs reject it.
+
+        Args:
+            request: Request rows as a pandas DataFrame, a path or URL to a
+                CSV, Parquet, JSON, or JSONL file, or a ``CsvSource``.
+
+        Returns:
+            This builder instance with the request dataset set.
+
+        Example::
+
+            synthesizer = (
+                SafeSynthesizer(config, workdir=workdir)
+                .with_conditional_dataset(pd.DataFrame({"region": ["Denver", "Austin"]}))
+                .load_from_save_path()
+            )
+            synthesizer.generate()
+        """
+        self._conditional_dataset = request
         return self
 
     def with_data(self, config: DataParameters | RawConfig | None = None, **kwargs: object) -> Self:
@@ -295,6 +325,35 @@ class ConfigBuilder:
             "unknown_fields": self._effective_unknown_fields,
         }
         self._nss_config = SafeSynthesizerParameters.model_validate(config_values)
+
+    def _conditional_request(self) -> pd.DataFrame | CsvSource | None:
+        """Return the conditional request from the SDK or the configuration, or ``None`` when neither sets one.
+
+        A CSV path is read once into a ``CsvSource`` with pandas' default CSV options, the same way
+        a generation-only run reads the saved training split, so its header can be checked as written.
+
+        Raises:
+            ParameterError: If both ``with_conditional_dataset`` and ``generation.conditional_dataset`` are set.
+        """
+        configured = self._nss_config.generation.conditional_dataset if self._nss_config is not None else None
+        if self._conditional_dataset is not None and configured is not None:
+            raise ParameterError(
+                "The conditional dataset is set twice, by with_conditional_dataset() and by "
+                "generation.conditional_dataset. Set it in one place."
+            )
+        match self._conditional_dataset if self._conditional_dataset is not None else configured:
+            case None:
+                return None
+            case pd.DataFrame() | CsvSource() as request:
+                return request
+            case str(url) if file_extension(url) in _TYPED_FILE_EXTENSIONS:
+                return DatasetInfo(name=url, url=url).fetch()
+            case str(url):
+                return CsvSource.load(url)
+            case other:
+                raise ParameterError(
+                    f"The conditional dataset must be a DataFrame or a path, got {type(other).__name__}"
+                )
 
     def _resolve_datasource(self, **kwargs) -> None:
         """Convert the data source into a ``pandas.DataFrame``.

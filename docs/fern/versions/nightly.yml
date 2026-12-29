@@ -49,6 +49,9 @@ navigation:
   - page: Running Safe Synthesizer
     path: ../../user-guide/running.mdx
     slug: user-guide/running
+  - page: Conditional Generation
+    path: ../../user-guide/conditional-generation.mdx
+    slug: user-guide/conditional-generation
   - page: Customizing PII Replacement
     path: ../../user-guide/customize-pii-replacement.mdx
     slug: user-guide/customize-pii-replacement
