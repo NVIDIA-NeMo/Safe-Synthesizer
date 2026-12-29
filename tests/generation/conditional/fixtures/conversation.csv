@@ -1,0 +1,11 @@
+turn,role,action,topic,outcome,channel,language,priority,tier
+1,user,ask_order_status,order_status,pending,chat,en,normal,gold
+2,agent,lookup_order,order_status,pending,chat,en,normal,gold
+3,agent,share_status,order_status,pending,chat,en,normal,gold
+4,user,ask_delivery_date,order_status,pending,chat,en,normal,gold
+5,agent,confirm_delivery,order_status,resolved,chat,en,normal,gold
+6,user,ask_shipping_address,order_status,pending,chat,en,high,gold
+7,agent,verify_address,order_status,pending,chat,en,high,gold
+8,user,confirm_address,order_status,pending,chat,en,high,gold
+9,agent,update_address,order_status,pending,chat,en,high,gold
+10,agent,confirm_update,order_status,resolved,chat,en,high,gold
