@@ -27,6 +27,21 @@ class TestCsvSource:
         assert source.read()["zip"].tolist() == [2054, 10001]
         assert source.read_text().to_dict("list") == {"zip": ["02054", "10001"], "note": ["N/A", ""]}
 
+    def test_read_header_keeps_repeated_names_that_read_renames(self, tmp_path: Path) -> None:
+        path = tmp_path / "input.csv"
+        path.write_text("age;age;note\n1;2;x\n")
+
+        source = CsvSource.load(str(path), {"sep": ";", "usecols": ["age", "note"]})
+
+        assert source.read_header() == ["age", "age", "note"]
+        assert list(CsvSource.load(str(path), {"sep": ";"}).read().columns) == ["age", "age.1", "note"]
+
+    def test_read_header_of_an_empty_file_is_empty(self, tmp_path: Path) -> None:
+        path = tmp_path / "input.csv"
+        path.write_text("")
+
+        assert CsvSource.load(str(path)).read_header() == []
+
     def test_memory_map_is_ignored_when_parsing_retained_bytes(self, tmp_path: Path) -> None:
         path = tmp_path / "input.csv"
         path.write_text(_CSV)
