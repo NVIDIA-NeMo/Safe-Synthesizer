@@ -698,6 +698,9 @@ Run `mise run docs:fern:notebooks` directly to regenerate just the reading
 pages. Add `-- --check` to compare the existing pages against a fresh export
 in memory without writing files.
 
+The exporter's formatting rules cover the current tutorials. Extend them when
+a tutorial exposes a new Markdown or saved output formatting case.
+
 For a hosted preview, authenticate with `fern login` or set `FERN_TOKEN`, then run:
 
 ```bash
