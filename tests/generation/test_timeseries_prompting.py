@@ -13,6 +13,7 @@ from nemo_safe_synthesizer.errors import GenerationError
 from nemo_safe_synthesizer.generation.timeseries_prompting import (
     build_partial_record_prefix,
     build_record_history,
+    build_record_prefix,
     build_training_compatible_prompt_token_ids,
 )
 from nemo_safe_synthesizer.llm.metadata import LLMPromptConfig
@@ -37,6 +38,25 @@ def test_builds_grouped_prefix_in_training_dialect():
     )
 
     assert prefix == '{"group_id":7,"timestamp":"08\\/05\\/2026","'
+
+
+def test_builds_record_prefix_in_the_given_order_with_typed_values_and_nulls():
+    schema = {
+        "properties": {
+            "segment": {"enum": ["premium", "standard"]},
+            "age": {"type": "integer"},
+            "action": {"type": ["string", "null"]},
+        }
+    }
+
+    prefix = build_record_prefix([("action", None), ("age", "40"), ("segment", "premium")], schema)
+
+    assert prefix == '{"action":null,"age":40,"segment":"premium","'
+
+
+def test_record_prefix_needs_a_column():
+    with pytest.raises(GenerationError, match="at least one column"):
+        build_record_prefix([], {"properties": {}})
 
 
 def test_builds_ungrouped_prefix_without_pseudo_group():

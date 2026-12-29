@@ -44,6 +44,10 @@ from .config_builder import ConfigBuilder
 
 logger = get_logger(__name__)
 
+# ConditionalMode values this release generates. Strings, because importing the enum here would load
+# llm.metadata and its transformers dependency whenever the SDK is imported.
+_GENERATED_CONDITIONAL_MODES: frozenset[str] = frozenset()
+
 if TYPE_CHECKING:
     from ..config.replace_pii import ReplacePiiConfig
     from ..evaluation.evaluator import Evaluator
@@ -1044,6 +1048,21 @@ class SafeSynthesizer(ConfigBuilder):
         self._stage = RunStageEnum.GENERATION
         return plan
 
+    def _check_conditional_support(self, plan: ConditionalPlan) -> None:
+        """Raise when this release can't generate ``plan``, before any backend is built."""
+        if TYPE_CHECKING:
+            assert self._nss_config is not None
+        if self._nss_config.generation.structured_generation.enabled:
+            raise ParameterError(
+                "Structured generation is not supported with conditional requests yet. "
+                "Set generation.structured_generation.enabled to false."
+            )
+        if plan.mode not in _GENERATED_CONDITIONAL_MODES:
+            raise GenerationError(
+                f"The conditional request passed preflight as a {plan.mode} request, "
+                f"but {plan.mode} requests are not supported in this release."
+            )
+
     @traced("SafeSynthesizer.generate", category=LogCategory.RUNTIME)
     def generate(self) -> SafeSynthesizer:
         """Generate synthetic data using the trained model.
@@ -1067,13 +1086,14 @@ class SafeSynthesizer(ConfigBuilder):
             assert self._llm_metadata is not None
         if self._total_start is None:
             self._total_start = time.monotonic()
+        # A failed run must not leave an earlier run's results for save_results() to write.
+        self._generated = False
+        if hasattr(self, "results"):
+            del self.results
 
         self._conditional_plan = self._plan_conditional_request()
         if self._conditional_plan is not None:
-            raise GenerationError(
-                f"The conditional request passed preflight as a {self._conditional_plan.mode} request, "
-                "but conditional generation is not available yet."
-            )
+            self._check_conditional_support(self._conditional_plan)
 
         from ..generation.timeseries_backend import TimeseriesBackend
         from ..generation.vllm_backend import VllmBackend
@@ -1087,11 +1107,17 @@ class SafeSynthesizer(ConfigBuilder):
         # Select backend based on time_series configuration
         if self._nss_config.time_series and self._nss_config.time_series.is_timeseries:
             self.generator = TimeseriesBackend(
-                config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
+                config=self._nss_config,
+                model_metadata=self._llm_metadata,
+                workdir=self._workdir,
+                conditional_plan=self._conditional_plan,
             )
         else:
             self.generator = VllmBackend(
-                config=self._nss_config, model_metadata=self._llm_metadata, workdir=self._workdir
+                config=self._nss_config,
+                model_metadata=self._llm_metadata,
+                workdir=self._workdir,
+                conditional_plan=self._conditional_plan,
             )
 
         try:

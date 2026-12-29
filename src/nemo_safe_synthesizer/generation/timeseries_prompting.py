@@ -17,6 +17,7 @@ from ..llm.metadata import LLMPromptConfig
 __all__ = [
     "build_partial_record_prefix",
     "build_record_history",
+    "build_record_prefix",
     "build_training_compatible_prompt_token_ids",
 ]
 
@@ -48,7 +49,7 @@ def _schema_types(schema: Mapping[str, object], column: str) -> list[str]:
     properties = cast(Mapping[str, object], properties_value)
     column_schema_value = properties.get(column)
     if not isinstance(column_schema_value, Mapping):
-        raise GenerationError(f"The saved schema has no definition for time-series prefix column {column!r}.")
+        raise GenerationError(f"The saved schema has no definition for prefix column {column!r}.")
     column_schema = cast(Mapping[str, object], column_schema_value)
     schema_type = column_schema.get("type")
     if isinstance(schema_type, str):
@@ -64,17 +65,20 @@ def _coerce_prefix_value(schema: Mapping[str, object], column: str, value: objec
     Args:
         schema: Saved JSON schema used to determine the target type.
         column: Prefix column receiving the value.
-        value: Group or timestamp value to serialize.
+        value: Value to serialize, or ``None`` for a missing value.
 
     Returns:
         The value converted to the declared integer, number, or string type.
-        Values with other or unspecified schema types are returned unchanged.
+        ``None`` and values with other or unspecified schema types are
+        returned unchanged.
 
     Raises:
         GenerationError: If schema lookup fails or a numeric conversion is not
             possible.
     """
     schema_types = _schema_types(schema, column)
+    if value is None:
+        return None
     try:
         if "integer" in schema_types:
             return int(value)  # ty: ignore[invalid-argument-type]
@@ -82,9 +86,9 @@ def _coerce_prefix_value(schema: Mapping[str, object], column: str, value: objec
             return float(value)  # ty: ignore[invalid-argument-type]
     except (TypeError, ValueError) as exc:
         raise GenerationError(
-            f"Could not serialize value {value!r} for time-series prefix column {column!r} as {schema_types!r}."
+            f"Could not serialize value {value!r} for prefix column {column!r} as {schema_types!r}."
         ) from exc
-    if "string" in schema_types and value is not None:
+    if "string" in schema_types:
         return str(value)
     return value
 
@@ -147,10 +151,34 @@ def build_partial_record_prefix(
             "Retrain the model with the current time-series preprocessing before generating."
         )
 
-    ordered_values = {column: _coerce_prefix_value(schema, column, seed_values[column]) for column in prefix_columns}
+    return build_record_prefix([(column, seed_values[column]) for column in prefix_columns], schema)
+
+
+def build_record_prefix(items: Sequence[tuple[str, object]], schema: Mapping[str, object]) -> str:
+    """Build an incomplete record that starts with ``items`` in the given order.
+
+    Each value is coerced to its column's schema type and serialized the way
+    training serialized records, so the model continues the record from the
+    next field name. Conditional generation uses it to hold requested values,
+    and time-series generation to seed the group and timestamp.
+
+    Args:
+        items: Column and value pairs, in the order they open the record.
+        schema: Saved JSON schema used to coerce each value.
+
+    Returns:
+        An incomplete JSON record ending with the opening quote of the next
+        field name, such as ``{"region":"Denver","segment":"premium","``.
+
+    Raises:
+        GenerationError: If ``items`` is empty, or a value can't be coerced to its column's schema type.
+    """
+    if not items:
+        raise GenerationError("A record prefix needs at least one column.")
+    ordered_values = {column: _coerce_prefix_value(schema, column, value) for column, value in items}
     serialized = records_to_jsonl([ordered_values]).rstrip("\n")
     if not serialized.endswith("}"):
-        raise GenerationError("Could not serialize the initial time-series partial record.")
+        raise GenerationError("Could not serialize the partial record prefix.")
     return f'{serialized[:-1]},"'
 
 

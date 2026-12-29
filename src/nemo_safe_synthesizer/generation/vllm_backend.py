@@ -34,6 +34,7 @@ from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
 from ..generation.batch import Batch
+from ..generation.conditional import ConditionalPlan
 from ..generation.processors import EncodeOnlyTokenizer, Processor, TabularDataProcessor, create_processor
 from ..generation.regex_manager import build_json_based_regex, build_json_structural_tag
 from ..generation.results import GenerateJobResults, GenerationBatches, GenerationStatus
@@ -174,7 +175,10 @@ class VllmBackend(GeneratorBackend):
         workdir: Working directory containing the adapter and schema.
         **kwargs: Additional options.  ``use_detailed_logs`` (bool)
             enables verbose error messages (disabled by default to
-            avoid leaking sensitive data).
+            avoid leaking sensitive data). ``conditional_plan``
+            (``ConditionalPlan | None``) is a request that passed
+            preflight; when set, generation fulfills its rows instead
+            of sampling ``num_records`` unconditioned records.
     """
 
     def __init__(
@@ -209,6 +213,7 @@ class VllmBackend(GeneratorBackend):
 
         # Do not generate detailed error messages in production to avoid leaking sensitive data.
         self.use_detailed_logs = kwargs.pop("use_detailed_logs", False)
+        self.conditional_plan: ConditionalPlan | None = kwargs.pop("conditional_plan", None)
         self.gen_method: partial | None = None
         self._gen_method: partial | None = None
         # Initial processor without a tokenizer; replaced in ``initialize()`` with a

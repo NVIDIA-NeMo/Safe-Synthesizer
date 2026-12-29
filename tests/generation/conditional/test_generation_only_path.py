@@ -83,6 +83,15 @@ class TestGenerationOnlyRun:
 
         assert from_config._conditional_plan == from_sdk._conditional_plan
 
+    def test_structured_generation_is_rejected_before_any_backend(self, fixture_trained_run):
+        runtime = SafeSynthesizerParameters.model_validate({"generation": {"structured_generation": {"enabled": True}}})
+        synthesizer = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
+
+        with pytest.raises(ParameterError, match="Structured generation is not supported"):
+            synthesizer.load_from_save_path(runtime_config=runtime).generate()
+
+        assert not hasattr(synthesizer, "generator")
+
     def test_request_set_in_both_places_fails(self, fixture_trained_run, tmp_path):
         runtime = SafeSynthesizerParameters.model_validate({"generation": {"conditional_dataset": "request.csv"}})
         synthesizer = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
