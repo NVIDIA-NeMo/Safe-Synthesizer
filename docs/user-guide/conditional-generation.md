@@ -145,6 +145,33 @@ beginning of the sequence and its rows follow in order.
 Continuation history must end before the end of the training sequences, so
 generation has room to continue.
 
+## What a Request Returns
+
+A tabular request returns one generated record per request row, in request
+order. Each record holds the values its row supplies exactly, including
+requested missing values, and the model generates the other columns. The
+request sets the output size, so NSS ignores `generation.num_records` for
+conditional requests. Repeated request rows are separate requests and give
+independent records.
+
+NSS keeps a generated record only when it passes the same checks as ordinary
+generation and still holds every supplied value after post-processing.
+Each round samples several candidates for every row that still needs a
+record, and more of them as fewer rows remain. NSS stops after
+`generation.patience` rounds in a row that complete no new row. Raise it to
+give hard rows more rounds.
+
+When any row can't be generated, the run fails and saves no synthetic data.
+The error lists each row that failed and why its last record was rejected:
+
+```text
+Conditional generation completed 2 of 3 requested rows, so no synthetic data was saved.
+- Row 2: No valid record held the requested values in 64 attempts. Last rejection: Invalid field value.
+```
+
+Continuation and trajectory requests are not supported in this release. NSS
+reads and checks them, then stops before generation starts.
+
 ## When a Request Fails
 
 NSS checks the whole request before any model loads. When something is wrong,

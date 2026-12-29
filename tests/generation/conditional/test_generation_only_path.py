@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import json
+import sys
+from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -15,7 +17,14 @@ import pytest
 from nemo_safe_synthesizer.cli.artifact_structure import Workdir
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.errors import GenerationError, ParameterError
-from nemo_safe_synthesizer.generation.conditional import ConditionalMode, ConditionalRequestError
+from nemo_safe_synthesizer.generation.conditional import (
+    ConditionalGenerationError,
+    ConditionalMode,
+    ConditionalOutcome,
+    ConditionalPlan,
+    ConditionalRequestError,
+    UnfulfilledItem,
+)
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata
 from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
 
@@ -43,19 +52,74 @@ def fixture_load_saved_metadata(fixture_customer_model: SavedModel):
         yield
 
 
+@pytest.fixture
+def fixture_vllm_backend() -> Iterator[MagicMock]:
+    """A mock ``VllmBackend`` class that ``generate()`` imports in place of the vLLM backends."""
+    vllm_backend = MagicMock(name="VllmBackend")
+    modules = {
+        "nemo_safe_synthesizer.generation.vllm_backend": MagicMock(VllmBackend=vllm_backend),
+        "nemo_safe_synthesizer.generation.timeseries_backend": MagicMock(TimeseriesBackend=MagicMock()),
+    }
+    with patch.dict(sys.modules, modules):
+        yield vllm_backend
+
+
 _REQUEST = pd.DataFrame({"segment": ["premium", "standard"], "region": ["Denver", "Seattle"]})
 
 
 @pytest.mark.usefixtures("fixture_load_saved_metadata")
 class TestGenerationOnlyRun:
-    def test_valid_request_passes_preflight_and_stops_before_any_backend(self, fixture_trained_run):
+    def test_valid_request_reaches_the_backend_with_its_plan(self, fixture_trained_run, fixture_vllm_backend):
         synthesizer = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
 
-        with pytest.raises(GenerationError, match="passed preflight as a tabular request"):
+        synthesizer.load_from_save_path().generate()
+
+        plan = synthesizer._conditional_plan
+        assert plan is not None
+        assert plan.mode is ConditionalMode.TABULAR
+        assert len(plan.rows) == 2
+        fixture_vllm_backend.assert_called_once()
+        assert fixture_vllm_backend.call_args.kwargs["conditional_plan"] is plan
+        backend = fixture_vllm_backend.return_value
+        backend.initialize.assert_called_once_with()
+        backend.generate.assert_called_once_with()
+        backend.teardown.assert_called_once_with()
+
+    def test_unfulfilled_request_leaves_no_results(self, fixture_trained_run, fixture_vllm_backend):
+        outcome = ConditionalOutcome(
+            mode=ConditionalMode.TABULAR,
+            requested=2,
+            unfulfilled=(UnfulfilledItem(row=2, group=None, reason="no valid record"),),
+        )
+        fixture_vllm_backend.return_value.generate.side_effect = ConditionalGenerationError(outcome)
+        synthesizer = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
+
+        with pytest.raises(ConditionalGenerationError, match="completed 1 of 2 requested rows"):
             synthesizer.load_from_save_path().generate()
 
-        assert synthesizer._conditional_plan is not None
-        assert synthesizer._conditional_plan.mode is ConditionalMode.TABULAR
+        fixture_vllm_backend.return_value.teardown.assert_called_once_with()
+        assert not synthesizer._generated
+        assert not hasattr(synthesizer, "results")
+
+    @pytest.mark.parametrize("mode", [ConditionalMode.CONTINUATION, ConditionalMode.TRAJECTORY])
+    def test_continuation_and_trajectory_stop_before_any_backend(self, fixture_trained_run, mode):
+        plan = ConditionalPlan(
+            mode=mode,
+            mode_reason="Every source column is supplied.",
+            condition_columns=(),
+            generated_columns=(),
+            group_column=None,
+            position_column=None,
+            rows=(),
+        )
+        synthesizer = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
+
+        with (
+            patch("nemo_safe_synthesizer.generation.conditional.build_conditional_plan", return_value=plan),
+            pytest.raises(GenerationError, match=f"{mode} requests are not supported in this release"),
+        ):
+            synthesizer.load_from_save_path().generate()
+
         assert not hasattr(synthesizer, "generator")
 
     def test_invalid_request_fails_before_any_backend(self, fixture_trained_run):
@@ -68,6 +132,7 @@ class TestGenerationOnlyRun:
         assert [issue.code for issue in error.value.issues] == ["unsupported_value"]
         assert not hasattr(synthesizer, "generator")
 
+    @pytest.mark.usefixtures("fixture_vllm_backend")
     def test_config_path_and_sdk_dataframe_give_the_same_plan(self, fixture_trained_run, tmp_path):
         """R11: a CSV path in the configuration, as the CLI passes it, and an SDK dataframe share one plan."""
         request_path = tmp_path / "request.csv"
@@ -75,12 +140,11 @@ class TestGenerationOnlyRun:
         runtime = SafeSynthesizerParameters.model_validate({"generation": {"conditional_dataset": str(request_path)}})
 
         from_config = SafeSynthesizer(workdir=fixture_trained_run).load_from_save_path(runtime_config=runtime)
-        with pytest.raises(GenerationError):
-            from_config.generate()
+        from_config.generate()
         from_sdk = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
-        with pytest.raises(GenerationError):
-            from_sdk.load_from_save_path().generate()
+        from_sdk.load_from_save_path().generate()
 
+        assert from_config._conditional_plan is not None
         assert from_config._conditional_plan == from_sdk._conditional_plan
 
     def test_structured_generation_is_rejected_before_any_backend(self, fixture_trained_run):
