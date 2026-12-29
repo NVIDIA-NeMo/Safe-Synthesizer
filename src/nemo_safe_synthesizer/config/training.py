@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import random
 from enum import StrEnum
 from typing import (
     TYPE_CHECKING,
@@ -12,7 +13,7 @@ from typing import (
     ClassVar,
 )
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from ..configurator.parameters import (
     Parameters,
@@ -392,6 +393,37 @@ class TrainingHyperparams(Parameters):
             ),
         ),
     ] = "sdpa"
+
+    use_shuffled_order: Annotated[
+        bool,
+        Field(
+            title="use_shuffled_order",
+            description=(
+                "Train with each record's columns in a random order, drawn again for every pass over the "
+                "data and seeded by ``training.seed``. When false, records keep the dataset's column order."
+            ),
+        ),
+    ] = False
+
+    seed: Annotated[
+        int | None,
+        Field(
+            title="seed",
+            ge=0,
+            le=2**32 - 1,
+            description=(
+                "Seed for training example assembly, which covers the validation set from ``validation_ratio``, "
+                "the record order, and the column orders when ``use_shuffled_order`` is true. "
+                "Must be in [0, 2**32 - 1]. When unset, a random seed is drawn and saved in the resolved configuration."
+            ),
+        ),
+    ] = None
+
+    @field_validator("seed", mode="after")
+    @classmethod
+    def draw_seed_if_unset(cls, v: int | None) -> int:
+        """Draw a random seed when none is given, so the resolved configuration records it."""
+        return random.randint(0, 2**32 - 1) if v is None else v
 
     @property
     def effective_batch_size(self) -> int:

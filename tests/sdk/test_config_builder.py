@@ -93,7 +93,7 @@ def test_builder_ignore_policy_ignores_unknown_raw_mapping_keys():
     builder = ConfigBuilder(unknown_fields="ignore").with_train({"batch_size": 32, "epoch": 1})
 
     assert builder._effective_unknown_fields == "ignore"
-    assert builder._training_config == TrainingHyperparams(batch_size=32)
+    assert builder._training_config == TrainingHyperparams(batch_size=32, seed=builder._training_config.seed)
 
 
 def test_builder_resolves_and_preserves_unknown_field_policy():

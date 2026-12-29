@@ -184,6 +184,7 @@ Time series preprocessing occurs during training data preparation in `src/nemo_s
 8. Identity Column Ordering
    - Places the group and checked timestamp/index columns before all generated value columns.
    - This order is persisted in the schema and training JSONL so generation can begin with those known fields.
+   - With `training.use_shuffled_order`, the value columns are shuffled per record and pass, while the group and timestamp/index columns stay first and the flexible end marker stays last.
    - The pseudo-group remains internal and is excluded from the persisted schema.
 
 ### Code Flow

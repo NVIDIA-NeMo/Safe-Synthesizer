@@ -892,6 +892,41 @@ class TestGenerationMaxTokensFor:
         assert reloaded.timeseries_metadata is not None
         assert reloaded.timeseries_metadata.use_flexible_timeseries is False
 
+    def test_trained_with_shuffled_order_round_trips_through_json(self, sample_model_metadata):
+        sample_model_metadata.trained_with_shuffled_order = True
+        sample_model_metadata.save_metadata()
+
+        with patch("nemo_safe_synthesizer.llm.metadata.AutoConfig") as mock_ac:
+            mock_ac.from_pretrained.return_value = sample_model_metadata.autoconfig
+            reloaded = ModelMetadata.from_metadata_json(
+                sample_model_metadata.workdir.train.adapter.metadata,  # ty: ignore[unresolved-attribute]
+                workdir=sample_model_metadata.workdir,
+            )
+
+        assert reloaded.trained_with_shuffled_order is True
+
+    @patch("nemo_safe_synthesizer.llm.metadata.AutoConfig")
+    @patch("nemo_safe_synthesizer.llm.metadata.load_json")
+    def test_artifact_saved_before_shuffled_order_loads_as_fixed_order(
+        self,
+        mock_load_json,
+        mock_auto_config,
+        sample_prompt_config,
+        mock_autoconfig_obj,
+        tmp_path,
+        sample_workdir,
+    ):
+        mock_auto_config.from_pretrained.return_value = mock_autoconfig_obj
+        mock_load_json.return_value = {
+            "model_name_or_path": "loaded-model",
+            "prompt_config": sample_prompt_config.model_dump(),
+            "base_max_seq_length": 2048,
+        }
+
+        metadata = ModelMetadata.from_metadata_json(tmp_path / "metadata.json", workdir=sample_workdir)
+
+        assert metadata.trained_with_shuffled_order is False
+
     def test_metadata_max_records_per_group_accepts_none_or_positive(
         self, sample_prompt_config, mock_autoconfig_obj, sample_workdir
     ):
