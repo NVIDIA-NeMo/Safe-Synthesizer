@@ -323,6 +323,16 @@ def test_batch_discard_response_reports_completion_tokens_as_discarded():
     )
 
 
+def test_batch_responses_are_in_prompt_order():
+    first = ParsedResponse(records=[ParsedRecord(text='{"a": 1}', parsed={"a": 1})])
+    second = ParsedResponse(records=[ParsedRecord(text='{"a": 2}', parsed={"a": 2})])
+    batch = Batch(processor=MagicMock(side_effect=[first, second]))
+    batch.process(prompt_number=0, text="stub")
+    batch.process(prompt_number=1, text="stub")
+
+    assert batch.responses == (first, second)
+
+
 def test_batch_discard_records_removes_them_and_reports_their_tokens():
     kept = ParsedRecord(text='{"a": 1}', parsed={"a": 1}, token_count=10)
     discarded = ParsedRecord(text='{"a": 2}', parsed={"a": 2}, token_count=20)

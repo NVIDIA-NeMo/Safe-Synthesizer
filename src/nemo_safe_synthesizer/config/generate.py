@@ -258,7 +258,8 @@ class GenerateParameters(Parameters, BaseModel):
             title="patience",
             description=(
                 "Number of consecutive generations where the ``invalid_fraction_threshold`` "
-                "is reached before stopping generation. Must be >= 1."
+                "is reached before stopping generation. For a conditional request, the number of "
+                "consecutive rounds that complete no new request row. Must be >= 1."
             ),
         ),
     ] = 3

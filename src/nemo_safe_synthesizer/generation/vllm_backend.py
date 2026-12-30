@@ -34,9 +34,12 @@ from ..defaults import DEFAULT_SAMPLING_PARAMETERS, FIXED_RUNTIME_GENERATE_ARGS
 from ..errors import InternalError, ParameterError
 from ..generation.backend import GeneratorBackend
 from ..generation.batch import Batch
+from ..generation.conditional import ConditionalGenerationError, ConditionalPlan
+from ..generation.conditional.tabular import TabularItem, TabularRequest
 from ..generation.processors import EncodeOnlyTokenizer, Processor, TabularDataProcessor, create_processor
 from ..generation.regex_manager import build_json_based_regex, build_json_structural_tag
 from ..generation.results import GenerateJobResults, GenerationBatches, GenerationStatus
+from ..generation.timeseries_prompting import build_training_compatible_prompt_token_ids
 from ..generation.vllm_observability import (
     GenerationObservability,
     NvmlPeakSampler,
@@ -174,7 +177,10 @@ class VllmBackend(GeneratorBackend):
         workdir: Working directory containing the adapter and schema.
         **kwargs: Additional options.  ``use_detailed_logs`` (bool)
             enables verbose error messages (disabled by default to
-            avoid leaking sensitive data).
+            avoid leaking sensitive data). ``conditional_plan``
+            (``ConditionalPlan | None``) is a request that passed
+            preflight; when set, generation fulfills its rows instead
+            of sampling ``num_records`` unconditioned records.
     """
 
     def __init__(
@@ -209,6 +215,7 @@ class VllmBackend(GeneratorBackend):
 
         # Do not generate detailed error messages in production to avoid leaking sensitive data.
         self.use_detailed_logs = kwargs.pop("use_detailed_logs", False)
+        self.conditional_plan: ConditionalPlan | None = kwargs.pop("conditional_plan", None)
         self.gen_method: partial | None = None
         self._gen_method: partial | None = None
         # Initial processor without a tokenizer; replaced in ``initialize()`` with a
@@ -612,8 +619,8 @@ class VllmBackend(GeneratorBackend):
             "records_per_second": round(records_per_second, 2),
             "duration_seconds": round(duration, 2),
             "valid_records_generated": batches.num_valid_records,
-            "target_records": self.config.generation.num_records,
-            "progress_fraction": round(batches.num_valid_records / self.config.generation.num_records, 4),
+            "target_records": num_records,
+            "progress_fraction": round(batches.num_valid_records / num_records, 4),
         }
         if batch.total_completion_tokens > 0 and duration > 0:
             progress_data["tokens_per_second"] = round(batch.total_completion_tokens / duration, 1)
@@ -654,12 +661,20 @@ class VllmBackend(GeneratorBackend):
         config probed at engine-init time. Sampler is degraded-mode when
         NVML is unavailable; the event still emits with ``peak_vram_gb=None``.
 
+        With a ``conditional_plan``, generation returns one record per
+        request row in request order, and ``num_records`` is ignored. See
+        ``_run_conditional_generation``.
+
         Args:
             data_actions_fn: Optional post-processing / validation function
                 applied to each batch of generated records.
 
         Returns:
             Results containing the generated DataFrame and statistics.
+
+        Raises:
+            ConditionalGenerationError: If a conditional request row can't be
+                fulfilled. ``gen_results`` is not set.
         """
         loadavg_pre = read_loadavg()
         sampler = NvmlPeakSampler()
@@ -682,6 +697,10 @@ class VllmBackend(GeneratorBackend):
         from :meth:`generate` so that method stays a thin observability
         bracket around the loop.
         """
+        if self.conditional_plan is not None:
+            self._run_conditional_generation(self.conditional_plan, data_actions_fn)
+            return
+
         generation_start = time.monotonic()
         need_special_token_outputs = not isinstance(self.processor, TabularDataProcessor)
         sampling_kwargs = dict(
@@ -758,6 +777,151 @@ class VllmBackend(GeneratorBackend):
             columns=self.columns,
             max_num_records=max_num_records,
             elapsed_time=self.elapsed_time,
+        )
+
+    def _run_conditional_generation(self, plan: ConditionalPlan, data_actions_fn: utils.DataActionsFn | None) -> None:
+        """Generate one record per request row of a tabular plan.
+
+        Each row's prompt is the training prompt, the sequence BOS token, and
+        a partial record that holds the row's requested values, which is how
+        tabular training examples begin. Completions stop at the newline that
+        ends the record. The row's prefix is prepended to its completion
+        before parsing. A candidate fulfills its row only after schema
+        validation, data actions, and a check that the requested values still
+        hold. Each round fills the batch capacity with repeated prompts for
+        the unfulfilled rows, the same number per row in round-robin order,
+        and a row's first passing candidate in sample order fulfills it.
+        Sampling stops after ``generation.patience`` rounds in a row that
+        fulfill no new row.
+
+        The output has one row per request row, in request order, and
+        ``generation.num_records`` is ignored. The requested values are
+        checked again on the normalized output.
+
+        Args:
+            plan: A tabular plan that passed preflight.
+            data_actions_fn: Optional post-processing / validation function
+                applied to each batch of candidates.
+
+        Raises:
+            ParameterError: If structured generation is enabled.
+            InternalError: If the engine is not initialized.
+            ConditionalGenerationError: If a request row is unfulfilled, or its
+                output no longer holds its requested values. ``gen_results``
+                is not set.
+        """
+        if self.config.generation.structured_generation.enabled:
+            raise ParameterError(
+                "Structured generation is not supported with conditional requests yet. "
+                "Set generation.structured_generation.enabled to false."
+            )
+        if self.llm is None:
+            raise InternalError("VllmBackend conditional generation called before initialize() -- self.llm is None.")
+        generation_start = time.monotonic()
+        request = TabularRequest(
+            plan,
+            self.schema,
+            patience=self.config.generation.patience,
+            detailed_errors=self.use_detailed_logs,
+        )
+        tokenizer: EncodeOnlyTokenizer = self.llm.get_tokenizer()
+        prompt_token_ids = {
+            item.row.row: build_training_compatible_prompt_token_ids(
+                tokenizer=tokenizer,
+                prompt_config=self.model_metadata.prompt_config,
+                prompt=self.prompt,
+                record_context=item.prefix,
+            )
+            for item in request.items
+        }
+        num_rows = len(request.items)
+        self.prepare_params(
+            temperature=self.config.generation.temperature,
+            repetition_penalty=self.config.generation.repetition_penalty,
+            top_p=self.config.generation.top_p,
+            top_k=FIXED_RUNTIME_GENERATE_ARGS["top_k"],
+            min_p=FIXED_RUNTIME_GENERATE_ARGS["min_p"],
+            max_tokens=self.model_metadata.generation_max_tokens_for(
+                max(len(token_ids) for token_ids in prompt_token_ids.values()),
+                multiplier=self.config.generation.max_tokens_multiplier,
+            ),
+            skip_special_tokens=True,
+            include_stop_str_in_output=False,
+            ignore_eos=False,
+            # Only the prompted record holds the row's values, so each completion ends with it.
+            stop=["\n"],
+        )
+        batches = GenerationBatches(target_num_records=num_rows, data_actions_fn=data_actions_fn)
+
+        with heartbeat(
+            "Generation",
+            logger_name=__name__,
+            target_records=num_rows,
+            progress_note="Long stretches with no new records are normal.",
+        ):
+            while not request.done:
+                for items in request.plan_round(batches.max_num_prompts_per_batch):
+                    self._generate_conditional_batch(request, items, prompt_token_ids, batches)
+                request.end_round()
+                batches.log_summary(detailed_errors=self.use_detailed_logs)
+
+        self.elapsed_time = time.monotonic() - generation_start
+        outcome = request.outcome()
+        if not outcome.complete:
+            raise ConditionalGenerationError(outcome)
+        df = request.to_dataframe(self.columns)
+        outcome = request.check_dataframe(df)
+        if not outcome.complete:
+            raise ConditionalGenerationError(outcome)
+
+        batches.job_complete()
+        batches.log_status()
+        results = GenerateJobResults.from_batches(
+            batches=batches,
+            columns=self.columns,
+            max_num_records=None,
+            elapsed_time=self.elapsed_time,
+        )
+        results.df = df
+        self.gen_results = results
+
+    def _generate_conditional_batch(
+        self,
+        request: TabularRequest,
+        items: list[TabularItem],
+        prompt_token_ids: dict[int, list[int]],
+        batches: GenerationBatches,
+    ) -> None:
+        """Sample one candidate per entry of ``items``, judge the candidates, and add the batch to ``batches``.
+
+        Args:
+            request: The tabular request the items belong to.
+            items: The item for each prompt, from ``TabularRequest.plan_round``. An item repeats
+                once per extra candidate.
+            prompt_token_ids: Token prompt per request row number.
+            batches: Accumulator that applies data actions and collects batches.
+        """
+        start_time = time.perf_counter()
+        outputs = self._generate(input_ids=[prompt_token_ids[item.row.row] for item in items])
+        batch = Batch(processor=self.processor)
+        for index, (item, output) in enumerate(zip(items, outputs, strict=True)):
+            out = output.outputs[0]
+            batch.finish_reasons[str(out.finish_reason or "unknown")] += 1
+            batch.process(index, f"{item.prefix}{out.text}", completion_tokens=len(out.token_ids))
+
+        batches.postprocess_batch(batch, commit_history=False)
+        request.review(batch, items)
+        batches.commit_history(batch)
+        batches.add_batch(batch, apply_data_actions=False)
+        # Unfulfilled rows are retried until the request is done, so a batch
+        # without a valid record must not stop generation.
+        batches.status = GenerationStatus.IN_PROGRESS
+        self._log_batch_timing_and_progress(
+            batch=batch,
+            duration=time.perf_counter() - start_time,
+            num_records=len(request.items),
+            num_valid_records=batches.num_valid_records,
+            batches=batches,
         )
 
     def _emit_generation_observability(

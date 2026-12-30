@@ -193,6 +193,16 @@ class Batch:
         return len(self._responses)
 
     @property
+    def responses(self) -> tuple[ParsedResponse, ...]:
+        """Parsed responses in prompt order.
+
+        The tuple is a snapshot of the batch. Change which records count with
+        ``discard_response`` and ``discard_records``, so the batch statistics
+        stay consistent.
+        """
+        return tuple(self._responses)
+
+    @property
     def num_invalid_records(self) -> int:
         """Number of invalid records generated in this batch."""
         return sum([len(resp.invalid_records) for resp in self._responses])

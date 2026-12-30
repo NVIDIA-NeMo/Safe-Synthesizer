@@ -6,15 +6,20 @@
 from __future__ import annotations
 
 from .issues import ConditionalRequestError, ConditionalRequestIssue
+from .outcome import ConditionalGenerationError, ConditionalOutcome, UnfulfilledItem, mismatched_columns
 from .plan import ConditionalMode, ConditionalPlan, ConditionalRow, ConditionValue
 from .preflight import build_conditional_plan
 
 __all__ = [
     "ConditionValue",
+    "ConditionalGenerationError",
     "ConditionalMode",
+    "ConditionalOutcome",
     "ConditionalPlan",
     "ConditionalRequestError",
     "ConditionalRequestIssue",
     "ConditionalRow",
+    "UnfulfilledItem",
     "build_conditional_plan",
+    "mismatched_columns",
 ]

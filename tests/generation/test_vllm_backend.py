@@ -4,7 +4,9 @@
 """Unit tests for the VllmBackend class private methods and module-level side effects."""
 
 import os
+from collections import Counter
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,6 +21,13 @@ from nemo_safe_synthesizer.config import (
 from nemo_safe_synthesizer.config.generate import ValidationParameters
 from nemo_safe_synthesizer.defaults import DEFAULT_SAMPLING_PARAMETERS
 from nemo_safe_synthesizer.errors import ParameterError
+from nemo_safe_synthesizer.generation.conditional import (
+    ConditionalGenerationError,
+    ConditionalMode,
+    ConditionalPlan,
+    ConditionalRow,
+)
+from nemo_safe_synthesizer.generation.conditional.tabular import MAX_CANDIDATES_PER_ROW
 from nemo_safe_synthesizer.generation.processors import TabularDataProcessor
 from nemo_safe_synthesizer.generation.vllm_observability import GenerationObservability
 from nemo_safe_synthesizer.llm.metadata import ModelMetadata, RopeScaling
@@ -147,8 +156,8 @@ def mock_schema():
     }
 
 
-def create_backend(config, model_metadata, schema, workdir):
-    """Helper to create a VllmBackend instance with mocked dependencies."""
+def create_backend(config, model_metadata, schema, workdir, **kwargs):
+    """Helper to create a VllmBackend instance with mocked dependencies; ``kwargs`` go to the constructor."""
     with (
         patch(
             "nemo_safe_synthesizer.generation.vllm_backend.load_json",
@@ -165,7 +174,7 @@ def create_backend(config, model_metadata, schema, workdir):
     ):
         from nemo_safe_synthesizer.generation.vllm_backend import VllmBackend
 
-        return VllmBackend(config=config, model_metadata=model_metadata, workdir=workdir)
+        return VllmBackend(config=config, model_metadata=model_metadata, workdir=workdir, **kwargs)
 
 
 class TestBuildStructuredOutputParams:
@@ -1119,3 +1128,247 @@ class TestGenerationMaxTokensPlumbing:
         # Cached: a second access does not retokenize.
         assert backend._get_prompt_token_count() == 37
         fake_tokenizer.encode.assert_called_once_with(backend.prompt)
+
+
+_CONDITIONAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "segment": {"enum": ["premium", "standard"]},
+        "age": {"type": "integer", "minimum": 18, "maximum": 90},
+        "region": {"enum": ["Austin", "Denver", "Seattle"]},
+        "note": {"type": ["string", "null"]},
+    },
+    "required": ["segment", "age", "region", "note"],
+}
+_SEQUENCE_BOS_ID = 1
+
+
+def _tabular_plan(*values, columns=("segment", "region")):
+    """A tabular plan holding ``columns`` with one row per ``values`` mapping."""
+    return ConditionalPlan(
+        mode=ConditionalMode.TABULAR,
+        mode_reason="The model was trained without time series.",
+        condition_columns=columns,
+        group_column=None,
+        order_column=None,
+        rows=tuple(
+            ConditionalRow(row=number, group=None, values=row_values, step=None)
+            for number, row_values in enumerate(values, start=1)
+        ),
+    )
+
+
+class _CharTokenizer:
+    """One token per character, so a token prompt can be decoded back to its record prefix."""
+
+    def encode(self, text, add_special_tokens=False):
+        return [ord(character) for character in text]
+
+
+class _FakeEngine:
+    """Stands in for ``vLLM.generate``: completes each token prompt from the record prefix it ends with.
+
+    ``complete(prefix, seen)`` returns the completion text, where ``seen`` counts
+    earlier prompts with the same prefix, so retries and repeated rows can differ.
+    """
+
+    def __init__(self, complete):
+        self.complete = complete
+        self.seen = Counter()
+        self.calls = []
+        self.sampling_params = {}
+
+    def generate(self, prompts, sampling_params, **kwargs):
+        prefixes = []
+        outputs = []
+        for prompt in prompts:
+            token_ids = prompt["prompt_token_ids"]
+            bos_index = len(token_ids) - 1 - token_ids[::-1].index(_SEQUENCE_BOS_ID)
+            prefix = "".join(chr(token_id) for token_id in token_ids[bos_index + 1 :])
+            text = self.complete(prefix, self.seen[prefix])
+            self.seen[prefix] += 1
+            prefixes.append(prefix)
+            completion = SimpleNamespace(text=text, token_ids=list(range(len(text))), finish_reason="stop")
+            outputs.append(SimpleNamespace(outputs=[completion]))
+        self.calls.append(prefixes)
+        return outputs
+
+
+def _valid_rest(age=40, note="ok"):
+    """Completion after a ``segment``/``region`` prefix that ends a valid record."""
+    return f'age":{age},"note":"{note}"}}'
+
+
+class TestConditionalGeneration:
+    """Tabular conditional requests: one record per request row, values held, no partial results."""
+
+    @pytest.fixture
+    def fixture_conditional_backend(self, base_params, mock_model_metadata, mock_workdir):
+        """Build a conditional backend whose engine is a ``_FakeEngine``."""
+        mock_model_metadata.prompt_config.add_bos_token_to_prompt = False
+        mock_model_metadata.prompt_config.add_eos_token_to_prompt = False
+        mock_model_metadata.prompt_config.bos_token_id = _SEQUENCE_BOS_ID
+
+        def build(plan, engine, config=None):
+            backend = create_backend(
+                config or base_params, mock_model_metadata, _CONDITIONAL_SCHEMA, mock_workdir, conditional_plan=plan
+            )
+            backend.processor = TabularDataProcessor(schema=_CONDITIONAL_SCHEMA, config=ValidationParameters())
+            backend.llm = MagicMock()
+            backend.llm.get_tokenizer.return_value = _CharTokenizer()
+
+            def prepare_params(**kwargs):
+                engine.sampling_params = kwargs
+                backend._gen_method = partial(engine.generate, sampling_params=kwargs)
+
+            backend.prepare_params = prepare_params
+            backend._emit_generation_observability = MagicMock()
+            return backend
+
+        return build
+
+    def test_one_record_per_request_row_regardless_of_num_records(self, base_params, fixture_conditional_backend):
+        assert base_params.generation.num_records == 100
+        plan = _tabular_plan(
+            {"segment": "premium", "region": "Denver"},
+            {"segment": "standard", "region": "Seattle"},
+            {"segment": "premium", "region": "Austin"},
+        )
+        backend = fixture_conditional_backend(plan, _FakeEngine(lambda prefix, seen: _valid_rest()))
+
+        results = backend.generate()
+
+        assert results.df[["segment", "region"]].to_dict("records") == [dict(row.values) for row in plan.rows]
+        assert list(results.df.columns) == ["segment", "age", "region", "note"]
+        assert results.num_valid_records == 3
+        assert results.num_prompts == 3 * MAX_CANDIDATES_PER_ROW
+
+    def test_prompts_end_with_the_row_prefix_and_stop_at_a_newline(
+        self, fixture_conditional_backend, mock_model_metadata
+    ):
+        engine = _FakeEngine(lambda prefix, seen: _valid_rest())
+        backend = fixture_conditional_backend(_tabular_plan({"segment": "premium", "region": "Denver"}), engine)
+
+        backend.generate()
+
+        assert engine.calls == [['{"segment":"premium","region":"Denver","'] * MAX_CANDIDATES_PER_ROW]
+        assert engine.sampling_params["stop"] == ["\n"]
+        assert engine.sampling_params["skip_special_tokens"] is True
+        assert engine.sampling_params["include_stop_str_in_output"] is False
+        prompt_len = len("test prompt") + 1 + len('{"segment":"premium","region":"Denver","')
+        mock_model_metadata.generation_max_tokens_for.assert_called_once_with(
+            prompt_len, multiplier=backend.config.generation.max_tokens_multiplier
+        )
+
+    def test_output_keeps_request_order_despite_retries(self, fixture_conditional_backend):
+        def complete(prefix, seen):
+            if "Denver" in prefix and seen < MAX_CANDIDATES_PER_ROW:
+                return 'age":"forty","note":"ok"}'
+            return _valid_rest(age=30 if "Denver" in prefix else 50)
+
+        engine = _FakeEngine(complete)
+        plan = _tabular_plan({"segment": "premium", "region": "Denver"}, {"segment": "standard", "region": "Seattle"})
+        backend = fixture_conditional_backend(plan, engine)
+
+        results = backend.generate()
+
+        assert results.df["region"].tolist() == ["Denver", "Seattle"]
+        assert results.df["age"].tolist() == [30, 50]
+        assert len(engine.calls) == 2
+        assert engine.calls[1] == ['{"segment":"premium","region":"Denver","'] * MAX_CANDIDATES_PER_ROW
+
+    def test_second_candidate_fulfills_a_hard_row_in_one_round(self, fixture_conditional_backend):
+        def complete(prefix, seen):
+            if "Seattle" not in prefix:
+                return _valid_rest(age=30)
+            return 'age":"forty","note":"ok"}' if seen == 0 else _valid_rest(age=50 + seen)
+
+        engine = _FakeEngine(complete)
+        plan = _tabular_plan({"segment": "premium", "region": "Denver"}, {"segment": "standard", "region": "Seattle"})
+        backend = fixture_conditional_backend(plan, engine)
+
+        results = backend.generate()
+
+        assert len(engine.calls) == 1
+        assert engine.calls[0][:2] == [
+            '{"segment":"premium","region":"Denver","',
+            '{"segment":"standard","region":"Seattle","',
+        ]
+        assert results.df["region"].tolist() == ["Denver", "Seattle"]
+        assert results.df["age"].tolist() == [30, 51]
+        assert results.num_valid_records == 2
+        assert results.num_invalid_records == 1
+
+    def test_repeated_rows_are_generated_independently(self, fixture_conditional_backend):
+        engine = _FakeEngine(lambda prefix, seen: _valid_rest(age=40 + seen))
+        row = {"segment": "premium", "region": "Denver"}
+        backend = fixture_conditional_backend(_tabular_plan(row, row), engine)
+
+        results = backend.generate()
+
+        assert results.df["region"].tolist() == ["Denver", "Denver"]
+        assert results.df["age"].tolist() == [40, 41]
+
+    def test_supplied_missing_value_is_preserved(self, fixture_conditional_backend):
+        engine = _FakeEngine(lambda prefix, seen: 'segment":"standard","age":33}')
+        plan = _tabular_plan({"region": "Austin", "note": None}, columns=("region", "note"))
+        backend = fixture_conditional_backend(plan, engine)
+
+        results = backend.generate()
+
+        assert engine.calls == [['{"region":"Austin","note":null,"'] * MAX_CANDIDATES_PER_ROW]
+        assert results.df["note"].isna().tolist() == [True]
+
+    def test_post_processing_that_changes_a_held_value_fails_the_candidate(self, fixture_conditional_backend):
+        def data_actions_fn(batch_df, history):
+            changed = batch_df.assign(region=batch_df["region"].replace({"Seattle": "Austin"}))
+            return changed, batch_df.iloc[0:0]
+
+        plan = _tabular_plan({"segment": "premium", "region": "Denver"}, {"segment": "standard", "region": "Seattle"})
+        backend = fixture_conditional_backend(plan, _FakeEngine(lambda prefix, seen: _valid_rest()))
+
+        with pytest.raises(ConditionalGenerationError) as error:
+            backend.generate(data_actions_fn=data_actions_fn)
+
+        assert error.value.outcome.fulfilled == 1
+        (unfulfilled,) = error.value.outcome.unfulfilled
+        assert unfulfilled.row == 2
+        assert "Changed the requested value in 'region'" in unfulfilled.reason
+        assert not hasattr(backend, "gen_results")
+
+    def test_unfulfillable_row_fails_the_job_without_results(self, base_params, fixture_conditional_backend):
+        def complete(prefix, seen):
+            return 'age":"forty","note":"ok"}' if "Seattle" in prefix else _valid_rest()
+
+        engine = _FakeEngine(complete)
+        plan = _tabular_plan(
+            {"segment": "premium", "region": "Denver"},
+            {"segment": "standard", "region": "Seattle"},
+            {"segment": "premium", "region": "Austin"},
+        )
+        backend = fixture_conditional_backend(plan, engine)
+
+        with pytest.raises(ConditionalGenerationError, match="completed 2 of 3 requested rows") as error:
+            backend.generate()
+
+        (unfulfilled,) = error.value.outcome.unfulfilled
+        assert unfulfilled.row == 2
+        rounds = base_params.generation.patience + 1
+        assert f"in {rounds * MAX_CANDIDATES_PER_ROW} attempts" in unfulfilled.reason
+        assert len(engine.calls) == rounds
+        assert not hasattr(backend, "gen_results")
+
+    def test_structured_generation_is_rejected(
+        self, params_with_structured_generation_regex, fixture_conditional_backend
+    ):
+        engine = _FakeEngine(lambda prefix, seen: _valid_rest())
+        backend = fixture_conditional_backend(
+            _tabular_plan({"segment": "premium", "region": "Denver"}),
+            engine,
+            config=params_with_structured_generation_regex,
+        )
+
+        with pytest.raises(ParameterError, match="Structured generation is not supported"):
+            backend.generate()
+
+        assert engine.calls == []
