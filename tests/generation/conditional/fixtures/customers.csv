@@ -1,0 +1,11 @@
+segment,age,region,account_type,monthly_spend
+premium,42,Denver,checking,95.00
+standard,38,Seattle,savings,85.00
+premium,36,Seattle,checking,110.00
+standard,29,Denver,checking,68.00
+premium,51,Austin,savings,138.00
+standard,47,Austin,savings,75.00
+premium,44,Denver,savings,118.00
+standard,33,Seattle,checking,92.00
+premium,55,Seattle,savings,150.00
+standard,62,Austin,checking,64.00
