@@ -4,7 +4,7 @@
 """Unit tests for the TimeseriesBackend class private methods."""
 
 import json
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -26,6 +26,13 @@ from nemo_safe_synthesizer.data_processing.record_utils import ParsedRecord, Par
 from nemo_safe_synthesizer.defaults import DEFAULT_MAX_SEQ_LENGTH, PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.errors import GenerationError
 from nemo_safe_synthesizer.generation.batch import Batch
+from nemo_safe_synthesizer.generation.conditional import (
+    ConditionalGenerationError,
+    ConditionalMode,
+    ConditionalPlan,
+    ConditionalRow,
+    ConditionValue,
+)
 from nemo_safe_synthesizer.generation.processors import TimeSeriesDataProcessor
 from nemo_safe_synthesizer.generation.results import GenerationBatches, GenerationStatus
 from nemo_safe_synthesizer.generation.timeseries_backend import (
@@ -161,8 +168,8 @@ def mock_workdir(fixture_session_cache_dir):
     return workdir
 
 
-def create_timeseries_backend(config: SafeSynthesizerParameters, model_metadata, workdir, schema=None):
-    """Helper to create a TimeseriesBackend instance with patched file dependencies."""
+def create_timeseries_backend(config: SafeSynthesizerParameters, model_metadata, workdir, schema=None, **kwargs):
+    """Helper to create a TimeseriesBackend instance with patched file dependencies; ``kwargs`` go to the backend."""
     if schema is None:
         timestamp_column = config.time_series.timestamp_column
         assert timestamp_column is not None
@@ -198,7 +205,7 @@ def create_timeseries_backend(config: SafeSynthesizerParameters, model_metadata,
             return_value=processor,
         ),
     ):
-        return TimeseriesBackend(config=config, model_metadata=model_metadata, workdir=workdir)
+        return TimeseriesBackend(config=config, model_metadata=model_metadata, workdir=workdir, **kwargs)
 
 
 class TestParseTimestampSeconds:
@@ -2628,3 +2635,295 @@ class TestGenerationMaxTokensPlumbing:
         assert timeseries_model_metadata.generation_max_tokens_for(prompt_len) > 0
         assert tokenizer.encoded_text
         assert all(saved_prefill not in encoded_text for encoded_text in tokenizer.encoded_text)
+
+
+_SENSOR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "group_id": {"type": "string"},
+        "timestamp": {"type": "string"},
+        "kind": {"type": "string"},
+        "note": {"type": ["string", "null"]},
+        "value": {"type": "integer"},
+    },
+    "required": ["group_id", "timestamp", "kind", "note", "value"],
+}
+
+
+def _static_plan(
+    *rows: tuple[str | None, dict[str, ConditionValue], int],
+    group_column: str | None = "group_id",
+    position_column: str | None = None,
+) -> ConditionalPlan:
+    """A static plan with one ``(group, values, step)`` sequence per row; preflight is not run."""
+    supplied = {column for _, values, _ in rows for column in values}
+    return ConditionalPlan(
+        mode=ConditionalMode.STATIC,
+        mode_reason="test",
+        condition_columns=tuple(sorted(supplied)),
+        generated_columns=("value",),
+        group_column=group_column,
+        position_column=position_column,
+        rows=tuple(
+            ConditionalRow(row=index, group=group, values=MappingProxyType(values), step=step)
+            for index, (group, values, step) in enumerate(rows, start=1)
+        ),
+    )
+
+
+def _respond(*texts: str):
+    """``llm.generate`` side effect giving every prompt one completion per text, each stopped before its newline."""
+
+    def generate(prompts, sampling_params, lora_request):  # noqa: ARG001
+        return [
+            SimpleNamespace(
+                outputs=[SimpleNamespace(finish_reason="stop", text=text, token_ids=[1, 2, 3]) for text in texts]
+            )
+            for _ in prompts
+        ]
+
+    return generate
+
+
+def _change_kind_when_value_is(value: int):
+    """Data action that rewrites ``kind`` on rows whose ``value`` is ``value``, without rejecting any row."""
+
+    def data_actions(batch: pd.DataFrame, df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        changed = batch.copy()
+        changed.loc[changed["value"] == value, "kind"] = "other"
+        return changed, changed.iloc[0:0].copy()
+
+    return data_actions
+
+
+class TestStaticConditionalGeneration:
+    """Static requests hold their values on every row of each requested sequence, or fail without data."""
+
+    @staticmethod
+    def _backend(params, metadata, workdir, tokenizer, plan: ConditionalPlan, *, patience: int = 2):
+        params.generation.patience = patience
+        metadata.timeseries_metadata = TimeseriesMetadata(
+            source_columns=("group_id", "timestamp", "kind", "note", "value")
+        )
+        backend = create_timeseries_backend(params, metadata, workdir, _SENSOR_SCHEMA, conditional_plan=plan)
+        backend.llm = MagicMock()
+        backend.llm.get_tokenizer.return_value = tokenizer
+        return backend
+
+    def test_values_hold_on_every_row_while_timestamps_advance_from_the_requested_start(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        plan = _static_plan(
+            ("group_B", {"group_id": "group_B", "timestamp": "2024-01-01 01:00:00", "kind": "sensor", "note": None}, 1),
+            position_column="timestamp",
+        )
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan
+        )
+        backend.llm.generate.side_effect = _respond('value":7}')
+
+        results = backend.generate()
+
+        assert results.status == GenerationStatus.COMPLETE
+        assert results.df["timestamp"].tolist() == ["2024-01-01 01:00:00", "2024-01-01 02:00:00", "2024-01-01 03:00:00"]
+        assert results.df["kind"].tolist() == ["sensor"] * 3
+        assert results.df["note"].isna().all()
+        assert backend._group_prefixes["group_B"] == (
+            '{"group_id":"group_B","timestamp":"2024-01-01 01:00:00","kind":"sensor","note":null,"'
+        )
+        assert backend._sequence_group_states["group_B"].expected_records == 3
+        assert backend.llm.generate.call_args.kwargs["sampling_params"].stop == ["\n"]
+
+    def test_each_step_prompt_ends_with_the_next_row_holding_the_values(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        plan = _static_plan(("group_A", {"group_id": "group_A", "kind": "sensor", "note": "ok"}, 0))
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan
+        )
+        backend.llm.generate.side_effect = _respond('value":7}')
+
+        backend.generate()
+
+        prompt_state = backend._sequence_group_states["group_A"].prompt_state
+        assert [record.parsed["value"] for record in prompt_state.history if record.parsed] == [7, 7, 7]
+        assert prompt_state.history[-1].text == (
+            '{"group_id":"group_A","timestamp":"2024-01-01 03:00:00","kind":"sensor","note":"ok","value":7}'
+        )
+        assert prompt_state.prompt_segments[-1] == prompt_state.next_prefix
+        assert prompt_state.next_prefix.startswith('{"group_id":"group_A","timestamp":"2024-01-01 04:00:00",')
+
+    def test_data_action_that_changes_a_held_value_rejects_that_candidate(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        plan = _static_plan(("group_A", {"group_id": "group_A", "kind": "sensor", "note": "ok"}, 0))
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan
+        )
+        backend.llm.generate.side_effect = _respond('value":99}', 'value":1}')
+
+        results = backend.generate(data_actions_fn=_change_kind_when_value_is(99))
+
+        assert results.df["value"].tolist() == [1, 1, 1, 1]
+        assert results.df["kind"].tolist() == ["sensor"] * 4
+        assert backend._sequence_group_states["group_A"].sequence.last_mismatch == ("kind",)
+
+    def test_only_requested_groups_are_generated(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        plan = _static_plan(("group_B", {"group_id": "group_B", "kind": "sensor", "note": "ok"}, 0))
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan
+        )
+        backend.llm.generate.side_effect = _respond('value":1}')
+
+        results = backend.generate()
+
+        assert backend._groups == ["group_B"]
+        assert backend._group_ordinals == {"group_A": 1, "group_B": 2}
+        assert set(results.df["group_id"]) == {"group_B"}
+        assert all(len(call.kwargs["prompts"]) == 1 for call in backend.llm.generate.call_args_list)
+        assert backend._compute_total_expected_records() == 4
+
+    def test_single_series_request_generates_the_pseudo_group(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        timeseries_base_params.data.group_training_examples_by = PSEUDO_GROUP_COLUMN
+        timeseries_model_metadata.timeseries_group_values = [0]
+        plan = _static_plan((None, {"kind": "sensor", "note": "ok"}, 0), group_column=None)
+        timeseries_model_metadata.timeseries_metadata = TimeseriesMetadata(
+            source_columns=("timestamp", "kind", "note", "value")
+        )
+        properties = {
+            "timestamp": {"type": "string"},
+            "kind": {"type": "string"},
+            "note": {"type": ["string", "null"]},
+            "value": {"type": "integer"},
+        }
+        schema = {"type": "object", "properties": properties, "required": list(properties)}
+
+        backend = create_timeseries_backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, schema, conditional_plan=plan
+        )
+
+        assert backend._groups == [0]
+        assert backend._group_prefixes[0] == '{"timestamp":"2024-01-01 00:00:00","kind":"sensor","note":"ok","'
+
+    def test_request_for_an_unknown_group_is_rejected(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        timeseries_model_metadata.timeseries_metadata = TimeseriesMetadata(source_columns=("group_id", "timestamp"))
+        plan = _static_plan(("group_Z", {"group_id": "group_Z", "kind": "sensor"}, 0))
+
+        with pytest.raises(GenerationError, match="does not name one of the model's time-series groups"):
+            create_timeseries_backend(
+                timeseries_base_params, timeseries_model_metadata, mock_workdir, _SENSOR_SCHEMA, conditional_plan=plan
+            )
+
+    def test_shortfall_raises_and_returns_no_results(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        plan = _static_plan(
+            ("group_A", {"group_id": "group_A", "kind": "sensor", "note": "ok"}, 0),
+            ("group_B", {"group_id": "group_B", "kind": "sensor", "note": "ok"}, 0),
+        )
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan, patience=1
+        )
+        # The model writes ``kind`` a second time; parsing keeps the later value.
+        backend.llm.generate.side_effect = _respond('value":1,"kind":"other"}')
+        with (
+            patch.object(backend, "_build_progress_snapshots") as build_snapshots,
+            pytest.raises(ConditionalGenerationError) as error,
+        ):
+            backend.generate()
+
+        assert error.value.outcome.requested == 2
+        assert [(item.row, item.group) for item in error.value.outcome.unfulfilled] == [(1, "group_A"), (2, "group_B")]
+        assert "changed 'kind'" in str(error.value)
+        assert not hasattr(backend, "gen_results")
+        build_snapshots.assert_not_called()
+
+    def test_value_changed_by_writing_the_output_fails_the_job(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        plan = _static_plan(("group_A", {"group_id": "group_A", "kind": "007", "note": "ok"}, 0))
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan
+        )
+        backend.llm.generate.side_effect = _respond('value":1}')
+
+        with pytest.raises(
+            ConditionalGenerationError, match="Writing the generated rows changed the requested values in 'kind'"
+        ):
+            backend.generate()
+
+        assert not hasattr(backend, "gen_results")
+
+
+class TestStaticConditionalFlexibleGeneration:
+    """Static requests on flexible models end at the generated end marker, never at an early ending sample."""
+
+    @staticmethod
+    def _backend(params, metadata, workdir, tokenizer, tmp_path, *, patience: int = 2):
+        _enable_flexible_timeseries(params, metadata, max_records=5)
+        params.generation.patience = patience
+        metadata.timeseries_group_values = ["group_A"]
+        metadata.timeseries_metadata = TimeseriesMetadata(
+            source_columns=("group_id", "kind", "value"),
+            flexible=FlexibleTimeseriesMetadata(max_records=5),
+        )
+        properties = {
+            "group_id": {"type": "string"},
+            "_time_idx": {"type": "integer"},
+            "kind": {"type": "string"},
+            "value": {"type": "integer"},
+            "_is_last_row": {"type": "boolean"},
+        }
+        schema = {"type": "object", "properties": properties, "required": list(properties)}
+        plan = _static_plan(("group_A", {"group_id": "group_A", "kind": "sensor"}, 0))
+        backend = create_timeseries_backend(params, metadata, workdir, schema, conditional_plan=plan)
+        backend._raw_generations_path = tmp_path / "raw.jsonl"
+        backend._flexible_metrics_path = tmp_path / "metrics.json"
+        backend._internal_output_path = tmp_path / "internal.csv"
+        backend.llm = MagicMock()
+        backend.llm.get_tokenizer.return_value = tokenizer
+        return backend
+
+    def test_first_valid_candidate_is_kept_even_when_a_later_one_ends_the_sequence(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path
+    ):
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path
+        )
+        continuing = _respond('value":1,"_is_last_row":false}', 'value":2,"_is_last_row":true}')
+        ending = _respond('value":3,"_is_last_row":true}', 'value":4,"_is_last_row":false}')
+        backend.llm.generate.side_effect = [
+            continuing([None], None, None),
+            continuing([None], None, None),
+            ending([None], None, None),
+        ]
+
+        results = backend.generate()
+
+        assert results.status == GenerationStatus.COMPLETE
+        assert results.df.to_dict("records") == [
+            {"group_id": "group_A", "kind": "sensor", "value": 1},
+            {"group_id": "group_A", "kind": "sensor", "value": 1},
+            {"group_id": "group_A", "kind": "sensor", "value": 3},
+        ]
+        assert backend._group_prefixes["group_A"] == '{"group_id":"group_A","_time_idx":0,"kind":"sensor","'
+        assert backend._sequence_group_states["group_A"].termination_reason == "terminal"
+
+    def test_shortfall_leaves_no_flexible_artifacts(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path
+    ):
+        backend = self._backend(
+            timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path, patience=1
+        )
+        backend.llm.generate.side_effect = _respond('value":1,"kind":"other","_is_last_row":false}')
+
+        with pytest.raises(ConditionalGenerationError, match="Row 1, group 'group_A'"):
+            backend.generate()
+
+        assert not any(tmp_path.iterdir())

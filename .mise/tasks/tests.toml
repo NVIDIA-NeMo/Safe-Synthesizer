@@ -50,6 +50,7 @@ run = [
     { task = "test:smoke:gpu:structured-generation" },
     { task = "test:smoke:gpu:timeseries" },
     { task = "test:smoke:gpu:conditional-generation" },
+    { task = "test:smoke:gpu:conditional-static" },
     { task = "test:smoke:gpu:local-inference" },
     { task = "test:smoke:gpu:smollm2" },
 ]
@@ -83,6 +84,11 @@ run = "uv run --frozen pytest --dist loadscope -vv -n 0 tests/smoke/test_nss_tim
 description = "Run GPU conditional generation smoke tests"
 alias = "test-smoke-gpu-conditional-generation"
 run = "uv run --frozen pytest --dist loadscope -vv -n 0 tests/smoke/test_conditional_generation_gpu.py"
+
+["test:smoke:gpu:conditional-static"]
+description = "Run GPU static conditional generation smoke tests"
+alias = "test-smoke-gpu-conditional-static"
+run = "uv run --frozen pytest --dist loadscope -vv -n 0 tests/smoke/test_conditional_static_gpu.py"
 
 ["test:smoke:gpu:local-inference"]
 description = "Run GPU smoke tests for the managed local vLLM PII planning server"

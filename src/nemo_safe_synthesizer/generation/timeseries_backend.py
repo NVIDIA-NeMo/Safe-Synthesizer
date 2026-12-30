@@ -27,10 +27,21 @@ from ..data_processing.record_utils import ParsedRecord, _parse_timestamp_to_sec
 from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
 from ..generation.batch import Batch
+from ..generation.conditional.outcome import ConditionalGenerationError
+from ..generation.conditional.positions import Timeline
+from ..generation.conditional.sequence import (
+    SequenceCondition,
+    SequenceProgress,
+    grid_seconds,
+    sequence_outcome,
+    static_sequence_conditions,
+    step_position,
+)
 from ..generation.results import GenerateJobResults, GenerationBatches, GenerationStatus
 from ..generation.timeseries_prompting import (
     build_partial_record_prefix,
     build_record_history,
+    build_record_prefix,
     build_training_compatible_prompt_token_ids,
 )
 from ..generation.vllm_backend import VllmBackend
@@ -56,6 +67,7 @@ _POSTPROCESSED_GROUP_MISMATCH_ERROR = (
 _FAILED_GROUP_ERROR = ("Time-series group failed before completing", "TimeSeries")
 _TRIMMED_RESPONSE_ERROR = ("Extra response trimmed for sliding window", "TimeSeries")
 _PAST_SERIES_END_ERROR = ("Generated row is past the series' end", "TimeSeries")
+_CONDITION_POSITION_ERROR = ("Postprocessed row is not at the requested position", "Conditional")
 
 
 @dataclass(frozen=True)
@@ -131,17 +143,23 @@ class RecordPromptState:
     using_prefix: bool = True
     """Whether generation is still completing the initial record prefix."""
 
+    next_prefix: str = ""
+    """Incomplete next record written after the history; conditional requests rebuild it after every accepted row."""
+
     @property
     def prompt_segments(self) -> str | Sequence[str]:
-        """Return the prefix or individually encoded history records."""
+        """Return the prefix, or individually encoded history records and any next-record prefix."""
         if self.using_prefix:
             return self.prefix
-        return [f"{record.text}\n" for record in self.history]
+        segments = [f"{record.text}\n" for record in self.history]
+        if self.next_prefix:
+            segments.append(self.next_prefix)
+        return segments
 
     @property
     def completion_prefix(self) -> str:
-        """Return bytes prepended to completions during the prefix phase."""
-        return self.prefix if self.using_prefix else ""
+        """Return bytes prepended to completions: the prompt's incomplete record, if any."""
+        return self.prefix if self.using_prefix else self.next_prefix
 
     @property
     def history_text(self) -> str:
@@ -218,6 +236,9 @@ class GroupState:
     total_completion_tokens: int = 0
     """Completion tokens attempted for this group, including discarded rows."""
 
+    sequence: SequenceProgress | None = None
+    """The requested sequence this group generates, or ``None`` outside conditional generation."""
+
 
 class _ResponseOutcome(NamedTuple):
     """Validated result of one sampled response for a time-series group."""
@@ -285,6 +306,14 @@ class TimeseriesBackend(VllmBackend):
         - Chronological Validation: Each generated record must continue from the
           previous timestamp at the expected interval. Out-of-order records are
           marked invalid.
+        - Static Conditional Requests: With a static ``conditional_plan``, only
+          the requested groups are generated. Each step's prompt ends with an
+          incomplete row holding the group, the step's position, and the
+          requested values, and each completion stops at the end of that row.
+          A row is accepted only if it still holds the requested values after
+          post-processing. Sequences end the way ordinary groups do. If any
+          requested sequence is unfulfilled, generation raises
+          ``ConditionalGenerationError`` and returns no data.
 
     Generation Flow (parallel group mode):
         1. Initialize GroupState for each group with a partial first record
@@ -297,7 +326,8 @@ class TimeseriesBackend(VllmBackend):
               - Validate chronological order against group's last timestamp
               - Apply data actions and post-processing checks to every sampled response
               - Retain one validated response (deterministic: most accepted rows;
-                flexible: first ending with the final-row marker, else first valid)
+                flexible: first ending with the final-row marker, else first valid;
+                conditional: first valid)
               - Update group state from accepted records (history, last_timestamp)
               - Check if an accepted record reached the stop timestamp
               - Track invalid output and timestamp progress; fail after consecutive retries
@@ -388,6 +418,22 @@ class TimeseriesBackend(VllmBackend):
 
         self._groups: list[TimeSeriesGroupValue] = list(group_values)
         self._group_ordinals = {group_id: ordinal for ordinal, group_id in enumerate(self._groups, start=1)}
+
+        self._timeline: Timeline | None = None
+        self._sequences: dict[TimeSeriesGroupValue, SequenceCondition] = {}
+        if self.conditional_plan is not None:
+            if self._timeseries_metadata is None:
+                raise GenerationError(
+                    "The saved artifact does not record its time-series layout. Retrain it before generating."
+                )
+            self._timeline = Timeline.from_artifact(config, self._timeseries_metadata)
+            if not self._flexible_timeseries:
+                # The saved stop can be in pandas' default form instead of the source format, which
+                # ``_parse_timestamp_seconds`` can't read.
+                self._stop_seconds = self._timeline.stop_seconds
+            self._sequences = self._requested_sequences(group_values)
+            self._groups = list(self._sequences)
+
         self._group_prefixes: dict[TimeSeriesGroupValue, str] = {
             group_id: build_partial_record_prefix(
                 columns=self.columns,
@@ -399,6 +445,70 @@ class TimeseriesBackend(VllmBackend):
             )
             for group_id in self._groups
         }
+        for group_id, condition in self._sequences.items():
+            self._group_prefixes[group_id] = self._sequence_prefix(group_id, condition, condition.start_step)
+
+    def _requested_sequences(
+        self, group_values: Sequence[TimeSeriesGroupValue]
+    ) -> dict[TimeSeriesGroupValue, SequenceCondition]:
+        """Map each sequence of the conditional plan to the registry group it generates, in request order.
+
+        A single-series plan has no group values; its one sequence generates the
+        registry's pseudo-group.
+
+        Args:
+            group_values: The saved group registry.
+
+        Returns:
+            Each requested sequence's condition, keyed by the registry's group value.
+
+        Raises:
+            GenerationError: If the plan is not static or names a group outside the registry.
+        """
+        if self.conditional_plan is None:
+            return {}
+        registry = {group_id: group_id for group_id in group_values}
+        sequences: dict[TimeSeriesGroupValue, SequenceCondition] = {}
+        conditions = static_sequence_conditions(self.conditional_plan, position_on_first_row=self._flexible_timeseries)
+        for condition in conditions:
+            if condition.group is None and len(group_values) == 1:
+                group_id = group_values[0]
+            elif condition.group is not None and condition.group in registry:
+                group_id = registry[condition.group]
+            else:
+                raise GenerationError(
+                    f"Request row {condition.row} does not name one of the model's time-series groups."
+                )
+            if group_id in sequences:
+                raise GenerationError(f"Request row {condition.row} repeats a sequence an earlier row requested.")
+            sequences[group_id] = condition
+        return sequences
+
+    def _sequence_prefix(self, group_id: TimeSeriesGroupValue, condition: SequenceCondition, step: int) -> str:
+        """Build the incomplete row at ``step`` of a requested sequence: group, position, then the supplied values.
+
+        Args:
+            group_id: The registry group the sequence generates.
+            condition: The sequence's condition.
+            step: Zero-based step of the row from the saved sequence start.
+
+        Returns:
+            An incomplete JSON record ending with the opening quote of the next field name.
+        """
+        if self._timeline is None:
+            raise GenerationError("Conditional generation needs the saved time-series timeline.")
+        identity: list[tuple[str, object]] = []
+        if self._group_column != PSEUDO_GROUP_COLUMN:
+            identity.append((self._group_column, group_id))
+        identity.append((self._time_column, step_position(self._timeline, step)))
+        items = condition.prefix_items(step, identity=identity, columns=self.columns)
+        return build_record_prefix(items, self.schema)
+
+    def _sequence_expected_records(self, condition: SequenceCondition) -> int:
+        """Rows from a requested sequence's start step through the end of the saved sequences."""
+        if self._timeline is None:
+            raise GenerationError("Conditional generation needs the saved time-series timeline.")
+        return max(0, self._timeline.capacity - condition.start_step)
 
     def _get_prompt_token_count(self) -> int:
         """Return the longest initial prompt length for ``SamplingParams``.
@@ -566,16 +676,26 @@ class TimeseriesBackend(VllmBackend):
         except KeyError as exc:
             raise GenerationError(f"No initial prefix was built for time-series group {group_ordinal}.") from exc
 
-        # Calculate expected number of records: (stop - start) / interval + 1
-        expected_records = self._compute_expected_records_per_group()
-
-        state = GroupState(
+        condition = self._sequences.get(group_id)
+        if condition is None:
+            # Calculate expected number of records: (stop - start) / interval + 1
+            return GroupState(
+                group_id=group_id,
+                group_ordinal=group_ordinal,
+                prompt_state=RecordPromptState(prefix=prefix),
+                expected_records=self._compute_expected_records_per_group(),
+            )
+        expected_records = self._sequence_expected_records(condition)
+        return GroupState(
             group_id=group_id,
             group_ordinal=group_ordinal,
             prompt_state=RecordPromptState(prefix=prefix),
             expected_records=expected_records,
+            sequence=SequenceProgress(
+                condition=condition,
+                expected_rows=None if self._flexible_timeseries else expected_records,
+            ),
         )
-        return state
 
     def _compute_expected_records_per_group(self) -> int:
         """Compute expected number of records per group based on time range and interval.
@@ -600,8 +720,11 @@ class TimeseriesBackend(VllmBackend):
         """Compute total expected records across all groups.
 
         Returns:
-            Total expected records (expected_per_group * num_groups).
+            Total expected records (expected_per_group * num_groups), or for a
+            conditional request, the sum over requested sequences from their start steps.
         """
+        if self._sequences:
+            return sum(self._sequence_expected_records(condition) for condition in self._sequences.values())
         expected_per_group = self._compute_expected_records_per_group()
         return expected_per_group * len(self._groups)
 
@@ -798,6 +921,7 @@ class TimeseriesBackend(VllmBackend):
             The accepted rows, termination reason, and whether the stop timestamp was reached.
         """
         self._validate_postprocessed_group_identity(state, retained)
+        self._validate_postprocessed_condition(state, retained)
         self._validate_postprocessed_sequence_indices(state, retained)
         accepted = [record for record in retained if record.is_valid and record.parsed is not None]
         termination_reason = self._resolve_postprocessed_termination(accepted_row_stop)
@@ -843,6 +967,11 @@ class TimeseriesBackend(VllmBackend):
         Choosing the most rows in flexible mode would favor responses that
         continue past the point where the group should end.
 
+        Conditional requests generate one row per response and keep the first
+        response with an accepted row, in sample order. Preferring a response
+        that ends the sequence would let one ending sample among many cut every
+        requested sequence short.
+
         Args:
             outcomes: Validated outcomes from ``_evaluate_responses``.
 
@@ -850,6 +979,11 @@ class TimeseriesBackend(VllmBackend):
             The index of the selected response, or ``None`` when no response has
             an accepted row or reached the stop timestamp.
         """
+        if self._sequences:
+            first_valid = next((index for index, outcome in enumerate(outcomes) if outcome.accepted), None)
+            if first_valid is not None or self._flexible_timeseries:
+                return first_valid
+            return next((index for index, outcome in enumerate(outcomes) if outcome.reached_stop), None)
         if not self._flexible_timeseries:
             best_index: int | None = None
             best_key = (0, False)
@@ -961,6 +1095,68 @@ class TimeseriesBackend(VllmBackend):
             if record.is_valid and record.parsed is not None and not self._matches_group(record.parsed, state):
                 record.invalidate(_POSTPROCESSED_GROUP_MISMATCH_ERROR)
 
+    def _validate_postprocessed_condition(self, state: GroupState, records: list[ParsedRecord]) -> None:
+        """Keep only the post-processed prefix of rows that hold the requested sequence's values.
+
+        Each row must hold every requested value, including requested missing
+        values, and sit at its step's position. Checking the post-processed row
+        also catches a requested column the model wrote again later in the
+        record, since parsing keeps the last value. Rows after the first
+        rejected row are rejected too, so accepted rows stay contiguous.
+
+        Args:
+            state: Active generation state for the group.
+            records: The response's structurally valid rows, in generation order.
+        """
+        sequence = state.sequence
+        if sequence is None:
+            return
+        step = sequence.next_step
+        prefix_ended = False
+        for record in records:
+            if prefix_ended or not record.is_valid or record.parsed is None:
+                prefix_ended = True
+                if record.is_valid:
+                    record.invalidate(_FOLLOWS_INVALID_ROW_ERROR)
+                continue
+            mismatched = sequence.condition.mismatches(step, record.parsed)
+            if mismatched:
+                sequence.reject(mismatched)
+                columns = ", ".join(repr(column) for column in mismatched)
+                record.invalidate((f"Postprocessed row changed the requested values in {columns}", "Conditional"))
+                prefix_ended = True
+                continue
+            if not self._at_requested_position(sequence.condition, step, record.parsed):
+                record.invalidate(_CONDITION_POSITION_ERROR)
+                prefix_ended = True
+                continue
+            step += 1
+
+    def _at_requested_position(self, condition: SequenceCondition, step: int, parsed: dict) -> bool:
+        """Whether a post-processed row of a requested sequence sits at ``step``.
+
+        Deterministic rows must carry the training-grid timestamp of ``step``.
+        Flexible rows are placed by their sequence index, which
+        ``_validate_postprocessed_sequence_indices`` checks; the first row must
+        also keep any requested source timestamp.
+        """
+        if self._timeline is None:
+            return True
+        expected_seconds = grid_seconds(self._timeline, step)
+        if expected_seconds is not None:
+            return self._parse_timestamp_seconds(parsed.get(self._time_column)) == expected_seconds
+        metadata = self._flexible_metadata
+        if step != condition.start_step or metadata is None or metadata.source_timestamp_column is None:
+            return True
+        requested = condition.first_row.get(metadata.source_timestamp_column)
+        if requested is None or metadata.source_timestamp_format is None:
+            return True
+        try:
+            requested_seconds = _parse_timestamp_to_seconds(requested, metadata.source_timestamp_format)
+        except (ValueError, TypeError, OverflowError):
+            return False
+        return self._source_timestamp_seconds(parsed) == requested_seconds
+
     def _validate_postprocessed_sequence_indices(
         self,
         state: GroupState,
@@ -1043,6 +1239,67 @@ class TimeseriesBackend(VllmBackend):
             in_progress = self._in_progress_path(path)
             if in_progress.exists():
                 in_progress.replace(path)
+
+    def _discard_flexible_timeseries_artifacts(self) -> None:
+        """Remove this run's in-progress flexible artifacts, leaving any earlier run's artifacts in place."""
+        if not self._flexible_timeseries:
+            return
+        for path in self._flexible_artifact_paths:
+            self._in_progress_path(path).unlink(missing_ok=True)
+
+    def _raise_if_sequences_unfulfilled(self, generation_start: float) -> None:
+        """Raise unless every requested sequence completed and its written rows still hold the requested values.
+
+        Completed sequences are checked again on their rows as they are written
+        out, because ``Batch.to_dataframe`` round-trips rows through CSV, which
+        can change values such as leading zeros. When a sequence is unfulfilled,
+        this run's in-progress flexible artifacts are removed, so the failed job
+        leaves no generated rows behind.
+
+        Args:
+            generation_start: ``time.monotonic()`` when generation started.
+
+        Raises:
+            ConditionalGenerationError: If any requested sequence is unfulfilled.
+        """
+        if self.conditional_plan is None:
+            return
+        progress: list[SequenceProgress] = []
+        for group_id, condition in self._sequences.items():
+            state = self._sequence_group_states.get(group_id)
+            sequence = (state.sequence if state is not None else None) or SequenceProgress(condition=condition)
+            if state is None or not state.completed or state.failed:
+                sequence.fail()
+            elif changed := self._columns_changed_in_output(state, sequence.condition):
+                columns = ", ".join(repr(column) for column in changed)
+                sequence.fail(f"Writing the generated rows changed the requested values in {columns}.")
+            else:
+                sequence.finish()
+            progress.append(sequence)
+
+        outcome = sequence_outcome(self.conditional_plan.mode, progress)
+        if outcome.complete:
+            return
+        self.elapsed_time = time.monotonic() - generation_start
+        self._discard_flexible_timeseries_artifacts()
+        logger.warning(
+            f"😬 Conditional generation incomplete -> {outcome.fulfilled} out of {outcome.requested} requested "
+            "sequences were generated, so no synthetic data was saved."
+        )
+        raise ConditionalGenerationError(outcome)
+
+    @staticmethod
+    def _columns_changed_in_output(state: GroupState, condition: SequenceCondition) -> tuple[str, ...]:
+        """Return the requested columns that differ in a group's accepted rows as they are written out."""
+        frames = [frame for batch in state.batches if (frame := batch.to_dataframe()) is not None]
+        if not frames:
+            return ()
+        changed: dict[str, None] = {}
+        rows = pd.concat(frames, ignore_index=True).to_dict("records")
+        for offset, row in enumerate(rows):
+            record = {str(column): value for column, value in row.items()}
+            changed.update(dict.fromkeys(condition.mismatches(condition.start_step + offset, record)))
+        return tuple(changed)
 
     def _write_raw_completion(
         self,
@@ -1168,7 +1425,9 @@ class TimeseriesBackend(VllmBackend):
         The history reuses each record's original ``text`` (the bytes
         the model emitted, which match the training serialization) as
         newline-terminated records. The prompt builder inserts the sequence BOS
-        token directly before these bytes.
+        token directly before these bytes. For a requested sequence, the
+        incomplete next row is rebuilt after the history so the next step
+        starts with the group, its position, and the requested values.
 
         Args:
             group_state: The group state to update.
@@ -1178,6 +1437,12 @@ class TimeseriesBackend(VllmBackend):
             return
 
         group_state.prompt_state.add_history(records, max_records=self._history_window_size)
+        sequence = group_state.sequence
+        if sequence is not None:
+            sequence.accept(len(records))
+            group_state.prompt_state.next_prefix = self._sequence_prefix(
+                group_state.group_id, sequence.condition, sequence.next_step
+            )
 
         # Update last timestamp
         last_parsed = records[-1].parsed or {}
@@ -1788,11 +2053,18 @@ class TimeseriesBackend(VllmBackend):
             context, and the generation-complete observability event is emitted
             even when generation fails.
 
+            A static conditional request generates only its requested groups and
+            writes no progress snapshots. It either completes every requested
+            sequence or raises, leaving ``gen_results`` unset.
+
         Args:
             data_actions_fn: Optional function that takes a DataFrame and returns a modified DataFrame.
 
         Returns:
             Generation results object, which includes a DataFrame of generated records.
+
+        Raises:
+            ConditionalGenerationError: If a requested sequence could not be completed.
         """
         return super().generate(data_actions_fn)
 
@@ -1820,10 +2092,12 @@ class TimeseriesBackend(VllmBackend):
             skip_special_tokens=True,
             include_stop_str_in_output=False,
             ignore_eos=False,
+            # A requested sequence's values are written into each row's prompt, so each completion is one row.
+            stop=["\n"] if self._sequences else None,
         )
 
         batches = GenerationBatches(
-            target_num_records=num_records,
+            target_num_records=None if self._sequences else num_records,
             data_actions_fn=data_actions_fn,
         )
 
@@ -1832,7 +2106,10 @@ class TimeseriesBackend(VllmBackend):
 
         # Compute total expected records across all groups for snapshot thresholds
         total_expected_records = self._compute_total_expected_records()
-        progress_snapshots = self._build_progress_snapshots(total_expected_records, is_group_based=False)
+        # A conditional job that fails publishes nothing, so it writes no partial snapshots.
+        progress_snapshots = (
+            [] if self._sequences else self._build_progress_snapshots(total_expected_records, is_group_based=False)
+        )
 
         logger.info(
             f"Generating for {num_groups} groups using parallel generation "
@@ -1849,6 +2126,9 @@ class TimeseriesBackend(VllmBackend):
                 sampling_params=sampling_params,
                 progress_snapshots=progress_snapshots,
             )
+
+        if self._sequences:
+            self._raise_if_sequences_unfulfilled(generation_start)
 
         self._discard_failed_group_records()
         batches.status = self._resolve_timeseries_status()
