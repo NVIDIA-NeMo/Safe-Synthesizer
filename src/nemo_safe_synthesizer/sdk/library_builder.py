@@ -1033,7 +1033,7 @@ class SafeSynthesizer(ConfigBuilder):
             request, self._nss_config, self._llm_metadata, load_json(self._workdir.schema_file)
         )
         logger.user.info(
-            f"Conditional request: {plan.mode} mode, {plan.mode.output_rule}. {plan.mode_reason}",
+            f"Conditional request: {plan.mode} mode. {plan.mode_reason}",
             extra={
                 "mode": str(plan.mode),
                 "request_rows": len(plan.rows),

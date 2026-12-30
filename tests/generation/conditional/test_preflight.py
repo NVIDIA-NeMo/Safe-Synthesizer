@@ -128,7 +128,7 @@ class TestModeRules:
 
         (issue,) = error.value.issues
         assert issue.code == "nothing_to_generate"
-        assert "add 'date' to continue" in issue.remedy
+        assert "add the 'date' column" in issue.remedy
 
     def test_trajectory_without_positions_fails(self, fixture_conversation_model, fixture_request):
         with pytest.raises(ConditionalRequestError) as error:
