@@ -192,9 +192,6 @@ Conditional generation completed 2 of 3 requested rows, so no synthetic data was
 - Row 2: No valid record held the requested values in 64 attempts. Last rejection: Invalid field value.
 ```
 
-Continuation and trajectory requests are not supported in this release. NSS
-reads and checks them, then stops before generation starts.
-
 ## When a Request Fails
 
 NSS checks the whole request before any model loads. When something is wrong,
