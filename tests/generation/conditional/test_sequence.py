@@ -12,7 +12,7 @@ import pytest
 
 from nemo_safe_synthesizer.errors import GenerationError
 from nemo_safe_synthesizer.generation.conditional import ConditionalGenerationError, ConditionalMode
-from nemo_safe_synthesizer.generation.conditional.positions import Timeline
+from nemo_safe_synthesizer.generation.conditional.positions import SequenceShape
 from nemo_safe_synthesizer.generation.conditional.sequence import (
     SequenceCondition,
     SequenceProgress,
@@ -43,10 +43,10 @@ def fixture_device_model() -> SavedModel:
     return save_model(_DEVICES, is_timeseries=True, group_training_examples_by="device", timestamp_column="date")
 
 
-def _timeline(model: SavedModel) -> Timeline:
+def _shape(model: SavedModel) -> SequenceShape:
     metadata = model.metadata.timeseries_metadata
     assert metadata is not None
-    return Timeline.from_artifact(model.config, metadata)
+    return SequenceShape.from_artifact(model.config, metadata)
 
 
 def _columns(model: SavedModel) -> list[str]:
@@ -145,8 +145,8 @@ class TestPrefixItems:
     def test_group_and_position_come_first_then_held_values_in_model_order(self, fixture_device_model, fixture_request):
         plan = fixture_device_model.plan(fixture_request("note,mode,date,device\n,boost,2026-01-02,D2\n"))
         condition = _only(static_sequence_conditions(plan, position_on_first_row=False))
-        timeline = _timeline(fixture_device_model)
-        identity = [("device", "D2"), ("date", step_position(timeline, 2))]
+        shape = _shape(fixture_device_model)
+        identity = [("device", "D2"), ("date", step_position(shape, 2))]
 
         items = condition.prefix_items(2, identity=identity, columns=_columns(fixture_device_model))
 
@@ -163,7 +163,7 @@ class TestPrefixItems:
         columns = _columns(fixture_grouped_conversation_model)
         identity = [
             ("conversation_id", "C202"),
-            ("_time_idx", step_position(_timeline(fixture_grouped_conversation_model), 0)),
+            ("_time_idx", step_position(_shape(fixture_grouped_conversation_model), 0)),
         ]
 
         first = condition.prefix_items(0, identity=identity, columns=columns)
@@ -182,23 +182,23 @@ class TestPrefixItems:
 
 class TestStepPosition:
     def test_deterministic_positions_advance_from_a_start_that_is_not_the_saved_start(self, fixture_sensor_model):
-        timeline = _timeline(fixture_sensor_model)
+        shape = _shape(fixture_sensor_model)
 
-        assert [step_position(timeline, step) for step in (2, 3, 9)] == ["2026-01-03", "2026-01-04", "2026-01-10"]
-        start = grid_seconds(timeline, 2)
+        assert [step_position(shape, step) for step in (2, 3, 9)] == ["2026-01-03", "2026-01-04", "2026-01-10"]
+        start = grid_seconds(shape, 2)
         assert start is not None
-        assert grid_seconds(timeline, 3) == start + 86400
+        assert grid_seconds(shape, 3) == start + 86400
 
     def test_timestamp_free_positions_count_elapsed_seconds(self, fixture_untimed_sensor_model):
-        timeline = _timeline(fixture_untimed_sensor_model)
+        shape = _shape(fixture_untimed_sensor_model)
 
-        assert [step_position(timeline, step) for step in range(3)] == ["0", "1", "2"]
+        assert [step_position(shape, step) for step in range(3)] == ["0", "1", "2"]
 
     def test_flexible_positions_are_the_sequence_index(self, fixture_grouped_conversation_model):
-        timeline = _timeline(fixture_grouped_conversation_model)
+        shape = _shape(fixture_grouped_conversation_model)
 
-        assert [step_position(timeline, step) for step in range(3)] == [0, 1, 2]
-        assert grid_seconds(timeline, 1) is None
+        assert [step_position(shape, step) for step in range(3)] == [0, 1, 2]
+        assert grid_seconds(shape, 1) is None
 
 
 class TestSequenceProgress:

@@ -28,7 +28,7 @@ from ..defaults import FIXED_RUNTIME_GENERATE_ARGS, PSEUDO_GROUP_COLUMN
 from ..errors import GenerationError
 from ..generation.batch import Batch
 from ..generation.conditional.outcome import ConditionalGenerationError
-from ..generation.conditional.positions import Timeline
+from ..generation.conditional.positions import SequenceShape
 from ..generation.conditional.sequence import (
     SequenceCondition,
     SequenceProgress,
@@ -419,18 +419,18 @@ class TimeseriesBackend(VllmBackend):
         self._groups: list[TimeSeriesGroupValue] = list(group_values)
         self._group_ordinals = {group_id: ordinal for ordinal, group_id in enumerate(self._groups, start=1)}
 
-        self._timeline: Timeline | None = None
+        self._sequence_shape: SequenceShape | None = None
         self._sequences: dict[TimeSeriesGroupValue, SequenceCondition] = {}
         if self.conditional_plan is not None:
             if self._timeseries_metadata is None:
                 raise GenerationError(
                     "The saved artifact does not record its time-series layout. Retrain it before generating."
                 )
-            self._timeline = Timeline.from_artifact(config, self._timeseries_metadata)
+            self._sequence_shape = SequenceShape.from_artifact(config, self._timeseries_metadata)
             if not self._flexible_timeseries:
                 # The saved stop can be in pandas' default form instead of the source format, which
                 # ``_parse_timestamp_seconds`` can't read.
-                self._stop_seconds = self._timeline.stop_seconds
+                self._stop_seconds = self._sequence_shape.stop_seconds
             self._sequences = self._requested_sequences(group_values)
             self._groups = list(self._sequences)
 
@@ -495,20 +495,20 @@ class TimeseriesBackend(VllmBackend):
         Returns:
             An incomplete JSON record ending with the opening quote of the next field name.
         """
-        if self._timeline is None:
-            raise GenerationError("Conditional generation needs the saved time-series timeline.")
+        if self._sequence_shape is None:
+            raise GenerationError("Conditional generation needs the saved sequence shape.")
         identity: list[tuple[str, object]] = []
         if self._group_column != PSEUDO_GROUP_COLUMN:
             identity.append((self._group_column, group_id))
-        identity.append((self._time_column, step_position(self._timeline, step)))
+        identity.append((self._time_column, step_position(self._sequence_shape, step)))
         items = condition.prefix_items(step, identity=identity, columns=self.columns)
         return build_record_prefix(items, self.schema)
 
     def _sequence_expected_records(self, condition: SequenceCondition) -> int:
         """Rows from a requested sequence's start step through the end of the saved sequences."""
-        if self._timeline is None:
-            raise GenerationError("Conditional generation needs the saved time-series timeline.")
-        return max(0, self._timeline.capacity - condition.start_step)
+        if self._sequence_shape is None:
+            raise GenerationError("Conditional generation needs the saved sequence shape.")
+        return max(0, self._sequence_shape.capacity - condition.start_step)
 
     def _get_prompt_token_count(self) -> int:
         """Return the longest initial prompt length for ``SamplingParams``.
@@ -1140,9 +1140,9 @@ class TimeseriesBackend(VllmBackend):
         ``_validate_postprocessed_sequence_indices`` checks; the first row must
         also keep any requested source timestamp.
         """
-        if self._timeline is None:
+        if self._sequence_shape is None:
             return True
-        expected_seconds = grid_seconds(self._timeline, step)
+        expected_seconds = grid_seconds(self._sequence_shape, step)
         if expected_seconds is not None:
             return self._parse_timestamp_seconds(parsed.get(self._time_column)) == expected_seconds
         metadata = self._flexible_metadata

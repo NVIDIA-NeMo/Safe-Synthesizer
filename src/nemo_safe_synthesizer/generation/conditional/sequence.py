@@ -19,7 +19,7 @@ from ...errors import GenerationError
 from ...llm.metadata import TimeSeriesGroupValue
 from .outcome import ConditionalOutcome, UnfulfilledItem, mismatched_columns
 from .plan import ConditionalMode, ConditionalPlan, ConditionValue
-from .positions import Timeline
+from .positions import SequenceShape
 
 __all__ = [
     "SequenceCondition",
@@ -52,7 +52,7 @@ class SequenceCondition:
     first_row: Mapping[str, ConditionValue] = field(default_factory=lambda: _NO_VALUES)
     """Values supplied on the first generated row only, such as a flexible model's source timestamp.
 
-    Later rows generate these columns, and the backend's timeline checks keep them in order.
+    Later rows generate these columns, and the backend's timestamp checks keep them in order.
     """
 
     def values_for(self, step: int) -> Mapping[str, ConditionValue]:
@@ -107,7 +107,7 @@ class SequenceCondition:
         """Return the held columns whose value differs in a generated row.
 
         Position values, including ``first_row``, are left to the backend's
-        timeline checks, which compare them in seconds because data actions may
+        timestamp checks, which compare them in seconds because data actions may
         rewrite how a timestamp is written.
 
         Args:
@@ -166,7 +166,7 @@ def static_sequence_conditions(
     return tuple(conditions)
 
 
-def step_position(timeline: Timeline, step: int) -> str | int:
+def step_position(shape: SequenceShape, step: int) -> str | int:
     """Return the position the model writes in the row at ``step``.
 
     Models trained on a grid write the grid timestamp the way the source
@@ -174,21 +174,21 @@ def step_position(timeline: Timeline, step: int) -> str | int:
     sequence index.
 
     Args:
-        timeline: The saved timeline.
+        shape: The shape of the training sequences.
         step: Zero-based step from the saved sequence start.
 
     Returns:
         A formatted timestamp, or the step itself.
     """
-    seconds = grid_seconds(timeline, step)
-    return step if seconds is None else timeline.format(seconds)
+    seconds = grid_seconds(shape, step)
+    return step if seconds is None else shape.format(seconds)
 
 
-def grid_seconds(timeline: Timeline, step: int) -> int | None:
+def grid_seconds(shape: SequenceShape, step: int) -> int | None:
     """Return the training-grid timestamp of ``step`` in seconds, or ``None`` without a grid."""
-    if not timeline.on_training_grid or timeline.start_seconds is None:
+    if not shape.on_training_grid or shape.start_seconds is None:
         return None
-    return timeline.start_seconds + step * (timeline.interval_seconds or 0)
+    return shape.start_seconds + step * (shape.interval_seconds or 0)
 
 
 @dataclass
