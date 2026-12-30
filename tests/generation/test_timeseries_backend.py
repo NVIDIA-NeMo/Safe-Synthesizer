@@ -2653,7 +2653,7 @@ _SENSOR_SCHEMA = {
 def _static_plan(
     *rows: tuple[str | None, dict[str, ConditionValue], int],
     group_column: str | None = "group_id",
-    position_column: str | None = None,
+    order_column: str | None = None,
 ) -> ConditionalPlan:
     """A static plan with one ``(group, values, step)`` sequence per row; preflight is not run."""
     supplied = {column for _, values, _ in rows for column in values}
@@ -2661,9 +2661,8 @@ def _static_plan(
         mode=ConditionalMode.STATIC,
         mode_reason="test",
         condition_columns=tuple(sorted(supplied)),
-        generated_columns=("value",),
         group_column=group_column,
-        position_column=position_column,
+        order_column=order_column,
         rows=tuple(
             ConditionalRow(row=index, group=group, values=MappingProxyType(values), step=step)
             for index, (group, values, step) in enumerate(rows, start=1)
@@ -2715,7 +2714,7 @@ class TestStaticConditionalGeneration:
     ):
         plan = _static_plan(
             ("group_B", {"group_id": "group_B", "timestamp": "2024-01-01 01:00:00", "kind": "sensor", "note": None}, 1),
-            position_column="timestamp",
+            order_column="timestamp",
         )
         backend = self._backend(
             timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, plan

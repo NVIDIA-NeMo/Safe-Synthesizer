@@ -144,14 +144,14 @@ def static_sequence_conditions(
     """
     if plan.mode is not ConditionalMode.STATIC:
         raise GenerationError(f"Expected a static conditional plan, got a {plan.mode} plan.")
-    identity = {column for column in (plan.group_column, plan.position_column) if column is not None}
+    identity = {column for column in (plan.group_column, plan.order_column) if column is not None}
     conditions: list[SequenceCondition] = []
     for row in plan.rows:
         held = {column: value for column, value in row.values.items() if column not in identity}
-        position = plan.position_column
+        order_column = plan.order_column
         first_row = (
-            MappingProxyType({position: row.values[position]})
-            if position_on_first_row and position is not None and position in row.values
+            MappingProxyType({order_column: row.values[order_column]})
+            if position_on_first_row and order_column is not None and order_column in row.values
             else _NO_VALUES
         )
         conditions.append(

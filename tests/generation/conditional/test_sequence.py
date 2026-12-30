@@ -86,7 +86,7 @@ class TestStaticSequenceConditions:
 
         condition = _only(static_sequence_conditions(plan, position_on_first_row=False))
 
-        assert plan.position_column is None
+        assert plan.order_column is None
         assert (condition.group, condition.start_step) == (None, 0)
         assert dict(condition.held) == {"sensor_type": "indoor"}
 
