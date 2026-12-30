@@ -3,6 +3,8 @@
 
 """Conditional requests: check a request against a trained model and plan its generation."""
 
+from __future__ import annotations
+
 from .issues import ConditionalRequestError, ConditionalRequestIssue
 from .outcome import ConditionalGenerationError, ConditionalOutcome, UnfulfilledItem, mismatched_columns
 from .plan import ConditionalMode, ConditionalPlan, ConditionalRow, ConditionValue

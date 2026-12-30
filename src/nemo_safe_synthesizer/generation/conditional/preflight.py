@@ -24,7 +24,6 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
 
 import jsonschema
 import pandas as pd
@@ -53,7 +52,7 @@ class _ModelLayout:
     internal_columns: frozenset[str]
     """Columns NSS added during training, which users must not supply."""
 
-    column_schemas: Mapping[str, Mapping[str, Any]]
+    column_schemas: Mapping[str, Mapping[str, object]]
     """Saved JSON schema per column, describing the training data."""
 
     group_column: str | None
@@ -83,7 +82,7 @@ def build_conditional_plan(
     source: pd.DataFrame | CsvSource,
     config: SafeSynthesizerParameters,
     metadata: ModelMetadata,
-    dataset_schema: Mapping[str, Any],
+    dataset_schema: Mapping[str, object],
 ) -> ConditionalPlan:
     """Check a conditional request and return the plan generation executes.
 
@@ -131,7 +130,7 @@ def _raise_if(issues: Sequence[ConditionalRequestIssue]) -> None:
 def _model_layout(
     config: SafeSynthesizerParameters,
     metadata: ModelMetadata,
-    dataset_schema: Mapping[str, Any],
+    dataset_schema: Mapping[str, object],
 ) -> _ModelLayout:
     """Describe the saved model's columns, raising when it cannot serve conditional requests."""
     is_timeseries = bool(config.time_series.is_timeseries)
@@ -168,7 +167,7 @@ def _model_layout(
         )
     _raise_if(issues)
 
-    properties: Mapping[str, Mapping[str, Any]] = dataset_schema.get("properties", {})
+    properties = _schema_properties(dataset_schema)
 
     if not is_timeseries or timeseries_metadata is None:
         return _ModelLayout(
@@ -189,6 +188,18 @@ def _model_layout(
         group_values=tuple(metadata.timeseries_group_values or ()),
         timeline=Timeline.from_artifact(config, timeseries_metadata),
     )
+
+
+def _schema_properties(dataset_schema: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    """Return the saved schema's JSON schema per column, skipping entries that are not mappings."""
+    properties = dataset_schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return {}
+    return {
+        str(column): {str(key): value for key, value in spec.items()}
+        for column, spec in properties.items()
+        if isinstance(spec, Mapping)
+    }
 
 
 def _header_issues(request: RequestTable, layout: _ModelLayout) -> list[ConditionalRequestIssue]:
@@ -365,7 +376,7 @@ def _cell_issue(
     value: ConditionValue,
     group: ConditionValue,
     error: jsonschema.exceptions.ValidationError,
-    schema: Mapping[str, Any],
+    schema: Mapping[str, object],
 ) -> ConditionalRequestIssue:
     if value is None:
         return ConditionalRequestIssue(
@@ -379,7 +390,8 @@ def _cell_issue(
     match error.validator:
         case "enum":
             message = f"{value!r} is not a value the model saw in training."
-            remedy = f"Use one of: {_preview(schema.get('enum', ()))}."
+            enum = schema.get("enum")
+            remedy = f"Use one of: {_preview(enum if isinstance(enum, list) else [])}."
         case "minimum" | "maximum":
             message = f"{value!r} is outside the training range."
             remedy = f"Use a value from {schema.get('minimum')} to {schema.get('maximum')}."
