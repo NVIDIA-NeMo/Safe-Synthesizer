@@ -24,18 +24,21 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 import jsonschema
 import pandas as pd
 
-from ...config.parameters import SafeSynthesizerParameters
 from ...data_processing.csv_source import CsvSource
 from ...defaults import PSEUDO_GROUP_COLUMN
-from ...llm.metadata import ModelMetadata, TimeSeriesGroupValue
 from .issues import ConditionalRequestError, ConditionalRequestIssue
 from .plan import ConditionalMode, ConditionalPlan, ConditionalRow, ConditionValue
 from .positions import Timeline, check_group_positions
 from .request import RequestTable, condition_value, read_request
+
+if TYPE_CHECKING:
+    from ...config.parameters import SafeSynthesizerParameters
+    from ...llm.metadata import ModelMetadata, TimeSeriesGroupValue
 
 __all__ = ["build_conditional_plan"]
 
@@ -65,13 +68,13 @@ class _ModelLayout:
     """Saved sequence timeline, or ``None`` for tabular models."""
 
     @property
-    def position_column(self) -> str | None:
-        return self.timeline.column if self.timeline is not None else None
+    def order_column(self) -> str | None:
+        return self.timeline.order_column if self.timeline is not None else None
 
     @property
     def identity_columns(self) -> frozenset[str]:
-        """Group and position columns, which place rows rather than describe them."""
-        return frozenset(column for column in (self.group_column, self.position_column) if column is not None)
+        """Group and order columns, which place rows rather than describe them."""
+        return frozenset(column for column in (self.group_column, self.order_column) if column is not None)
 
     @property
     def value_columns(self) -> tuple[str, ...]:
@@ -115,9 +118,8 @@ def build_conditional_plan(
         mode=mode,
         mode_reason=reason,
         condition_columns=tuple(column for column in layout.columns if column in supplied),
-        generated_columns=tuple(column for column in layout.columns if column not in supplied),
         group_column=layout.group_column,
-        position_column=layout.position_column if layout.position_column in supplied else None,
+        order_column=layout.order_column if layout.order_column in supplied else None,
         rows=tuple(rows),
     )
 
@@ -291,12 +293,12 @@ def _mode_issues(
     issues: list[ConditionalRequestIssue] = []
     held = [column for column in layout.value_columns if column in supplied]
     generated = [column for column in layout.value_columns if column not in supplied]
-    position = layout.position_column
+    order_column = layout.order_column
     if not held:
         issues.append(
             ConditionalRequestIssue(
                 code="no_condition",
-                message="The request supplies only group and position columns, so it holds no values.",
+                message="The request supplies only group and order columns, so it holds no values.",
                 remedy=f"Add at least one column to hold: {_preview(layout.value_columns)}.",
             )
         )
@@ -306,19 +308,19 @@ def _mode_issues(
                 code="nothing_to_generate",
                 message="The request supplies every value column, so there is nothing to generate.",
                 remedy=(
-                    f"Leave out at least one value column, or add {position!r} to continue from these rows."
-                    if position is not None
+                    f"Leave out at least one value column, or add {order_column!r} to continue from these rows."
+                    if order_column is not None
                     else "Leave out at least one value column."
                 ),
             )
         )
-    if mode is ConditionalMode.TRAJECTORY and position is not None and position not in supplied:
+    if mode is ConditionalMode.TRAJECTORY and order_column is not None and order_column not in supplied:
         issues.append(
             ConditionalRequestIssue(
-                code="missing_position_column",
+                code="missing_order_column",
                 message="A trajectory needs a position on every row to place each requested step.",
-                remedy=f"Add the {position!r} column.",
-                column=position,
+                remedy=f"Add the {order_column!r} column.",
+                column=order_column,
             )
         )
     return issues
@@ -454,8 +456,8 @@ def _positions(
     timeline = layout.timeline
     if timeline is None:
         return [None] * len(records), []
-    position = timeline.column
-    supplied = position is not None and bool(records) and position in records[0]
+    order_column = timeline.order_column
+    supplied = order_column is not None and bool(records) and order_column in records[0]
     members: dict[ConditionValue, list[int]] = {}
     for index, group in enumerate(group_keys):
         members.setdefault(group, []).append(index)
@@ -463,9 +465,9 @@ def _positions(
     steps: list[int | None] = [None] * len(records)
     issues: list[ConditionalRequestIssue] = []
     for group, indices in members.items():
-        group_rows = [(index + 1, records[index].get(position) if position else None) for index in indices]
+        group_rows = [(index + 1, records[index].get(order_column) if order_column else None) for index in indices]
         group_steps, group_issues = check_group_positions(
-            group_rows, timeline=timeline, mode=mode, group=group, position_supplied=supplied
+            group_rows, timeline=timeline, mode=mode, group=group, order_supplied=supplied
         )
         issues.extend(group_issues)
         for index, step in zip(indices, group_steps, strict=False):

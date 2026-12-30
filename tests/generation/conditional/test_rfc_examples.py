@@ -32,7 +32,6 @@ class TestTabular:
         assert plan.mode is ConditionalMode.TABULAR
         assert plan.mode.output_rule == "one generated row per request row"
         assert plan.condition_columns == ("segment", "region")
-        assert plan.generated_columns == ("age", "account_type", "monthly_spend")
         assert [dict(row.values) for row in plan.rows][:2] == [
             {"segment": "premium", "region": "Denver"},
             {"segment": "standard", "region": "Seattle"},
@@ -90,8 +89,8 @@ class TestStaticSensor:
 
         assert plan.mode is ConditionalMode.STATIC
         assert plan.mode.output_rule == "each sequence runs until it ends"
-        assert plan.position_column == "date"
-        assert plan.generated_columns == ("temp_c", "humidity_pct")
+        assert plan.order_column == "date"
+        assert plan.condition_columns == ("date", "sensor_type")
         (row,) = plan.rows
         assert (dict(row.values), row.step) == ({"date": "2026-01-01", "sensor_type": "indoor"}, 0)
 
@@ -131,7 +130,7 @@ class TestContinuationSensor:
         plan = fixture_sensor_model.plan(request)
 
         assert plan.mode is ConditionalMode.CONTINUATION
-        assert plan.generated_columns == ()
+        assert plan.condition_columns == ("date", "sensor_type", "temp_c", "humidity_pct")
         assert [row.step for row in plan.rows] == [0, 1, 2, 3]
 
     def test_one_complete_row_is_enough_history(self, fixture_sensor_model, fixture_request):
@@ -155,7 +154,7 @@ class TestTrajectoryConversation:
 
         assert plan.mode is ConditionalMode.TRAJECTORY
         assert plan.mode.output_rule == "one generated row per request row"
-        assert plan.generated_columns == ("role", "topic", "outcome", "channel", "language", "priority", "tier")
+        assert plan.condition_columns == ("turn", "action")
         assert [row.step for row in plan.rows] == [0, 1, 2, 3, 4]
 
 
@@ -319,8 +318,8 @@ class TestTimestampFreeSeries:
         plan = fixture_untimed_sensor_model.plan(fixture_request("temp_c\n21.1\n21.5\n21.9\n"))
 
         assert plan.mode is ConditionalMode.TRAJECTORY
-        assert plan.position_column is None
-        assert plan.generated_columns == ("sensor_type", "humidity_pct")
+        assert plan.order_column is None
+        assert plan.condition_columns == ("temp_c",)
         assert [row.step for row in plan.rows] == [0, 1, 2]
 
     def test_one_temperature_is_static_from_the_saved_start(self, fixture_untimed_sensor_model, fixture_request):

@@ -1149,9 +1149,8 @@ def _tabular_plan(*values, columns=("segment", "region")):
         mode=ConditionalMode.TABULAR,
         mode_reason="The model was trained without time series.",
         condition_columns=columns,
-        generated_columns=tuple(column for column in _CONDITIONAL_SCHEMA["properties"] if column not in columns),
         group_column=None,
-        position_column=None,
+        order_column=None,
         rows=tuple(
             ConditionalRow(row=number, group=None, values=row_values, step=None)
             for number, row_values in enumerate(values, start=1)

@@ -29,17 +29,14 @@ from nemo_safe_synthesizer.generation.results import GenerationBatches
 
 from .conftest import SavedModel
 
-_GENERATED = ("age", "account_type", "monthly_spend")
-
 
 def _plan(*values: Mapping[str, ConditionValue], columns: tuple[str, ...] = ("segment", "region")) -> ConditionalPlan:
     return ConditionalPlan(
         mode=ConditionalMode.TABULAR,
         mode_reason="The model was trained without time series.",
         condition_columns=columns,
-        generated_columns=_GENERATED,
         group_column=None,
-        position_column=None,
+        order_column=None,
         rows=tuple(
             ConditionalRow(row=number, group=None, values=dict(row_values), step=None)
             for number, row_values in enumerate(values, start=1)
@@ -383,9 +380,8 @@ class TestTabularRequest:
             mode=ConditionalMode.STATIC,
             mode_reason="",
             condition_columns=("segment",),
-            generated_columns=(),
             group_column=None,
-            position_column=None,
+            order_column=None,
             rows=(),
         )
 
