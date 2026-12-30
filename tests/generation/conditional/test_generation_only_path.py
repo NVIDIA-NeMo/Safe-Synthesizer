@@ -107,9 +107,8 @@ class TestGenerationOnlyRun:
             mode=mode,
             mode_reason="Every source column is supplied.",
             condition_columns=(),
-            generated_columns=(),
             group_column=None,
-            position_column=None,
+            order_column=None,
             rows=(),
         )
         synthesizer = SafeSynthesizer(workdir=fixture_trained_run).with_conditional_dataset(_REQUEST)
