@@ -27,7 +27,7 @@ class RequestTable:
     """Request rows, parsed the way the training data was. Column names are strings."""
 
     header: tuple[str, ...]
-    """Column names as written, including repeats that pandas would rename."""
+    """Column names as strings. A CSV read renames a repeated name, so a second ``age`` reads as ``age.1``."""
 
 
 def read_request(source: pd.DataFrame | CsvSource) -> tuple[RequestTable, list[ConditionalRequestIssue]]:
@@ -40,15 +40,19 @@ def read_request(source: pd.DataFrame | CsvSource) -> tuple[RequestTable, list[C
         source: Request rows as a dataframe, or a CSV read once from a path or URL.
 
     Returns:
-        The request and any issues for an empty request or repeated column names.
+        The request and any issues for an empty request, or for repeated
+        column names in a dataframe. A CSV read renames a repeated name, so
+        preflight reports it as an unknown column such as ``age.1``.
     """
     if isinstance(source, CsvSource):
-        header = tuple(source.read_header())
-        data = source.read() if header else pd.DataFrame()
+        try:
+            data = source.read()
+        except pd.errors.EmptyDataError:
+            data = pd.DataFrame()
     else:
-        header = tuple(str(column) for column in source.columns)
-        data = source.set_axis(list(header), axis="columns")
-    table = RequestTable(data=data, header=header)
+        data = source
+    header = tuple(str(column) for column in data.columns)
+    table = RequestTable(data=data.set_axis(list(header), axis="columns"), header=header)
 
     if not header:
         return table, [
