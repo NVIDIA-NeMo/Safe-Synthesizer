@@ -46,7 +46,7 @@ logger = get_logger(__name__)
 
 # ConditionalMode values this release generates. Strings, because importing the enum here would load
 # llm.metadata and its transformers dependency whenever the SDK is imported.
-_GENERATED_CONDITIONAL_MODES: frozenset[str] = frozenset({"tabular"})
+_GENERATED_CONDITIONAL_MODES: frozenset[str] = frozenset({"tabular", "static"})
 
 if TYPE_CHECKING:
     from ..config.replace_pii import ReplacePiiConfig

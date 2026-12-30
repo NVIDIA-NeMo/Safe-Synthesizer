@@ -326,6 +326,16 @@ Path: `src/nemo_safe_synthesizer/generation/`
 - BatchGenerator: manages batch generation with retry logic
 - Processors: post-processing of generated text
 
+Conditional requests (`generation/conditional/`) hold user-supplied values
+during generation. `build_conditional_plan` checks a request against the saved
+model before any backend is built and returns an immutable `ConditionalPlan`.
+`VllmBackend` generates tabular plans one record per request row, and
+`TimeseriesBackend` generates static plans one step at a time. The per-row and
+per-step bookkeeping in `tabular.py` and `sequence.py` has no vLLM import, so
+CPU tests cover it. When a request row or sequence is left unfulfilled,
+generation raises `ConditionalGenerationError` and returns no data. See
+[Conditional Generation](../user-guide/conditional-generation.md).
+
 ### 5. Evaluation System
 
 Path: `src/nemo_safe_synthesizer/evaluation/`

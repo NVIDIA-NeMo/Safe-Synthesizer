@@ -28,6 +28,7 @@ mise run test:smoke:gpu:resume
 mise run test:smoke:gpu:structured-generation
 mise run test:smoke:gpu:timeseries
 mise run test:smoke:gpu:conditional-generation
+mise run test:smoke:gpu:conditional-static
 mise run test:smoke:gpu:local-inference
 mise run test:smoke:gpu:smollm2
 mise run test:e2e                          # All e2e (requires CUDA) -- runs default + dp + notebooks

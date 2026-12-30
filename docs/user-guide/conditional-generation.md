@@ -170,6 +170,10 @@ generation has room to continue.
 
 ## What a Request Returns
 
+This release generates tabular and static requests.
+
+### Tabular Requests
+
 A tabular request returns one generated record per request row, in request
 order. Each record holds the values its row supplies exactly, including
 requested missing values, and the model generates the other columns. The
@@ -190,6 +194,43 @@ The error lists each row that failed and why its last record was rejected:
 ```text
 Conditional generation completed 2 of 3 requested rows, so no synthetic data was saved.
 - Row 2: No valid record held the requested values in 64 attempts. Last rejection: Invalid field value.
+```
+
+### Static Requests
+
+A static request returns one generated sequence for each request row. Every
+generated row of a sequence holds that row's supplied values, and an empty
+cell stays missing on every row. Time advances from the requested timestamp,
+or from the beginning of the training sequences when the request leaves out
+the timestamp.
+
+```csv
+date,sensor_type
+2026-01-04,indoor
+```
+
+For daily sensor data from January 1 to January 10, this request returns
+seven rows, January 4 through January 10, each with `sensor_type` set to
+`indoor`. The model generates `temp_c` and `humidity_pct` on every row.
+
+A sequence ends the way ordinary time-series generation ends:
+
+- When every training sequence shares one start, stop, and interval, a
+  sequence runs to the training stop timestamp.
+- When training sequences differ in length or spacing, a sequence runs until
+  the model writes its last row, up to the length of the longest training
+  sequence.
+
+NSS generates only the groups in the request, and `generation.num_records`
+does not change how many rows a static request returns. NSS keeps a generated
+row only when every supplied value still holds after post-processing. When a
+sequence can't produce its next row within the retry limit set by
+`generation.patience`, the run fails and saves no synthetic data. The error
+lists each incomplete sequence with its request row, group, and reason:
+
+```text
+Conditional generation completed 1 of 2 requested sequences, so no synthetic data was saved.
+- Row 2, group 'S2': Generation stopped after 3 of 7 rows; the last rejected row changed 'sensor_type'.
 ```
 
 ## When a Request Fails

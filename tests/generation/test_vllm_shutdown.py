@@ -3,6 +3,7 @@
 
 """Tests for the VllmBackend teardown lifecycle."""
 
+import gc
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,6 +15,9 @@ from nemo_safe_synthesizer.generation.vllm_backend import VllmBackend
 @pytest.fixture
 def _mock_vllm_cleanup():
     """Patch vLLM distributed cleanup so tests run without a GPU."""
+    # Backends left by earlier tests in this worker call teardown from ``__del__`` when collected,
+    # which would add calls to the patched cleanup.
+    gc.collect()
     with (
         patch.object(vllm_backend_mod, "cleanup_dist_env_and_memory") as mock_dist,
         patch.object(vllm_backend_mod, "cleanup_memory") as mock_mem,
