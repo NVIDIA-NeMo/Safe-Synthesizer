@@ -62,6 +62,11 @@ docs/conf.py
 !docs/**/_snippets/**/*.log
 docs/**/_snippets/**/*.tgz
 
+# Ignore fern pages generated from tutorial notebooks.
+/docs/tutorials/*.mdx
+# Keep the authored tutorial index.
+!/docs/tutorials/index.mdx
+
 # artifacts from running Jupyter notebooks
 .ipynb_checkpoints/
 

@@ -18,7 +18,8 @@ Do not remove legacy pages or MkDocs configuration during the migration.
 
 For tutorial notebooks, edit the authoritative Jupytext sources in
 `docs/notebook_source/`. Follow the [tutorial notebook file rules](CONTRIBUTING.md#tutorial-notebook-files)
-to regenerate the runnable notebooks and Fern reading pages.
+to regenerate and commit the runnable notebooks. Fern check, serve, and preview
+generate the gitignored reading pages automatically.
 Standalone maintainer/repository Markdown without an MDX counterpart does not
 need one. Do not update frozen release snapshots for routine changes.
 Verify both renderers with `mise run docs:build` and `mise run docs:fern:check`.

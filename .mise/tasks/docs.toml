@@ -26,13 +26,19 @@ run = [
 ["docs:fern:preview"]
 description = "Generate a hosted Fern preview. Run docs:fern:check first; requires Fern authentication."
 dir = "docs/fern"
+depends = ["docs:fern:notebooks"]
 run = "fern generate --docs --preview"
 
 ["docs:fern:serve"]
 description = "Preview the staged Fern site locally."
 dir = "docs/fern"
+depends = ["docs:fern:notebooks"]
 run = "fern docs dev"
 
 ["docs:fern:notebooks"]
 description = "Regenerate Fern tutorial reading pages from notebooks without executing cells."
-run = "uv run --no-project tools/docs/export_fern_notebooks.py"
+run = """
+env -u FERN_TOKEN uv run --frozen --group docs python tools/docs/export_fern_notebooks.py --notebook-dir docs/tutorials \
+    --notebook-url-prefix https://github.com/NVIDIA-NeMo/Safe-Synthesizer/blob/main/docs/tutorials \
+    --intro 'Download the tutorial datasets from the same directory.'
+"""

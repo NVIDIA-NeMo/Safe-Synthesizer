@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #MISE description="Validate Fern version alignment, configuration, internal links, and MDX."
+#MISE depends=["docs:fern:notebooks"]
 
 set -euo pipefail
 
@@ -12,9 +13,6 @@ if [[ "${pinned_version}" != "${configured_version}" ]]; then
   echo "Fern version mismatch: mise pins ${pinned_version}, fern.config.json selects ${configured_version}." >&2
   exit 1
 fi
-
-cd "${REPO_ROOT}"
-mise run docs:fern:notebooks -- --check
 
 cd "${REPO_ROOT}/docs/fern"
 # Local validation needs no publishing token. Avoid passing an inherited token
