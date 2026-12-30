@@ -16,15 +16,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from ...config.parameters import SafeSynthesizerParameters
 from ...data_processing.record_utils import _parse_timestamp_to_seconds
 from ...errors import GenerationError
-from ...llm.metadata import TimeSeriesGroupValue, TimeseriesMetadata
 from .issues import ConditionalRequestIssue
 from .plan import ConditionalMode, ConditionValue
+
+if TYPE_CHECKING:
+    from ...config.parameters import SafeSynthesizerParameters
+    from ...llm.metadata import TimeSeriesGroupValue, TimeseriesMetadata
 
 __all__ = ["Timeline", "check_group_positions"]
 
@@ -36,11 +39,11 @@ _MAX_LISTED_STEPS = 5
 class Timeline:
     """Where rows can sit in one saved sequence."""
 
-    column: str | None
-    """Source timestamp or order column, or ``None`` when the source had none."""
+    order_column: str | None
+    """Source column that orders rows within a sequence, such as a date or a turn number, or ``None`` when the source had none."""
 
     timestamp_format: str | None
-    """strftime format of ``column``, or ``"elapsed_seconds"`` for numbers."""
+    """strftime format of ``order_column``, or ``"elapsed_seconds"`` for numbers."""
 
     start_seconds: int | None
     """First training timestamp for deterministic models, otherwise ``None``."""
@@ -60,7 +63,7 @@ class Timeline:
         flexible = metadata.flexible
         if flexible is not None:
             return cls(
-                column=flexible.source_timestamp_column,
+                order_column=flexible.source_timestamp_column,
                 timestamp_format=flexible.source_timestamp_format,
                 start_seconds=None,
                 interval_seconds=flexible.source_interval_seconds,
@@ -73,9 +76,9 @@ class Timeline:
         stop = _saved_seconds(ts_config.stop_timestamp, timestamp_format)
         interval = ts_config.timestamp_interval_seconds
         capacity = (stop - start) // interval + 1 if interval else 1
-        source_column = ts_config.timestamp_column if ts_config.timestamp_column in metadata.source_columns else None
+        order_column = ts_config.timestamp_column if ts_config.timestamp_column in metadata.source_columns else None
         return cls(
-            column=source_column,
+            order_column=order_column,
             timestamp_format=timestamp_format,
             start_seconds=start,
             interval_seconds=interval,
@@ -121,17 +124,17 @@ def check_group_positions(
     timeline: Timeline,
     mode: ConditionalMode,
     group: TimeSeriesGroupValue | None,
-    position_supplied: bool,
+    order_supplied: bool,
 ) -> tuple[list[int], list[ConditionalRequestIssue]]:
     """Check one sequence's request rows and place them on the saved timeline.
 
     Args:
-        rows: Request row numbers and position values, in input order. The
-            values are ignored when ``position_supplied`` is false.
+        rows: Request row numbers and order-column values, in input order. The
+            values are ignored when ``order_supplied`` is false.
         timeline: The saved timeline.
         mode: The request's mode.
         group: The sequence's original group value, or ``None``.
-        position_supplied: Whether the request has the timeline's column.
+        order_supplied: Whether the request has the order column.
 
     Returns:
         Each row's zero-based step from the saved sequence start, and any
@@ -139,7 +142,7 @@ def check_group_positions(
         grid, the first row is the sequence start and later rows follow in
         input order.
     """
-    if position_supplied:
+    if order_supplied:
         parsed, issues = _parse_positions(rows, timeline, group)
         if not issues:
             issues = _sequence_issues(parsed, timeline, group)
@@ -164,7 +167,7 @@ def _parse_positions(
     group: TimeSeriesGroupValue | None,
 ) -> tuple[list[tuple[int, ConditionValue, int]], list[ConditionalRequestIssue]]:
     """Parse each position and check it against the training grid when the model has one."""
-    column = timeline.column
+    column = timeline.order_column
     parsed: list[tuple[int, ConditionValue, int]] = []
     issues: list[ConditionalRequestIssue] = []
     for row, value in rows:
@@ -224,7 +227,7 @@ def _off_grid_issue(
         message=f"{value!r} is not a timestamp the model was trained on.",
         remedy=f"Use a training timestamp: {grid}.",
         row=row,
-        column=timeline.column,
+        column=timeline.order_column,
         group=group,
     )
 
@@ -235,7 +238,7 @@ def _sequence_issues(
     group: TimeSeriesGroupValue | None,
 ) -> list[ConditionalRequestIssue]:
     """Check that consecutive positions in one sequence increase by the saved interval."""
-    column = timeline.column
+    column = timeline.order_column
     interval = timeline.interval_seconds
     issues: list[ConditionalRequestIssue] = []
     for (previous_row, previous_value, previous), (row, value, seconds) in pairwise(parsed):
@@ -290,7 +293,7 @@ def _gap_issue(
         message=f"The sequence skips from {previous_value!r} to {value!r}.",
         remedy=remedy,
         row=row,
-        column=timeline.column,
+        column=timeline.order_column,
         group=group,
     )
 

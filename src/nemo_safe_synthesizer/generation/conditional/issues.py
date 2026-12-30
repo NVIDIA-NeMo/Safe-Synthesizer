@@ -7,9 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from ...errors import UserError
-from ...llm.metadata import TimeSeriesGroupValue
+from ...errors import DataError, InternalError
+
+if TYPE_CHECKING:
+    from ...llm.metadata import TimeSeriesGroupValue
 
 __all__ = ["ConditionalRequestError", "ConditionalRequestIssue"]
 
@@ -51,7 +54,7 @@ class ConditionalRequestIssue:
         return f"{where[0].upper()}{where[1:]}: {self.message} {self.remedy}"
 
 
-class ConditionalRequestError(UserError, ValueError):
+class ConditionalRequestError(DataError):
     """A conditional request failed preflight, so no generation started.
 
     Checks run in stages: the saved model, the request header, the mode, then
@@ -63,13 +66,16 @@ class ConditionalRequestError(UserError, ValueError):
 
     Attributes:
         issues: The problems found, in the order the checks reported them.
+
+    Raises:
+        InternalError: If ``issues`` is empty.
     """
 
     def __init__(self, issues: Sequence[ConditionalRequestIssue]) -> None:
         if not issues:
-            raise ValueError("ConditionalRequestError needs at least one issue")
+            raise InternalError("ConditionalRequestError needs at least one issue")
         self.issues: tuple[ConditionalRequestIssue, ...] = tuple(issues)
         count = len(self.issues)
-        lines = [f"The conditional request has {count} problem{'s' if count > 1 else ''}; generation did not start."]
+        lines = [f"The conditional request has {count} problem{'s' if count > 1 else ''}, so generation did not start."]
         lines.extend(f"- {issue.describe()}" for issue in self.issues)
         super().__init__("\n".join(lines))

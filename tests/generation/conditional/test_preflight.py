@@ -8,7 +8,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from nemo_safe_synthesizer.errors import UserError
+from nemo_safe_synthesizer.errors import DataError, InternalError
 from nemo_safe_synthesizer.generation.conditional import (
     ConditionalMode,
     ConditionalRequestError,
@@ -134,7 +134,7 @@ class TestModeRules:
         with pytest.raises(ConditionalRequestError) as error:
             fixture_conversation_model.plan(fixture_request("action\nask_order_status\nlookup_order\n"))
 
-        assert _codes(error) == ["missing_position_column"]
+        assert _codes(error) == ["missing_order_column"]
 
     def test_grouped_request_needs_the_group_column(self, fixture_grouped_conversation_model, fixture_request):
         with pytest.raises(ConditionalRequestError) as error:
@@ -250,14 +250,14 @@ class TestError:
             ]
         )
 
-        assert isinstance(error, UserError)
+        assert isinstance(error, DataError)
         assert str(error) == (
-            "The conditional request has 2 problems; generation did not start.\n"
+            "The conditional request has 2 problems, so generation did not start.\n"
             "- Row 4, column 'turn', group 'C202': 1 repeats the position of row 3. "
             "Give each row in a sequence its own position.\n"
             "- No rows. Add rows."
         )
 
     def test_error_needs_an_issue(self):
-        with pytest.raises(ValueError, match="at least one issue"):
+        with pytest.raises(InternalError, match="at least one issue"):
             ConditionalRequestError([])

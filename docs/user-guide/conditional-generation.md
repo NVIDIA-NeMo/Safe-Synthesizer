@@ -178,7 +178,7 @@ NSS checks the whole request before any model loads. When something is wrong,
 the run stops and lists every problem with its row, column, group, and fix:
 
 ```text
-The conditional request has 1 problem; generation did not start.
+The conditional request has 1 problem, so generation did not start.
 - Row 2, column 'region': 'Boston' is not a value the model saw in training. Use one of: 'Austin', 'Denver', 'Seattle'.
 ```
 
