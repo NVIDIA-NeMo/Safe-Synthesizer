@@ -221,9 +221,10 @@ The score needs:
 - At least one numeric column in both the training and synthetic data.
 - At least one group in both datasets, matched by label. Without
   `data.group_training_examples_by`, the whole dataset is one sequence.
-- At least 1,000 data points, counted as training rows times the numeric
-  columns evaluated. Below that, the card says how many data points the dataset
-  has.
+- At least 1,000 data points, counted as the training rows in the evaluated
+  groups times the numeric columns evaluated. Groups left out by `max_groups`
+  or found only in the training data don't count. Below that, the card says how
+  many data points the dataset has.
 - At least one group-column pair whose training series varies, has at least
   `min_points` finite values, and has a segment with enough values.
 

@@ -37,6 +37,7 @@ from .component import Component
 logger = get_logger(__name__)
 
 _GROUP_SELECTION_SEED = 2112
+_MAX_GROUPS_HINT = "Raise `max_groups` to evaluate more groups."
 # A sequence counts as constant when its spread, relative to its largest absolute value, is within this many
 # machine epsilons of zero, so the tolerance follows the float width.
 _CONSTANT_TOLERANCE_FACTOR = 32.0
@@ -139,10 +140,12 @@ def evaluate_pairs(
     the score. Evaluation failures are returned in the score notes instead of
     aborting the full evaluation pipeline.
 
-    Data points are training rows times the evaluated numeric columns. Below
-    ``min_data_points`` the metric returns an unscored result. Below
-    ``warn_data_points`` the score is kept with a note that it can change
-    between runs.
+    Data points are the training rows in the evaluated groups times the
+    evaluated numeric columns, so groups left out by sampling or found only
+    in the training data don't count. Below ``min_data_points`` the metric
+    returns an unscored result. Below ``warn_data_points`` the score is kept
+    with a note that it can change between runs. Either note suggests raising
+    ``max_groups`` when groups were sampled.
 
     Args:
         datasets: Training and synthetic datasets to compare.
@@ -188,14 +191,6 @@ def _evaluate_pairs(
         return EvaluationScore(notes=column_error), {}
     if not columns:
         return _unavailable("No shared numeric value columns.", excluded_columns)
-    data_points = len(datasets.training) * len(columns)
-    if min_data_points is not None and data_points < min_data_points:
-        note = (
-            f"{cfg.metric_label} Similarity needs at least {min_data_points:,} data points (training rows x numeric "
-            f"columns), and this dataset has {data_points:,}."
-        )
-        return _unavailable(note, excluded_columns, {"data_points": data_points, "low_data_warning": False})
-    low_data = warn_data_points is not None and data_points < warn_data_points
 
     groups, missing_training, missing_synthetic, shared_group_count = shared_groups(
         datasets.training, datasets.synthetic, group_column, cfg.max_groups, _GROUP_SELECTION_SEED
@@ -206,6 +201,22 @@ def _evaluate_pairs(
     sample_note = None
     if omitted_groups:
         sample_note = f"Evaluated {len(groups)} of {shared_group_count} shared groups using a reproducible sample."
+
+    training_rows = (
+        len(datasets.training) if group_column is None else int(datasets.training[group_column].isin(groups).sum())
+    )
+    data_points = training_rows * len(columns)
+    if min_data_points is not None and data_points < min_data_points:
+        note = (
+            f"{cfg.metric_label} Similarity needs at least {min_data_points:,} data points (training rows in the "
+            f"evaluated groups x numeric columns), and this dataset has {data_points:,}."
+        )
+        if sample_note is not None:
+            note = f"{note} {sample_note} {_MAX_GROUPS_HINT}"
+        return _unavailable(note, excluded_columns, {"data_points": data_points, "low_data_warning": False})
+    low_data = warn_data_points is not None and data_points < warn_data_points
+    if low_data and sample_note is not None:
+        sample_note = f"{sample_note} {_MAX_GROUPS_HINT}"
 
     profiles: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -249,8 +260,8 @@ def _evaluate_pairs(
     low_data_note = None
     if low_data:
         low_data_note = (
-            f"This score rests on {data_points:,} data points (training rows x numeric columns). With fewer than "
-            f"{warn_data_points:,}, it can differ by about a point between runs."
+            f"This score rests on {data_points:,} data points (training rows in the evaluated groups x numeric "
+            f"columns). With fewer than {warn_data_points:,}, it can differ by about a point between runs."
         )
     notes = [
         note for note in (low_data_note, skipped_note, sample_note, excluded_columns_note(excluded_columns)) if note

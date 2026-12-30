@@ -459,6 +459,45 @@ def test_rolling_stats_similarity_scores_without_a_note_from_the_steady_data_poi
     assert component.score.notes is None
 
 
+def test_rolling_stats_similarity_counts_only_sampled_groups_and_suggests_max_groups(data_point_rule):
+    frame = _grouped_frame(groups=20, points=60)
+    config = _config(RollingStatsSimilarityParameters(max_groups=10), group_column="group")
+
+    component = RollingStatsSimilarity.from_evaluation_datasets(_datasets(frame, frame.copy()), config)
+
+    assert component.score.score is None
+    assert component.details["data_points"] == 600
+    assert component.score.notes is not None
+    assert "this dataset has 600. Evaluated 10 of 20 shared groups" in component.score.notes
+    assert "Raise `max_groups` to evaluate more groups." in component.score.notes
+
+
+def test_rolling_stats_similarity_does_not_count_groups_only_in_training(data_point_rule):
+    frame = _grouped_frame(groups=20, points=60)
+    synthetic = frame[frame["group"].isin([f"g{index}" for index in range(10)])]
+
+    component = RollingStatsSimilarity.from_evaluation_datasets(
+        _datasets(frame, synthetic), _config(group_column="group")
+    )
+
+    assert component.score.score is None
+    assert component.details["data_points"] == 600
+    assert component.score.notes is not None
+    assert "max_groups" not in component.score.notes
+
+
+def test_rolling_stats_similarity_warning_suggests_max_groups_when_groups_are_sampled(data_point_rule):
+    frame = _grouped_frame(groups=40, points=50)
+    config = _config(RollingStatsSimilarityParameters(max_groups=30), group_column="group")
+
+    component = RollingStatsSimilarity.from_evaluation_datasets(_datasets(frame, frame.copy()), config)
+
+    assert component.details["data_points"] == 1500
+    assert component.details["low_data_warning"] is True
+    assert component.score.notes is not None
+    assert "Evaluated 30 of 40 shared groups using a reproducible sample. Raise `max_groups`" in component.score.notes
+
+
 def test_rolling_stats_similarity_counts_short_pairs_in_the_card():
     frame = _grouped_frame(groups=2, points=12)
 

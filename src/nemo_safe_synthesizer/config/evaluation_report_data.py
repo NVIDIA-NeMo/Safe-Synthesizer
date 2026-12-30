@@ -396,7 +396,10 @@ class RollingStatsDetails(ReportDataModel):
     window_size: int | None = Field(description="Configured rolling window, or null.")
     min_points: int | None = Field(description="Configured fewest values a training sequence needs, or null.")
     data_points: int | None = Field(
-        description="Training rows times evaluated numeric columns, or null when no column was selected."
+        description=(
+            "Training rows in the evaluated groups times evaluated numeric columns, or null when no column or shared "
+            "group was found."
+        )
     )
     low_data_warning: bool = Field(
         description="Whether the score rests on fewer data points than the metric needs for a steady score."

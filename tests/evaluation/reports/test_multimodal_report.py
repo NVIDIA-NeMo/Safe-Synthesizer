@@ -344,7 +344,8 @@ def test_rolling_stats_card_says_when_the_dataset_is_too_small() -> None:
     assert output is not None
     rolling_card = " ".join(output[output.index('id="rolling-stats-similarity"') :].split())
     assert (
-        "needs at least 1,000 data points (training rows x numeric columns), and this dataset has 60." in rolling_card
+        "needs at least 1,000 data points (training rows in the evaluated groups x numeric columns), and this "
+        "dataset has 60." in rolling_card
     )
 
 

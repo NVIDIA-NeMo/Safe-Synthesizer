@@ -55,7 +55,7 @@ from .time_series_common import (
 from .time_series_common_figures import PAIR_SCORE_MAX_COLUMNS, generate_pair_score_figure, order_columns_by_score
 
 ROLLING_STATS_MIN_DATA_POINTS = 1000
-"""Fewest data points, training rows times numeric columns, the metric needs for a score."""
+"""Fewest data points, training rows in the evaluated groups times numeric columns, the metric needs for a score."""
 ROLLING_STATS_WARN_DATA_POINTS = 5000
 """Data points below which the score carries a note that it can change between runs."""
 
