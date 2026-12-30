@@ -8,9 +8,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
-from ...llm.metadata import TimeSeriesGroupValue
+if TYPE_CHECKING:
+    from ...llm.metadata import TimeSeriesGroupValue
 
 __all__ = ["ConditionalMode", "ConditionalPlan", "ConditionalRow", "ConditionValue"]
 
@@ -74,16 +75,16 @@ class ConditionalPlan:
     """Why the request was read as ``mode``, in terms the user can check against their file."""
 
     condition_columns: tuple[str, ...]
-    """Supplied model columns in model column order, including group and position columns."""
+    """Supplied model columns in model column order, including the group and order columns.
 
-    generated_columns: tuple[str, ...]
-    """Model columns the request leaves for generation, in model column order."""
+    The model generates every other model column.
+    """
 
     group_column: str | None
     """Original group column, or ``None`` for tabular requests and single-series models."""
 
-    position_column: str | None
-    """Source timestamp or order column when the request supplies it, otherwise ``None``."""
+    order_column: str | None
+    """Column that orders rows within a sequence, such as a date or a turn number, when the request supplies it, otherwise ``None``."""
 
     rows: tuple[ConditionalRow, ...]
     """Request rows in input order."""
