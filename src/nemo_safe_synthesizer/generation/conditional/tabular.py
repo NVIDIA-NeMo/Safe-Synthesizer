@@ -25,13 +25,12 @@ from ...defaults import HUMAN_READABLE_ERR_MSGS
 from ...errors import InternalError
 from ..timeseries_prompting import build_record_prefix
 from .outcome import ConditionalOutcome, UnfulfilledItem, mismatched_columns
-from .plan import ConditionalMode, ConditionalPlan, ConditionalRow, ConditionValue
-from .request import condition_value
+from .plan import ConditionalMode, ConditionalPlan, ConditionalRow
 
 if TYPE_CHECKING:
     from ..batch import Batch
 
-__all__ = ["MAX_CANDIDATES_PER_ROW", "TabularItem", "TabularRequest", "build_row_prefix", "unheld_columns"]
+__all__ = ["MAX_CANDIDATES_PER_ROW", "TabularItem", "TabularRequest", "build_row_prefix"]
 
 MAX_CANDIDATES_PER_ROW = 16
 """Most candidates one round samples for a row, however few rows remain."""
@@ -64,32 +63,6 @@ def build_row_prefix(row: ConditionalRow, columns: Sequence[str], schema: Mappin
         GenerationError: If a value can't be serialized as its column's schema type.
     """
     return build_record_prefix([(column, row.values[column]) for column in columns if column in row.values], schema)
-
-
-def unheld_columns(values: Mapping[str, ConditionValue], record: Mapping[str, object]) -> tuple[str, ...]:
-    """Return the requested columns that ``record`` does not hold, as the output writes them.
-
-    Builds on ``mismatched_columns``. Generated records are normalized
-    through a CSV round trip, which reads text such as ``"80202"`` back as the
-    number ``80202``. A requested text value still holds when the record has a
-    number or boolean with the same text. Text the round trip changes, such
-    as ``"02134"`` read back as ``2134``, does not hold.
-
-    Args:
-        values: Requested value per column, as in ``ConditionalRow.values``.
-        record: A generated record after post-processing, or a row of the output dataframe.
-
-    Returns:
-        The columns that don't hold, in ``values`` order. Empty when every requested value holds.
-    """
-    return tuple(
-        column for column in mismatched_columns(values, record) if not _same_text(values[column], record.get(column))
-    )
-
-
-def _same_text(requested: ConditionValue, written: object) -> bool:
-    value = condition_value(written)
-    return isinstance(requested, str) and value is not None and str(value) == requested
 
 
 def _quoted(columns: Sequence[str]) -> str:
@@ -253,7 +226,7 @@ class TabularRequest:
             error = records[0].error if records else None
             item.last_rejection = _NO_RECORD if error is None else self._describe(error)
             return None
-        changed = unheld_columns(item.row.values, candidate.parsed)
+        changed = mismatched_columns(item.row.values, candidate.parsed)
         if changed:
             error = _changed_values_error(changed)
             candidate.invalidate(error)
@@ -316,7 +289,7 @@ class TabularRequest:
             raise InternalError(f"The conditional output has {len(df)} rows for {len(self.items)} request rows.")
         unfulfilled: list[UnfulfilledItem] = []
         for item, output_row in zip(self.items, df.to_dict("records"), strict=True):
-            changed = unheld_columns(item.row.values, normalize_record_keys(output_row))
+            changed = mismatched_columns(item.row.values, normalize_record_keys(output_row))
             if changed:
                 reason = (
                     f"The generated record held the requested values, but the output changes {_quoted(changed)}. "

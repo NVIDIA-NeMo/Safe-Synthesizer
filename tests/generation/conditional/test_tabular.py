@@ -23,7 +23,6 @@ from nemo_safe_synthesizer.generation.conditional.tabular import (
     MAX_CANDIDATES_PER_ROW,
     TabularRequest,
     build_row_prefix,
-    unheld_columns,
 )
 from nemo_safe_synthesizer.generation.processors import TabularDataProcessor
 from nemo_safe_synthesizer.generation.results import GenerationBatches
@@ -84,34 +83,6 @@ class TestBuildRowPrefix:
         row = ConditionalRow(row=1, group=None, values={"action": None}, step=None)
 
         assert build_row_prefix(row, ("action",), schema) == '{"action":null,"'
-
-
-class TestUnheldColumns:
-    @pytest.mark.parametrize(
-        ("requested", "written"),
-        [
-            pytest.param("Denver", "Denver", id="same-text"),
-            pytest.param(40, 40.0, id="int-as-float"),
-            pytest.param(None, float("nan"), id="missing"),
-            pytest.param("80202", 80202, id="digit-text-read-as-number"),
-            pytest.param("True", True, id="text-read-as-boolean"),
-        ],
-    )
-    def test_value_holds(self, requested, written):
-        assert unheld_columns({"column": requested}, {"column": written}) == ()
-
-    @pytest.mark.parametrize(
-        ("requested", "written"),
-        [
-            pytest.param("Denver", "Austin", id="changed-text"),
-            pytest.param("02134", 2134, id="leading-zero-dropped"),
-            pytest.param(40, 41, id="changed-number"),
-            pytest.param(None, "x", id="missing-filled"),
-            pytest.param("80202", 80202.0, id="digit-text-read-as-float"),
-        ],
-    )
-    def test_value_does_not_hold(self, requested, written):
-        assert unheld_columns({"column": requested}, {"column": written}) == ("column",)
 
 
 class TestTabularRequest:

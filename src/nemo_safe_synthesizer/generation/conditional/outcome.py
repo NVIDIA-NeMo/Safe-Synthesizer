@@ -24,15 +24,27 @@ def mismatched_columns(values: Mapping[str, ConditionValue], record: Mapping[str
     Values are compared after the same normalization the request went
     through, so a requested missing value matches a generated ``null`` or
     ``NaN``, and a column absent from ``record`` counts as missing.
+    Generated output is normalized through a CSV round trip, which reads
+    text such as ``"80202"`` back as the number ``80202``, so a requested
+    text value also holds when the generated value has the same text. Text
+    the round trip changes, such as ``"02134"`` read back as ``2134``, does
+    not hold.
 
     Args:
         values: Requested value per column, as in ``ConditionalRow.values``.
-        record: A generated record after post-processing.
+        record: A generated record after post-processing, or a row of the output dataframe.
 
     Returns:
         The mismatched columns, in ``values`` order. Empty when every requested value holds.
     """
-    return tuple(column for column, value in values.items() if condition_value(record.get(column)) != value)
+    return tuple(column for column, value in values.items() if not _holds(value, record.get(column)))
+
+
+def _holds(requested: ConditionValue, generated: object) -> bool:
+    value = condition_value(generated)
+    if value == requested:
+        return True
+    return isinstance(requested, str) and value is not None and str(value) == requested
 
 
 @dataclass(frozen=True)

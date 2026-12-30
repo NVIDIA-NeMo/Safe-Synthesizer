@@ -32,6 +32,31 @@ class TestMismatchedColumns:
     def test_requested_missing_value_matches_a_generated_missing_value(self, generated):
         assert mismatched_columns({"action": None}, {"action": generated}) == ()
 
+    @pytest.mark.parametrize(
+        ("requested", "written"),
+        [
+            pytest.param("Denver", "Denver", id="same-text"),
+            pytest.param(40, 40.0, id="int-as-float"),
+            pytest.param("80202", 80202, id="digit-text-read-as-number"),
+            pytest.param("True", True, id="text-read-as-boolean"),
+        ],
+    )
+    def test_value_holds_after_the_csv_round_trip(self, requested, written):
+        assert mismatched_columns({"column": requested}, {"column": written}) == ()
+
+    @pytest.mark.parametrize(
+        ("requested", "written"),
+        [
+            pytest.param("Denver", "Austin", id="changed-text"),
+            pytest.param("02134", 2134, id="leading-zero-dropped"),
+            pytest.param(40, 41, id="changed-number"),
+            pytest.param(None, "x", id="missing-filled"),
+            pytest.param("80202", 80202.0, id="digit-text-read-as-float"),
+        ],
+    )
+    def test_value_does_not_hold(self, requested, written):
+        assert mismatched_columns({"column": requested}, {"column": written}) == ("column",)
+
     def test_absent_column_counts_as_missing(self):
         assert mismatched_columns({"action": None}, {}) == ()
         assert mismatched_columns({"action": "lookup_order"}, {}) == ("action",)
