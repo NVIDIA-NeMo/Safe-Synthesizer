@@ -706,6 +706,10 @@ def run_generate(
         except KeyboardInterrupt:
             _emit_nss_telemetry(nss, TaskStatusEnum.CANCELED)
             raise
+        except UserError as exc:
+            _emit_nss_telemetry(nss, TaskStatusEnum.ERROR)
+            click.secho(str(exc), fg="red", err=True)
+            raise SystemExit(1)
         except Exception:
             _emit_nss_telemetry(nss, TaskStatusEnum.ERROR)
             raise

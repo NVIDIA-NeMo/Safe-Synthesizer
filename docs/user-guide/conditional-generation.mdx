@@ -21,6 +21,47 @@ The model must be trained with `training.use_shuffled_order: true`. See
 For worked requests in every mode, with the errors NSS reports, see
 [Conditional Generation Examples](/user-guide/conditional-generation-examples).
 
+## Run a Request
+
+Set the request on a generation-only run from a trained model. Training runs
+reject it.
+
+<Tabs>
+<Tab title="CLI">
+```bash
+safe-synthesizer run generate \
+  --run-path ./safe-synthesizer-artifacts/myconfig---mydata/2026-01-15T12:00:00 \
+  --generation__conditional_dataset request.csv
+```
+</Tab>
+<Tab title="SDK">
+```python
+from pathlib import Path
+
+import pandas as pd
+
+from nemo_safe_synthesizer.cli.artifact_structure import Workdir
+from nemo_safe_synthesizer.sdk.library_builder import SafeSynthesizer
+
+request = pd.DataFrame({"segment": ["premium", "standard"], "region": ["Denver", "Seattle"]})
+workdir = Workdir.from_path(Path("./safe-synthesizer-artifacts/myconfig---mydata/2026-01-15T12:00:00"))
+synthesizer = SafeSynthesizer(workdir=workdir).with_conditional_dataset(request).load_from_save_path()
+synthesizer.generate()
+```
+</Tab>
+<Tab title="Config reference">
+```yaml
+generation:
+  conditional_dataset: request.csv
+```
+</Tab>
+</Tabs>
+
+The CLI and configuration take a path or URL to a CSV, Parquet, JSON, or JSONL
+file. The SDK also takes a pandas DataFrame, which stays in memory and is not
+written to the saved configuration. Set the request in one place. A run that
+sets it both ways stops with an error.
+
 ## Write a Request
 
 A request uses the original training column names, in any order. Every row
@@ -138,9 +179,10 @@ The conditional request has 1 problem, so generation did not start.
 - Row 2, column 'region': 'Boston' is not a value the model saw in training. Use one of: 'Austin', 'Denver', 'Seattle'.
 ```
 
-Row numbers count request rows after the header. The error is a
-`ConditionalRequestError`, whose `issues` attribute holds each problem with
-its `code`, `row`, `column`, `group`, `message`, and `remedy`.
+Row numbers count request rows after the header. The CLI prints the problems
+and exits with status 1. The SDK raises `ConditionalRequestError`, whose
+`issues` attribute holds each problem with its `code`, `row`, `column`,
+`group`, `message`, and `remedy`.
 
 Problems are reported in stages. A request with an unknown column is reported
 for its columns first, and its cells are checked once the columns are fixed.

@@ -23,7 +23,7 @@ from ..config.inference_environment import InferenceEnvironment
 from ..config.unknown_fields import UnknownFieldBehavior, normalize_unknown_fields
 from ..configurator.parameters import Parameters
 from ..defaults import PII_REPLACEMENT_PLAN_FILENAME, RESOLVED_CONFIG_FILENAME
-from ..errors import InternalError, ParameterError
+from ..errors import GenerationError, InternalError, ParameterError
 from ..llm.utils import get_device_name
 from ..observability import LogCategory, configure_logging_from_workdir, get_logger, initialize_observability, traced
 from ..package_info import __version__
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from ..config.replace_pii import ReplacePiiConfig
     from ..evaluation.evaluator import Evaluator
     from ..generation.backend import GeneratorBackend
+    from ..generation.conditional import ConditionalPlan
     from ..llm.metadata import ModelMetadata
     from ..pii_replacer import TransformResult
     from ..preflight import PreflightReport
@@ -387,6 +388,9 @@ class SafeSynthesizer(ConfigBuilder):
         self._llm_metadata: ModelMetadata | None = None
         self._total_start: float | None = None
         self._loaded_from_save_path: bool = False
+        # Set by load_from_save_path(), even when it falls back to a new split; conditional requests need it.
+        self._generation_only: bool = False
+        self._conditional_plan: ConditionalPlan | None = None
         self.preflight_report: PreflightReport | None = None
         self._data_processed: bool = False
         self._preflight_config_path: Path | None = None
@@ -443,6 +447,7 @@ class SafeSynthesizer(ConfigBuilder):
         from ..llm.metadata import ModelMetadata
 
         self._stage = RunStageEnum.DATA_LOADING
+        self._generation_only = True
         self._ensure_observability()
         assert self._workdir is not None
         # Use source paths which point to parent workdir when resuming for generation
@@ -787,6 +792,8 @@ class SafeSynthesizer(ConfigBuilder):
         self._pii_plan_source = None
 
         self._resolve_nss_config()
+        if not self._generation_only:
+            self._reject_conditional_request_for_training()
         self._resolve_datasource()
         workdir = self._workdir
         if workdir is None:
@@ -955,6 +962,7 @@ class SafeSynthesizer(ConfigBuilder):
                 "The resume path is for generation and evaluation only: "
                 ".load_from_save_path().generate().evaluate()"
             )
+        self._reject_conditional_request_for_training()
 
         # these are for ty
         if TYPE_CHECKING:
@@ -986,6 +994,56 @@ class SafeSynthesizer(ConfigBuilder):
 
         return self
 
+    def _reject_conditional_request_for_training(self) -> None:
+        """Raise when a conditional dataset is set on a run that trains."""
+        configured = self._nss_config.generation.conditional_dataset if self._nss_config is not None else None
+        if self._conditional_dataset is None and configured is None:
+            return
+        raise ParameterError(
+            "A conditional dataset asks a trained model for values, so training runs do not accept one. "
+            "Train first, then generate from the trained run: `safe-synthesizer run generate --run-path <run>` "
+            "on the command line, or load_from_save_path() before generate() in the SDK."
+        )
+
+    def _plan_conditional_request(self) -> ConditionalPlan | None:
+        """Check the conditional request against the saved model, or return ``None`` when none is set.
+
+        Runs before any generation backend is built, so an invalid request
+        never loads a model.
+
+        Raises:
+            ParameterError: If the request is set outside the generation-only path, or set twice.
+            ConditionalRequestError: If the request fails preflight.
+        """
+        from ..generation.conditional import build_conditional_plan
+        from ..utils import load_json
+
+        if not self._generation_only:
+            self._reject_conditional_request_for_training()
+        request = self._conditional_request()
+        if request is None:
+            return None
+        if TYPE_CHECKING:
+            assert self._nss_config is not None
+            assert self._llm_metadata is not None
+            assert self._workdir is not None
+
+        self._stage = RunStageEnum.PREFLIGHT
+        plan = build_conditional_plan(
+            request, self._nss_config, self._llm_metadata, load_json(self._workdir.schema_file)
+        )
+        logger.user.info(
+            f"Conditional request: {plan.mode} mode. {plan.mode_reason}",
+            extra={
+                "mode": str(plan.mode),
+                "request_rows": len(plan.rows),
+                "groups": len(plan.groups),
+                "condition_columns": list(plan.condition_columns),
+            },
+        )
+        self._stage = RunStageEnum.GENERATION
+        return plan
+
     @traced("SafeSynthesizer.generate", category=LogCategory.RUNTIME)
     def generate(self) -> SafeSynthesizer:
         """Generate synthetic data using the trained model.
@@ -996,10 +1054,11 @@ class SafeSynthesizer(ConfigBuilder):
 
         Returns:
             Self for method chaining.
-        """
-        from ..generation.timeseries_backend import TimeseriesBackend
-        from ..generation.vllm_backend import VllmBackend
 
+        Raises:
+            ConditionalRequestError: If a conditional request is set and fails preflight.
+                No backend is built.
+        """
         self._stage = RunStageEnum.GENERATION
         if not os.environ.get("NSS_PHASE"):
             os.environ["NSS_PHASE"] = "generate"
@@ -1008,6 +1067,16 @@ class SafeSynthesizer(ConfigBuilder):
             assert self._llm_metadata is not None
         if self._total_start is None:
             self._total_start = time.monotonic()
+
+        self._conditional_plan = self._plan_conditional_request()
+        if self._conditional_plan is not None:
+            raise GenerationError(
+                f"The conditional request passed preflight as a {self._conditional_plan.mode} request, "
+                "but conditional generation is not available yet."
+            )
+
+        from ..generation.timeseries_backend import TimeseriesBackend
+        from ..generation.vllm_backend import VllmBackend
 
         # Clean up trainer model if it exists (only present when train->generate in same session)
         trainer = getattr(self, "trainer", None)

@@ -22,6 +22,7 @@ from nemo_safe_synthesizer.cli.utils import merge_overrides
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.replace_pii import EntityType
 from nemo_safe_synthesizer.data_processing.csv_source import CsvSource
+from nemo_safe_synthesizer.generation.conditional import ConditionalRequestError, ConditionalRequestIssue
 from nemo_safe_synthesizer.telemetry import DeploymentTypeEnum, TaskStatusEnum
 from nemo_safe_synthesizer.tooling import PreflightRenderContext
 
@@ -1044,6 +1045,47 @@ class TestRunGenerateOptions:
 
         patched_run_dependencies["emit_telemetry"].assert_called_once_with(mock_ss, TaskStatusEnum.ERROR)
         mock_ss.generator.teardown.assert_called_once_with()
+
+    def test_generate_conditional_dataset_flag_reaches_the_generation_config(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        patched_run_dependencies: dict,
+    ):
+        request = tmp_path / "request.csv"
+        result = cli_runner.invoke(
+            run,
+            [
+                "generate",
+                "--run-path",
+                str(tmp_path / "trained-run"),
+                "--generation__conditional_dataset",
+                str(request),
+            ],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        settings: CLISettings = patched_run_dependencies["common_setup"].call_args.kwargs["settings"]
+        params = merge_overrides(None, settings.synthesis_overrides)
+        assert params.generation.conditional_dataset == str(request)
+
+    def test_generate_prints_a_rejected_request_and_exits_1(
+        self,
+        cli_runner: CliRunner,
+        tmp_path: Path,
+        patched_run_dependencies: dict,
+    ):
+        mock_ss = patched_run_dependencies["safe_synthesizer"]
+        mock_ss.generate.side_effect = ConditionalRequestError(
+            [ConditionalRequestIssue(code="unknown_column", message="Unknown.", remedy="Remove it.", column="city")]
+        )
+
+        result = cli_runner.invoke(run, ["generate", "--run-path", str(tmp_path / "trained-run")])
+
+        assert result.exit_code == 1
+        assert "Column 'city': Unknown. Remove it." in result.output
+        patched_run_dependencies["emit_telemetry"].assert_called_once_with(mock_ss, TaskStatusEnum.ERROR)
 
     def test_generate_with_auto_discover_calls_common_setup(
         self,

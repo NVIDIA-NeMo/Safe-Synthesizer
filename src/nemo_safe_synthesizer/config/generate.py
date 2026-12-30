@@ -306,6 +306,18 @@ class GenerateParameters(Parameters, BaseModel):
         default_factory=ValidationParameters,
     )
 
+    conditional_dataset: Annotated[
+        str | None,
+        Field(
+            title="conditional_dataset",
+            description=(
+                "Path or URL to a request dataset of values to hold during generation, as a CSV, Parquet, JSON, "
+                "or JSONL file. Generation-only runs only; the model must be trained with "
+                "``training.use_shuffled_order``. ``None`` generates without conditions."
+            ),
+        ),
+    ] = None
+
     attention_backend: Annotated[
         str | None,
         Field(
