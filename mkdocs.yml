@@ -189,6 +189,7 @@ nav:
       - Getting Started: user-guide/getting-started.md
       - Running Safe Synthesizer: user-guide/running.md
       - Conditional Generation: user-guide/conditional-generation.md
+      - Conditional Generation Examples: user-guide/conditional-generation-examples.md
       - Customizing PII Replacement: user-guide/customize-pii-replacement.md
       - Docker: user-guide/docker.md
       - Kubernetes Job: user-guide/kubernetes.md
