@@ -29,15 +29,37 @@ if TYPE_CHECKING:
     from ...config.parameters import SafeSynthesizerParameters
     from ...llm.metadata import TimeSeriesGroupValue, TimeseriesMetadata
 
-__all__ = ["Timeline", "check_group_positions"]
+__all__ = ["SequenceShape", "check_group_positions"]
 
 _ELAPSED_SECONDS = "elapsed_seconds"
 _MAX_LISTED_STEPS = 5
 
 
 @dataclass(frozen=True)
-class Timeline:
-    """Where rows can sit in one saved sequence."""
+class SequenceShape:
+    """The order, spacing, and maximum length of the sequences the model was trained on.
+
+    A sequence is one group's rows in a grouped time series, or every row of a
+    single series. The trained run saves how those rows were ordered and
+    spaced, and a time-series request must fit the same shape:
+
+    - ``order_column`` and ``timestamp_format`` name the source column that
+      orders rows and how its values are written.
+    - In a deterministic model, every training sequence starts at
+      ``start_seconds`` and steps by ``interval_seconds``, so a requested
+      timestamp must be one of those training timestamps.
+    - ``capacity`` is the most rows one sequence can have. In a deterministic
+      model it is the number of timestamps from start to stop. In a flexible
+      model it is the length of the longest training sequence.
+
+    The time-series backend resolves the same settings separately, in
+    ``_ResolvedTimeseriesSettings``, ``_compute_expected_records_per_group``,
+    and ``_parse_timestamp_seconds``. The data profile work stores the
+    timestamp format, start, and stop in ``TimeseriesMetadata``. When
+    conditional generation moves onto it, this class should be built from that
+    metadata and become the one description that preflight and the backend
+    share, and ``_saved_seconds`` can be removed.
+    """
 
     order_column: str | None
     """Source column that orders rows within a sequence, such as a date or a turn number, or ``None`` when the source had none."""
@@ -52,14 +74,18 @@ class Timeline:
     """Spacing between consecutive rows when the model has one, otherwise ``None``."""
 
     capacity: int
-    """Most rows one sequence can hold."""
+    """Most rows one sequence can have.
+
+    Deterministic models count the training timestamps from start to stop.
+    Flexible models use the length of the longest training sequence.
+    """
 
     on_training_grid: bool
     """Whether requested timestamps must be ones the model saw in training."""
 
     @classmethod
-    def from_artifact(cls, config: SafeSynthesizerParameters, metadata: TimeseriesMetadata) -> Timeline:
-        """Resolve the timeline from the saved configuration and time-series metadata."""
+    def from_artifact(cls, config: SafeSynthesizerParameters, metadata: TimeseriesMetadata) -> SequenceShape:
+        """Resolve the sequence shape from the saved configuration and time-series metadata."""
         flexible = metadata.flexible
         if flexible is not None:
             return cls(
@@ -121,17 +147,17 @@ def _saved_seconds(value: str | int | None, timestamp_format: str) -> int:
 def check_group_positions(
     rows: Sequence[tuple[int, ConditionValue]],
     *,
-    timeline: Timeline,
+    shape: SequenceShape,
     mode: ConditionalMode,
     group: TimeSeriesGroupValue | None,
     order_supplied: bool,
 ) -> tuple[list[int], list[ConditionalRequestIssue]]:
-    """Check one sequence's request rows and place them on the saved timeline.
+    """Check one sequence's request rows and place them within the saved sequences.
 
     Args:
         rows: Request row numbers and order-column values, in input order. The
             values are ignored when ``order_supplied`` is false.
-        timeline: The saved timeline.
+        shape: The saved sequence shape.
         mode: The request's mode.
         group: The sequence's original group value, or ``None``.
         order_supplied: Whether the request has the order column.
@@ -143,31 +169,31 @@ def check_group_positions(
         input order.
     """
     if order_supplied:
-        parsed, issues = _parse_positions(rows, timeline, group)
+        parsed, issues = _parse_positions(rows, shape, group)
         if not issues:
-            issues = _sequence_issues(parsed, timeline, group)
+            issues = _sequence_issues(parsed, shape, group)
         if issues:
             return [], issues
-        if timeline.on_training_grid:
-            steps = [_grid_step(seconds, timeline) for _, _, seconds in parsed]
-            return steps, _capacity_issues(rows, steps, timeline, mode, group)
+        if shape.on_training_grid:
+            steps = [_grid_step(seconds, shape) for _, _, seconds in parsed]
+            return steps, _capacity_issues(rows, steps, shape, mode, group)
     steps = list(range(len(rows)))
-    return steps, _capacity_issues(rows, steps, timeline, mode, group)
+    return steps, _capacity_issues(rows, steps, shape, mode, group)
 
 
-def _grid_step(seconds: int, timeline: Timeline) -> int:
-    if timeline.start_seconds is None or not timeline.interval_seconds:
+def _grid_step(seconds: int, shape: SequenceShape) -> int:
+    if shape.start_seconds is None or not shape.interval_seconds:
         return 0
-    return (seconds - timeline.start_seconds) // timeline.interval_seconds
+    return (seconds - shape.start_seconds) // shape.interval_seconds
 
 
 def _parse_positions(
     rows: Sequence[tuple[int, ConditionValue]],
-    timeline: Timeline,
+    shape: SequenceShape,
     group: TimeSeriesGroupValue | None,
 ) -> tuple[list[tuple[int, ConditionValue, int]], list[ConditionalRequestIssue]]:
     """Parse each position and check it against the training grid when the model has one."""
-    column = timeline.order_column
+    column = shape.order_column
     parsed: list[tuple[int, ConditionValue, int]] = []
     issues: list[ConditionalRequestIssue] = []
     for row, value in rows:
@@ -184,12 +210,12 @@ def _parse_positions(
             )
             continue
         try:
-            seconds = timeline.parse(value)
+            seconds = shape.parse(value)
         except (TypeError, ValueError):
             issues.append(
                 ConditionalRequestIssue(
                     code="invalid_position",
-                    message=f"{value!r} does not match the training format {timeline.timestamp_format!r}.",
+                    message=f"{value!r} does not match the training format {shape.timestamp_format!r}.",
                     remedy="Write positions the way the training data did.",
                     row=row,
                     column=column,
@@ -197,49 +223,49 @@ def _parse_positions(
                 )
             )
             continue
-        if timeline.on_training_grid and not _on_grid(value, seconds, timeline):
-            issues.append(_off_grid_issue(row, value, timeline, group))
+        if shape.on_training_grid and not _on_grid(value, seconds, shape):
+            issues.append(_off_grid_issue(row, value, shape, group))
             continue
         parsed.append((row, value, seconds))
     return parsed, issues
 
 
-def _on_grid(value: ConditionValue, seconds: int, timeline: Timeline) -> bool:
-    start, stop = timeline.start_seconds, timeline.stop_seconds
+def _on_grid(value: ConditionValue, seconds: int, shape: SequenceShape) -> bool:
+    start, stop = shape.start_seconds, shape.stop_seconds
     if start is None or stop is None or not start <= seconds <= stop:
         return False
     # The shared elapsed-seconds parser truncates, so 1.5 would otherwise land on step 1.
-    if timeline.timestamp_format == _ELAPSED_SECONDS and float(str(value)) != seconds:
+    if shape.timestamp_format == _ELAPSED_SECONDS and float(str(value)) != seconds:
         return False
-    return not timeline.interval_seconds or (seconds - start) % timeline.interval_seconds == 0
+    return not shape.interval_seconds or (seconds - start) % shape.interval_seconds == 0
 
 
 def _off_grid_issue(
-    row: int, value: ConditionValue, timeline: Timeline, group: TimeSeriesGroupValue | None
+    row: int, value: ConditionValue, shape: SequenceShape, group: TimeSeriesGroupValue | None
 ) -> ConditionalRequestIssue:
-    start, stop = timeline.start_seconds or 0, timeline.stop_seconds or 0
-    if timeline.interval_seconds and timeline.capacity > 1:
-        grid = f"from {timeline.format(start)} to {timeline.format(stop)}, every {timeline.interval_seconds} seconds"
+    start, stop = shape.start_seconds or 0, shape.stop_seconds or 0
+    if shape.interval_seconds and shape.capacity > 1:
+        grid = f"from {shape.format(start)} to {shape.format(stop)}, every {shape.interval_seconds} seconds"
     else:
-        grid = f"only {timeline.format(start)}"
+        grid = f"only {shape.format(start)}"
     return ConditionalRequestIssue(
         code="position_not_in_training",
         message=f"{value!r} is not a timestamp the model was trained on.",
         remedy=f"Use a training timestamp: {grid}.",
         row=row,
-        column=timeline.order_column,
+        column=shape.order_column,
         group=group,
     )
 
 
 def _sequence_issues(
     parsed: Sequence[tuple[int, ConditionValue, int]],
-    timeline: Timeline,
+    shape: SequenceShape,
     group: TimeSeriesGroupValue | None,
 ) -> list[ConditionalRequestIssue]:
     """Check that consecutive positions in one sequence increase by the saved interval."""
-    column = timeline.order_column
-    interval = timeline.interval_seconds
+    column = shape.order_column
+    interval = shape.interval_seconds
     issues: list[ConditionalRequestIssue] = []
     for (previous_row, previous_value, previous), (row, value, seconds) in pairwise(parsed):
         if seconds == previous:
@@ -265,7 +291,7 @@ def _sequence_issues(
                 )
             )
         elif interval and seconds - previous != interval:
-            issues.append(_gap_issue(row, (previous_value, value), (previous, seconds), interval, timeline, group))
+            issues.append(_gap_issue(row, (previous_value, value), (previous, seconds), interval, shape, group))
     return issues
 
 
@@ -274,26 +300,26 @@ def _gap_issue(
     values: tuple[ConditionValue, ConditionValue],
     seconds: tuple[int, int],
     interval: int,
-    timeline: Timeline,
+    shape: SequenceShape,
     group: TimeSeriesGroupValue | None,
 ) -> ConditionalRequestIssue:
     previous_value, value = values
     previous, current = seconds
     missing = range(previous + interval, current, interval)
     if 0 < len(missing) <= _MAX_LISTED_STEPS:
-        listed = ", ".join(timeline.format(step) for step in missing)
-        remedy = f"Add rows for {listed}; generation returns one row per request row and does not insert rows."
+        listed = ", ".join(shape.format(step) for step in missing)
+        remedy = f"Add rows for {listed}. NSS generates one row for each request row and does not fill gaps."
     else:
         remedy = (
-            f"Space positions {interval} seconds apart, the saved interval; "
-            "generation returns one row per request row and does not insert rows."
+            f"Space the rows {interval} seconds apart, the training interval. "
+            "NSS generates one row for each request row and does not fill gaps."
         )
     return ConditionalRequestIssue(
         code="position_gap",
         message=f"The sequence skips from {previous_value!r} to {value!r}.",
         remedy=remedy,
         row=row,
-        column=timeline.order_column,
+        column=shape.order_column,
         group=group,
     )
 
@@ -301,7 +327,7 @@ def _gap_issue(
 def _capacity_issues(
     rows: Sequence[tuple[int, ConditionValue]],
     steps: Sequence[int],
-    timeline: Timeline,
+    shape: SequenceShape,
     mode: ConditionalMode,
     group: TimeSeriesGroupValue | None,
 ) -> list[ConditionalRequestIssue]:
@@ -310,17 +336,17 @@ def _capacity_issues(
         return []
     last_step = steps[-1]
     last_row = rows[-1][0]
-    if mode is ConditionalMode.TRAJECTORY and last_step >= timeline.capacity:
+    if mode is ConditionalMode.TRAJECTORY and last_step >= shape.capacity:
         return [
             ConditionalRequestIssue(
                 code="sequence_too_long",
-                message=f"The sequence has {len(rows)} steps; the model's sequences hold at most {timeline.capacity}.",
-                remedy=f"Request at most {timeline.capacity} steps per sequence.",
+                message=f"The sequence has {len(rows)} steps; the model's sequences hold at most {shape.capacity}.",
+                remedy=f"Request at most {shape.capacity} steps per sequence.",
                 row=last_row,
                 group=group,
             )
         ]
-    if mode is ConditionalMode.CONTINUATION and last_step >= timeline.capacity - 1:
+    if mode is ConditionalMode.CONTINUATION and last_step >= shape.capacity - 1:
         return [
             ConditionalRequestIssue(
                 code="sequence_full",
