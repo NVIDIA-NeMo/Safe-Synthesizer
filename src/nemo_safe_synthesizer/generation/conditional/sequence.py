@@ -12,7 +12,7 @@ accepted for it. Static requests hold the same values at every step.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from ...errors import GenerationError
@@ -49,7 +49,7 @@ class SequenceCondition:
     held: Mapping[str, ConditionValue]
     """Values every generated row must hold. Never includes the group or position column."""
 
-    first_row: Mapping[str, ConditionValue] = _NO_VALUES
+    first_row: Mapping[str, ConditionValue] = field(default_factory=lambda: _NO_VALUES)
     """Values supplied on the first generated row only, such as a flexible model's source timestamp.
 
     Later rows generate these columns, and the backend's timeline checks keep them in order.
