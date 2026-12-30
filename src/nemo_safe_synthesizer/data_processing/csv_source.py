@@ -37,8 +37,6 @@ _COMPRESSION_BY_EXTENSION: tuple[tuple[str, _Compression], ...] = (
     (".xz", "xz"),
     (".zst", "zstd"),
 )
-# Options that choose or rename the header row, which ``read_header`` must read as written.
-_HEADER_READ_EXCLUDED_LOAD_ARGS = frozenset({"header", "names", "usecols", "index_col", "nrows"})
 # Options that only apply when pandas opens the location itself; memory_map needs a real file descriptor.
 _LOCATION_ONLY_LOAD_ARGS = frozenset({"compression", "memory_map", "storage_options"})
 
@@ -105,22 +103,6 @@ class CsvSource:
         """
         args = {key: value for key, value in self.load_args.items() if key not in TEXT_READ_EXCLUDED_LOAD_ARGS}
         return self._read_csv({**args, "dtype": str, "na_filter": False})
-
-    def read_header(self) -> list[str]:
-        """Return the column names as written in the file.
-
-        ``read`` and ``read_text`` rename a repeated name, so a second ``age``
-        column comes back as ``age.1``; this keeps both as ``age`` so callers can
-        report the repeat. Separators, encodings, and other parsing options still
-        apply. A file with no lines returns an empty list.
-        """
-        excluded = TEXT_READ_EXCLUDED_LOAD_ARGS | _HEADER_READ_EXCLUDED_LOAD_ARGS
-        args = {key: value for key, value in self.load_args.items() if key not in excluded}
-        try:
-            first_row = self._read_csv({**args, "header": None, "nrows": 1, "dtype": str, "na_filter": False})
-        except pd.errors.EmptyDataError:
-            return []
-        return [str(name) for name in first_row.iloc[0]] if not first_row.empty else []
 
     def _read_csv(self, load_args: Mapping[str, Any]) -> pd.DataFrame:
         """Parse ``content``, or let pandas open ``location`` when no bytes were kept."""
