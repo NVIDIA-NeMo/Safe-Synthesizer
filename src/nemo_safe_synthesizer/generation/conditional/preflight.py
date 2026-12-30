@@ -12,7 +12,7 @@ request is rejected:
    grouped time series.
 3. The mode, chosen once for the whole request, and the rules for that mode.
 4. Every cell against the saved schema, every group against the trained
-   groups, and every time-series position against the saved timeline.
+   groups, and every time-series position against the saved sequence shape.
 
 Cells are checked against the training data the saved schema describes: its
 types, category lists, numeric ranges, string lengths, and missing values.
@@ -33,7 +33,7 @@ from ...data_processing.csv_source import CsvSource
 from ...defaults import PSEUDO_GROUP_COLUMN
 from .issues import ConditionalRequestError, ConditionalRequestIssue
 from .plan import ConditionalMode, ConditionalPlan, ConditionalRow, ConditionValue
-from .positions import Timeline, check_group_positions
+from .positions import SequenceShape, check_group_positions
 from .request import RequestTable, condition_value, read_request
 
 if TYPE_CHECKING:
@@ -64,12 +64,12 @@ class _ModelLayout:
     group_values: tuple[TimeSeriesGroupValue, ...]
     """Groups the model was trained on."""
 
-    timeline: Timeline | None
-    """Saved sequence timeline, or ``None`` for tabular models."""
+    shape: SequenceShape | None
+    """Saved sequence shape, or ``None`` for tabular models."""
 
     @property
     def order_column(self) -> str | None:
-        return self.timeline.order_column if self.timeline is not None else None
+        return self.shape.order_column if self.shape is not None else None
 
     @property
     def identity_columns(self) -> frozenset[str]:
@@ -142,17 +142,18 @@ def _model_layout(
         issues.append(
             ConditionalRequestIssue(
                 code="model_not_trained_with_shuffled_order",
-                message="The model was trained with a fixed column order, so it cannot hold values in any column.",
-                remedy="Retrain with training.use_shuffled_order: true, then generate from the new model.",
+                message="The model was trained with a fixed column order.",
+                remedy=(
+                    "Upgrade NeMo Safe Synthesizer to a release after 0.2.2, retrain with "
+                    "training.use_shuffled_order: true, and generate from the new model."
+                ),
             )
         )
     if not is_timeseries and config.data.group_training_examples_by is not None:
         issues.append(
             ConditionalRequestIssue(
                 code="grouped_model_without_time_series",
-                message=(
-                    "The model was trained on whole groups without time series, so it never saw a record on its own."
-                ),
+                message=("The model was trained on whole groups without time series."),
                 remedy=(
                     "Retrain as a time series (time_series.is_timeseries: true), "
                     "or without data.group_training_examples_by."
@@ -178,7 +179,7 @@ def _model_layout(
             column_schemas=properties,
             group_column=None,
             group_values=(),
-            timeline=None,
+            shape=None,
         )
     columns = tuple(column for column in timeseries_metadata.source_columns if column in properties)
     group_column = config.data.group_training_examples_by
@@ -188,7 +189,7 @@ def _model_layout(
         column_schemas=properties,
         group_column=None if group_column == PSEUDO_GROUP_COLUMN else group_column,
         group_values=tuple(metadata.timeseries_group_values or ()),
-        timeline=Timeline.from_artifact(config, timeseries_metadata),
+        shape=SequenceShape.from_artifact(config, timeseries_metadata),
     )
 
 
@@ -215,8 +216,8 @@ def _header_issues(request: RequestTable, layout: _ModelLayout) -> list[Conditio
             issues.append(
                 ConditionalRequestIssue(
                     code="internal_column",
-                    message="NSS added this column during training; requests use only the original columns.",
-                    remedy="Remove the column.",
+                    message="NSS added this column during training. Requests use only the original columns.",
+                    remedy=f"Remove {column!r} from the request.",
                     column=column,
                 )
             )
@@ -234,7 +235,7 @@ def _header_issues(request: RequestTable, layout: _ModelLayout) -> list[Conditio
             ConditionalRequestIssue(
                 code="missing_group_column",
                 message="The model is grouped, but the request has no group column.",
-                remedy="Add the group column and give every row the group it belongs to.",
+                remedy=f"Add the {layout.group_column!r} column, with a group from the training data on every row.",
                 column=layout.group_column,
             )
         )
@@ -251,38 +252,45 @@ def _group_keys(data: pd.DataFrame, layout: _ModelLayout) -> list[ConditionValue
 def _route(
     supplied: frozenset[str], group_keys: Sequence[ConditionValue], layout: _ModelLayout
 ) -> tuple[ConditionalMode, str]:
-    """Choose the one mode for the whole request and say why."""
-    if layout.timeline is None:
-        return ConditionalMode.TABULAR, "The model was not trained on time series, so each row is one record."
+    """Choose the one mode for the whole request, and explain the choice for the run log."""
+    if layout.shape is None:
+        return ConditionalMode.TABULAR, (
+            "The model was trained without time series, so NSS generates one record for each request row."
+        )
     if supplied >= frozenset(layout.columns):
         return ConditionalMode.CONTINUATION, (
-            "The request has every source column, so its rows are observed history to continue from. "
-            "A request with every source column is always read as history, never as a trajectory."
+            "The request has every training column, so NSS treats its rows as history and continues each "
+            "sequence after its last row. This holds even for a single row."
         )
     sizes = Counter(group_keys)
     group, size = sizes.most_common(1)[0]
     if size == 1:
         return ConditionalMode.STATIC, (
-            "The request has some of the source columns and one row per sequence, "
-            "so its values hold on every generated row."
+            "The request has some of the training columns and one row for each sequence, so NSS keeps "
+            "those values on every row it generates."
         )
-    where = f"group {group!r}" if layout.group_column is not None else "the request"
+    where = f"group {group!r}" if layout.group_column is not None else "the sequence"
     return ConditionalMode.TRAJECTORY, (
-        f"The request has some of the source columns and {where} has {size} rows, "
-        "so every sequence is a trajectory with one generated row per request row."
+        f"The request has some of the training columns, and {where} has {size} rows. NSS generates one row "
+        "for each request row and keeps that row's values."
     )
 
 
 def _mode_issues(
     mode: ConditionalMode, supplied: frozenset[str], layout: _ModelLayout
 ) -> list[ConditionalRequestIssue]:
-    """Check that the request holds something and leaves something to generate."""
+    """Check that the request has values to keep and leaves columns for the model to generate.
+
+    Continuation requests always pass, because their rows are history. A
+    trajectory on a model with an order column also needs that column, so
+    each row lands on its own step.
+    """
     if mode is ConditionalMode.TABULAR:
         if supplied >= frozenset(layout.columns):
             return [
                 ConditionalRequestIssue(
                     code="nothing_to_generate",
-                    message="The request supplies every model column.",
+                    message="The request has every column the model was trained on, so there is nothing to generate.",
                     remedy="Leave out at least one column for the model to generate.",
                 )
             ]
@@ -298,19 +306,20 @@ def _mode_issues(
         issues.append(
             ConditionalRequestIssue(
                 code="no_condition",
-                message="The request supplies only group and order columns, so it holds no values.",
-                remedy=f"Add at least one column to hold: {_preview(layout.value_columns)}.",
+                message="The request has only group or order columns, so it gives no values to keep.",
+                remedy=f"Add at least one column with values to keep, such as {_preview(layout.value_columns)}.",
             )
         )
     if not generated:
         issues.append(
             ConditionalRequestIssue(
                 code="nothing_to_generate",
-                message="The request supplies every value column, so there is nothing to generate.",
+                message="The request has a value for every column, so there is nothing to generate.",
                 remedy=(
-                    f"Leave out at least one value column, or add {order_column!r} to continue from these rows."
+                    f"Leave out at least one column for the model to generate. To continue from these rows "
+                    f"as history, add the {order_column!r} column."
                     if order_column is not None
-                    else "Leave out at least one value column."
+                    else "Leave out at least one column for the model to generate."
                 ),
             )
         )
@@ -318,8 +327,8 @@ def _mode_issues(
         issues.append(
             ConditionalRequestIssue(
                 code="missing_order_column",
-                message="A trajectory needs a position on every row to place each requested step.",
-                remedy=f"Add the {order_column!r} column.",
+                message=f"A request with several rows per sequence needs {order_column!r} to place each row.",
+                remedy=f"Add the {order_column!r} column, with a value on every row.",
                 column=order_column,
             )
         )
@@ -452,11 +461,11 @@ def _positions(
     layout: _ModelLayout,
     mode: ConditionalMode,
 ) -> tuple[list[int | None], list[ConditionalRequestIssue]]:
-    """Place each sequence's rows on the saved timeline; tabular rows have no step."""
-    timeline = layout.timeline
-    if timeline is None:
+    """Place each sequence's rows within the saved sequences. Tabular rows have no step."""
+    shape = layout.shape
+    if shape is None:
         return [None] * len(records), []
-    order_column = timeline.order_column
+    order_column = shape.order_column
     supplied = order_column is not None and bool(records) and order_column in records[0]
     members: dict[ConditionValue, list[int]] = {}
     for index, group in enumerate(group_keys):
@@ -467,7 +476,7 @@ def _positions(
     for group, indices in members.items():
         group_rows = [(index + 1, records[index].get(order_column) if order_column else None) for index in indices]
         group_steps, group_issues = check_group_positions(
-            group_rows, timeline=timeline, mode=mode, group=group, order_supplied=supplied
+            group_rows, shape=shape, mode=mode, group=group, order_supplied=supplied
         )
         issues.extend(group_issues)
         for index, step in zip(indices, group_steps, strict=False):

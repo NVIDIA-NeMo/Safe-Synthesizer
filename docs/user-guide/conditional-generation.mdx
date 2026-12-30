@@ -88,21 +88,33 @@ Leave out the columns NSS adds during training, such as `_time_idx` and
 
 ## How NSS Reads a Request
 
-NSS reads every request in one mode, chosen from its columns and rows. The
-mode covers the whole request.
+NSS reads every request in one mode, chosen once from its columns and rows.
+The mode covers the whole request, including every group in a grouped time
+series.
+
+```mermaid
+flowchart TD
+    request["Request"] --> timeseries{"Model trained on time series?"}
+    timeseries -- No --> tabular["Tabular"]
+    timeseries -- Yes --> allcolumns{"Request has every training column?"}
+    allcolumns -- Yes --> continuation["Continuation"]
+    allcolumns -- No --> multirow{"Any sequence with more than one row?"}
+    multirow -- No --> static["Static"]
+    multirow -- Yes --> trajectory["Trajectory"]
+```
 
 | Mode | When | What the request asks for |
 |------|------|---------------------------|
 | Tabular | The model was trained without time series | One record per request row, holding that row's values |
-| Static | Time series, some source columns, one row per sequence | Values that hold on every row of the sequence while time advances |
-| Continuation | Time series, every source column | Observed history, which generation continues after its last row |
-| Trajectory | Time series, some source columns, several rows in at least one sequence | One row per request row, each holding its values at its own step |
+| Static | Time series, some training columns, one row per sequence | Values that hold on every row of the sequence while time advances |
+| Continuation | Time series, every training column | Observed history, which generation continues after its last row |
+| Trajectory | Time series, some training columns, several rows in at least one sequence | One row per request row, each holding its values at its own step |
 
 Three rules decide between the time-series modes:
 
-- A request with every source column is continuation, even with one row or
+- A request with every training column is continuation, even with one row or
   with empty cells. Empty cells in that history are observed missing values.
-- A request with some source columns and one row per sequence is static.
+- A request with some training columns and one row per sequence is static.
 - When any sequence has more than one row, the whole request is a trajectory.
   Sequences with a single row become one-step trajectories.
 

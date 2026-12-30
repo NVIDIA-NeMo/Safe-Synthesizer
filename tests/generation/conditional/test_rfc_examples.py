@@ -164,7 +164,7 @@ class TestEdgeCases:
         plan = fixture_conversation_model.plan(fixture_request("turn,action\n2,lookup_order\n"))
 
         assert plan.mode is ConditionalMode.STATIC
-        assert "one row per sequence" in plan.mode_reason
+        assert "one row for each sequence" in plan.mode_reason
         assert plan.rows[0].step == 1
 
     def test_2_missing_action_fails_when_training_had_none(self, fixture_conversation_model, fixture_request):
@@ -195,7 +195,7 @@ class TestEdgeCases:
 
         (issue,) = error.value.issues
         assert (issue.code, issue.row, issue.column) == ("position_gap", 3, "turn")
-        assert issue.remedy.startswith("Add rows for 3, 4;")
+        assert issue.remedy.startswith("Add rows for 3, 4.")
 
     def test_4_one_bad_group_fails_the_whole_request(self, fixture_grouped_conversation_model, fixture_request):
         """R24, edge case 4: C101 passes, but C202 repeats turn 1, so nothing is generated."""
