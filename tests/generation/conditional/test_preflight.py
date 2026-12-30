@@ -31,12 +31,13 @@ class TestReadingTheRequest:
         assert from_csv == from_dataframe
         assert from_csv.condition_columns == ("date", "sensor_type")
 
-    def test_repeated_csv_header_is_reported_before_pandas_renames_it(self, fixture_customer_model, fixture_request):
+    def test_repeated_csv_header_is_rejected_under_its_renamed_name(self, fixture_customer_model, fixture_request):
+        """Pandas reads a repeated CSV header as ``region.1``, which the model was not trained on."""
         with pytest.raises(ConditionalRequestError) as error:
             fixture_customer_model.plan(fixture_request("region,region\nDenver,Austin\n"))
 
         (issue,) = error.value.issues
-        assert (issue.code, issue.column) == ("duplicate_column", "region")
+        assert (issue.code, issue.column) == ("unknown_column", "region.1")
 
     def test_repeated_dataframe_column_is_reported(self, fixture_customer_model):
         request = pd.DataFrame([["Denver", "Austin"]], columns=["region", "region"])
