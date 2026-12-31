@@ -806,6 +806,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#rolling-stats-similarity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rolling Stats Similarity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#window-membership-inference-protection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1638,6 +1649,8 @@
       
         
       
+        
+      
     
     
     
@@ -1700,6 +1713,34 @@
     
   
     Autocorrelation Similarity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/time-series-metrics/rolling-stats-similarity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rolling Stats Similarity
   
 
     
@@ -4599,6 +4640,12 @@
       
         
       
+        
+      
+        
+      
+        
+      
     
     
     
@@ -5045,6 +5092,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/nemo_safe_synthesizer/evaluation/components/rolling_stats_similarity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    rolling_stats_similarity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/nemo_safe_synthesizer/evaluation/components/rolling_stats_similarity_figures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    rolling_stats_similarity_figures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/nemo_safe_synthesizer/evaluation/components/sqs_score/" class="md-nav__link">
         
   
@@ -5137,6 +5240,34 @@
     
   
     time_series_common
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/nemo_safe_synthesizer/evaluation/components/time_series_common_figures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    time_series_common_figures
   
 
     
@@ -9418,6 +9549,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#rolling-stats-similarity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rolling Stats Similarity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#window-membership-inference-protection" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -9646,6 +9788,8 @@
 <p>Each time-series metric measures one specific temporal property, and not every property matters for every use case. Before treating a low score as a sign that a run or its synthetic data is bad, review what the metric measures and consider whether that property matters for how you plan to use the data. A low score on one metric can coexist with values, distributions, and column relationships that match well. In the end, how well the synthetic data performs in its intended use case is the final measure of its quality.</p>
 <h3 id="autocorrelation-similarity">Autocorrelation Similarity<a class="headerlink" href="#autocorrelation-similarity" title="Permanent link">&para;</a></h3>
 <p>This score measures whether each synthetic numeric column keeps the persistence and periodicity of its training counterpart: how long values stay close to their recent past, and whether they rise and fall in the same repeating cycles, such as daily or weekly patterns. Focus on this metric when those patterns matter for your use case. We compare the autocorrelation at lags 1 to 20 for every group-column pair, after discounting the differences that sampling noise alone would produce. Synthetic data from the same process scores near 10, and shuffled or constant data scores near 0 when the training data has structure over time. See <a href="../../user-guide/time-series-metrics/autocorrelation-similarity/">Autocorrelation Similarity</a> for example scenarios, a walkthrough of the report charts, and configuration.</p>
+<h3 id="rolling-stats-similarity">Rolling Stats Similarity<a class="headerlink" href="#rolling-stats-similarity" title="Permanent link">&para;</a></h3>
+<p>This score measures whether each synthetic numeric column keeps the local level and volatility of its training counterpart over the course of a sequence, meaning where the rolling average rises, falls, or steps, and where values vary more or less widely around it. Focus on this metric when trends, level shifts, or changes in volatility matter for your use case, for example a demand series that grows over a quarter or a sensor that gets noisier as it wears. We compare the rolling mean and rolling standard deviation in ten segments from the start to the end of every group-column pair, after discounting the differences that chance alone would produce. When the training data's changes are tied to position in the sequence, synthetic data from the same process scores highly, and synthetic data whose trend or level change is missing or reversed scores near 0. Changes that happen at random times, as in a random walk, lower the score even for synthetic data from the same process. See <a href="../../user-guide/time-series-metrics/rolling-stats-similarity/">Rolling Stats Similarity</a> for example scenarios, a walkthrough of the report charts, and configuration.</p>
 <h3 id="window-membership-inference-protection">Window Membership Inference Protection<a class="headerlink" href="#window-membership-inference-protection" title="Permanent link">&para;</a></h3>
 <p>Window Membership Inference Protection (wMIP) measures whether the synthetic data reproduces stretches of the training sequences closely enough to reveal which sequences were used for training. This metric can expose privacy leakage when individual sequences are sensitive. We compare short windows of consecutive values from the training groups and from the holdout groups with their nearest synthetic window, and measure how much more often training windows are flagged as close, after discounting the difference that chance alone would produce. Synthetic data that copies nothing scores near 10, and synthetic data that copies training sequences scores near 0. It needs grouped data and a holdout of at least two whole groups (<a href="../../user-guide/time-series-metrics/window-membership-inference-protection/#when-the-score-is-available">when the score is available</a>), appears in the Protection Metrics panel of the Data Privacy section of the report, and is reported separately from the Data Privacy Score (DPS). See <a href="../../user-guide/time-series-metrics/window-membership-inference-protection/">Window Membership Inference Protection</a> for example scenarios, a walkthrough of the report charts, and configuration.</p>
 <h2 id="evaluation-reports">Evaluation Reports<a class="headerlink" href="#evaluation-reports" title="Permanent link">&para;</a></h2>
@@ -9742,6 +9886,7 @@
 <ul>
 <li><a href="../../user-guide/evaluating-data/">Synthetic Data Quality</a>: See recommendations for increasing quality and privacy scores</li>
 <li><a href="../../user-guide/time-series-metrics/autocorrelation-similarity/">Autocorrelation Similarity</a>: Read and configure the time-series metric</li>
+<li><a href="../../user-guide/time-series-metrics/rolling-stats-similarity/">Rolling Stats Similarity</a>: Read and configure the time-series metric</li>
 <li><a href="../../user-guide/time-series-metrics/window-membership-inference-protection/">Window Membership Inference Protection</a>: Read and configure the time-series privacy metric</li>
 </ul>
 

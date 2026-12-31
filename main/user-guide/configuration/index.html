@@ -1649,6 +1649,8 @@
       
         
       
+        
+      
     
     
     
@@ -1714,6 +1716,34 @@
     
   
     Autocorrelation Similarity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../time-series-metrics/rolling-stats-similarity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rolling Stats Similarity
   
 
     
@@ -4613,6 +4643,12 @@
       
         
       
+        
+      
+        
+      
+        
+      
     
     
     
@@ -5059,6 +5095,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/nemo_safe_synthesizer/evaluation/components/rolling_stats_similarity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    rolling_stats_similarity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/nemo_safe_synthesizer/evaluation/components/rolling_stats_similarity_figures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    rolling_stats_similarity_figures
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/nemo_safe_synthesizer/evaluation/components/sqs_score/" class="md-nav__link">
         
   
@@ -5151,6 +5243,34 @@
     
   
     time_series_common
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/nemo_safe_synthesizer/evaluation/components/time_series_common_figures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    time_series_common_figures
   
 
     
@@ -10483,6 +10603,30 @@ for the full schema. For detailed descriptions and constraints, see the
 <td>Lower to reduce evaluation time for highly grouped data</td>
 </tr>
 <tr>
+<td><code>evaluation.time_series.rolling_stats.value_columns</code></td>
+<td><code>null</code></td>
+<td>Numeric columns included in Rolling Stats Similarity</td>
+<td>Leave <code>null</code> for inferred numeric columns or provide an explicit list</td>
+</tr>
+<tr>
+<td><code>evaluation.time_series.rolling_stats.window_size</code></td>
+<td><code>20</code></td>
+<td>Number of consecutive values that count as local; variation faster than the window counts as spread, slower variation as a change in the local average</td>
+<td>Set longer than the short-term fluctuations treated as noise and shorter than the level changes to compare</td>
+</tr>
+<tr>
+<td><code>evaluation.time_series.rolling_stats.min_points</code></td>
+<td><code>4</code></td>
+<td>Minimum finite values in each training sequence, counted over the whole sequence. A synthetic sequence with fewer scores 0. Separately, datasets with fewer than 1,000 data points (training rows in the evaluated groups x numeric columns) get no score, and fewer than 5,000 get a note</td>
+<td>Leave at default unless short sequences must be excluded</td>
+</tr>
+<tr>
+<td><code>evaluation.time_series.rolling_stats.max_groups</code></td>
+<td><code>128</code></td>
+<td>Maximum shared groups evaluated in a reproducible sample</td>
+<td>Lower to reduce evaluation time for highly grouped data</td>
+</tr>
+<tr>
 <td><code>evaluation.time_series.window_group_mia.value_columns</code></td>
 <td><code>null</code></td>
 <td>Numeric columns combined into each window for Window Membership Inference Protection</td>
@@ -10516,6 +10660,7 @@ for the full schema. For detailed descriptions and constraints, see the
   " href="../../reference/nemo_safe_synthesizer/config/evaluate/#nemo_safe_synthesizer.config.evaluate.EvaluationParameters"><code>EvaluationParameters</code></a>
 for the full API reference. See
 <a href="../time-series-metrics/autocorrelation-similarity/">Autocorrelation Similarity</a>
+and <a href="../time-series-metrics/rolling-stats-similarity/">Rolling Stats Similarity</a>
 for calculation and interpretation guidance.
 See <a href="../time-series-metrics/window-membership-inference-protection/">Window Membership Inference Protection</a>
 for the time-series privacy metric.</p>
