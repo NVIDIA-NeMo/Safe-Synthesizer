@@ -4,6 +4,8 @@
 """Unit tests for the TimeseriesBackend class private methods."""
 
 import json
+import random
+import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -33,6 +35,7 @@ from nemo_safe_synthesizer.generation.timeseries_backend import (
     GroupState,
     RecordPromptState,
     TimeseriesBackend,
+    _GroupAdmission,
     _ResolvedTimeseriesSettings,
     _ResponseOutcome,
 )
@@ -97,9 +100,7 @@ def timeseries_base_params():
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
         ),
-        generation=GenerateParameters(
-            num_records=100,
-        ),
+        generation=GenerateParameters(),
         time_series=TimeSeriesParameters(
             is_timeseries=True,
             timestamp_column="timestamp",
@@ -130,9 +131,7 @@ def timeseries_elapsed_params():
             lora_alpha_over_r=1.0,
             lora_target_modules=["q_proj", "v_proj"],
         ),
-        generation=GenerateParameters(
-            num_records=100,
-        ),
+        generation=GenerateParameters(),
         time_series=TimeSeriesParameters(
             is_timeseries=True,
             timestamp_column="elapsed_seconds",
@@ -2507,6 +2506,396 @@ class TestFlexibleTimeseries:
         assert metrics["aggregate"]["rows"] == 1
         assert metrics["aggregate"]["reason_counts"]["terminal"] == 1
         assert metrics["groups"][0]["reason"] == "terminal"
+
+
+def _series_row(hour: int, value: int) -> str:
+    """One complete ungrouped fixed-shape JSONL row at ``2024-01-01 {hour}:00:00``."""
+    return json.dumps({"timestamp": f"2024-01-01 {hour:02d}:00:00", "value": value}, separators=(",", ":")) + "\n"
+
+
+def _flexible_row(index: int, value: int, *, last: bool = False) -> str:
+    """One complete ungrouped flexible JSONL row."""
+    record = {"_time_idx": index, "value": value, "_is_last_row": last}
+    return json.dumps(record, separators=(",", ":")) + "\n"
+
+
+def _single_series_backend(params, metadata, workdir, tokenizer, tmp_path, *, num_records, flexible=False):
+    """Ungrouped backend with a mocked LLM; flexible artifacts are written under ``tmp_path``."""
+    params.data.group_training_examples_by = PSEUDO_GROUP_COLUMN
+    params.generation.num_records = num_records
+    metadata.timeseries_group_values = [0]
+    if flexible:
+        _enable_flexible_timeseries(params, metadata)
+        properties = {
+            "_time_idx": {"type": "integer"},
+            "value": {"type": "integer"},
+            "_is_last_row": {"type": "boolean"},
+        }
+    else:
+        properties = {"timestamp": {"type": "string"}, "value": {"type": "integer"}}
+    schema = {"type": "object", "properties": properties, "required": list(properties)}
+    backend = create_timeseries_backend(params, metadata, workdir, schema)
+    backend._raw_generations_path = tmp_path / "raw.jsonl"
+    backend._flexible_metrics_path = tmp_path / "metrics.json"
+    backend._internal_output_path = tmp_path / "internal.csv"
+    backend.llm = MagicMock()
+    backend.llm.get_tokenizer.return_value = tokenizer
+    return backend
+
+
+class TestSingleSeriesRecordTarget:
+    """An explicit ``num_records`` ends a single ungrouped series; ``"auto"`` keeps the series' own end."""
+
+    @pytest.mark.parametrize(
+        ("num_records", "expected_hours", "expected_calls"),
+        [
+            pytest.param("auto", [0, 1, 2, 3], 2, id="auto-runs-to-stop-timestamp"),
+            pytest.param(2, [0, 1, 2], 1, id="explicit-keeps-rows-past-target"),
+        ],
+    )
+    def test_timeseries_backend_fixed_shape_series_stops_once_target_is_reached(
+        self,
+        timeseries_base_params,
+        timeseries_model_metadata,
+        mock_workdir,
+        fixture_tokenizer,
+        tmp_path,
+        num_records,
+        expected_hours,
+        expected_calls,
+    ):
+        backend = _single_series_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            tmp_path,
+            num_records=num_records,
+        )
+        backend.llm.generate.side_effect = [
+            _completions(f'value":0}}\n{_series_row(1, 1)}{_series_row(2, 2)}'),
+            _completions(_series_row(3, 3)),
+        ]
+
+        results = backend.generate()
+
+        assert results.status == GenerationStatus.COMPLETE
+        assert (results.num_valid_records, results.num_invalid_records) == (len(expected_hours), 0)
+        assert results.df["timestamp"].tolist() == [f"2024-01-01 {hour:02d}:00:00" for hour in expected_hours]
+        assert backend.llm.generate.call_count == expected_calls
+
+    def test_timeseries_backend_series_target_counts_rows_from_earlier_batches(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer, tmp_path
+    ):
+        backend = _single_series_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            tmp_path,
+            num_records=2,
+        )
+        backend.llm.generate.side_effect = [
+            _completions('value":0}\n'),
+            _completions(f"{_series_row(1, 1)}{_series_row(2, 2)}"),
+        ]
+
+        results = backend.generate()
+
+        assert results.status == GenerationStatus.COMPLETE
+        assert (results.num_valid_records, results.num_invalid_records) == (3, 0)
+        assert results.df["value"].tolist() == [0, 1, 2]
+        assert backend.llm.generate.call_count == 2
+        assert backend._sequence_group_states[0].termination_reason == "num_records"
+
+    @pytest.mark.parametrize(
+        ("num_records", "expected_status", "expected_message"),
+        [
+            pytest.param(
+                3,
+                GenerationStatus.COMPLETE,
+                "🎉 Generation complete 🎉 -> generated 4 records for the 3 requested",
+                id="reaches-target",
+            ),
+            pytest.param(
+                6,
+                GenerationStatus.INCOMPLETE,
+                "😬 Generation incomplete -> the sequence ended after 4 out of 6 requested records.",
+                id="time-range-ends-first",
+            ),
+        ],
+    )
+    def test_timeseries_backend_single_series_reports_requested_and_generated_records(
+        self,
+        timeseries_base_params,
+        timeseries_model_metadata,
+        mock_workdir,
+        fixture_tokenizer,
+        tmp_path,
+        num_records,
+        expected_status,
+        expected_message,
+    ):
+        backend = _single_series_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            tmp_path,
+            num_records=num_records,
+        )
+        rows = "".join(_series_row(hour, hour) for hour in range(1, 4))
+        backend.llm.generate.return_value = _completions(f'value":0}}\n{rows}')
+
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            results = backend.generate()
+
+        assert results.status == expected_status
+        assert results.num_valid_records == 4
+        logged = [call.args[0] for call in (*mock_logger.info.call_args_list, *mock_logger.warning.call_args_list)]
+        assert expected_message in logged
+
+    @pytest.mark.parametrize(
+        ("num_records", "expected_values", "expected_calls", "expected_reason"),
+        [
+            pytest.param("auto", [1, 2, 3, 4], 2, "terminal", id="auto-waits-for-marker"),
+            pytest.param(2, [1, 2, 3], 1, "num_records", id="explicit-stops-without-marker"),
+        ],
+    )
+    def test_timeseries_backend_flexible_series_stops_at_marker_or_target(
+        self,
+        timeseries_base_params,
+        timeseries_model_metadata,
+        mock_workdir,
+        fixture_tokenizer,
+        tmp_path,
+        num_records,
+        expected_values,
+        expected_calls,
+        expected_reason,
+    ):
+        backend = _single_series_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            tmp_path,
+            num_records=num_records,
+            flexible=True,
+        )
+        backend.llm.generate.side_effect = [
+            _completions(f'value":1,"_is_last_row":false}}\n{_flexible_row(1, 2)}{_flexible_row(2, 3)}'),
+            _completions(_flexible_row(3, 4, last=True)),
+        ]
+
+        results = backend.generate()
+
+        metrics = json.loads(backend._flexible_metrics_path.read_text(encoding="utf-8"))
+        assert results.status == GenerationStatus.COMPLETE
+        assert (results.num_valid_records, results.num_invalid_records) == (len(expected_values), 0)
+        assert results.df["value"].tolist() == expected_values
+        assert backend.llm.generate.call_count == expected_calls
+        assert metrics["groups"][0]["reason"] == expected_reason
+        assert metrics["target_records"] == (None if num_records == "auto" else num_records)
+
+
+class TestGroupAdmission:
+    """Which groups start, and when no new group starts."""
+
+    @staticmethod
+    def _state(expected_records: int, total_valid_records: int = 0) -> GroupState:
+        return GroupState(
+            group_id="g",
+            group_ordinal=1,
+            prompt_state=RecordPromptState(prefix=""),
+            expected_records=expected_records,
+            total_valid_records=total_valid_records,
+        )
+
+    def test_timeseries_backend_auto_admits_every_group_in_training_order(self):
+        admission = _GroupAdmission(["a", "b", "c"], None, random.Random(0))
+
+        assert admission.pending == ["a", "b", "c"]
+        assert admission.should_admit([self._state(100)], completed_records=1_000)
+
+    def test_timeseries_backend_target_draws_groups_in_seeded_random_order_without_replacement(self):
+        groups = [f"group_{index}" for index in range(20)]
+        expected_order = list(groups)
+        random.Random(7).shuffle(expected_order)
+
+        admission = _GroupAdmission(groups, 5, random.Random(7))
+        drawn = [admission.pop() for _ in groups]
+
+        assert drawn == expected_order
+        assert sorted(drawn) == sorted(groups)
+        assert not admission.should_admit([], completed_records=0)
+
+    @pytest.mark.parametrize(
+        ("active", "completed_records", "expected"),
+        [
+            pytest.param([], 0, True, id="nothing-started"),
+            pytest.param([(4, 0)], 5, True, id="completed-plus-expected-below-target"),
+            pytest.param([(4, 0)], 6, False, id="completed-plus-expected-reaches-target"),
+            pytest.param([(4, 0), (4, 0)], 2, False, id="groups-in-progress-reach-target"),
+            pytest.param([(4, 6)], 4, False, id="rows-beyond-expected-count"),
+            pytest.param([], 10, False, id="target-reached"),
+        ],
+    )
+    def test_timeseries_backend_target_stops_admitting_at_expected_rows(self, active, completed_records, expected):
+        admission = _GroupAdmission(["a", "b"], 10, random.Random(0))
+        states = [self._state(expected_rows, valid) for expected_rows, valid in active]
+
+        assert admission.should_admit(states, completed_records) is expected
+
+
+def _grouped_backend(params, metadata, workdir, tokenizer, *, groups, num_records, bad_groups=(), patience=3):
+    """Fixed-shape grouped backend whose mocked LLM completes each prompt's group with two rows.
+
+    Groups in ``bad_groups`` only produce unparseable output. Groups are
+    admitted in training order unless ``backend._group_order_rng`` is replaced.
+    """
+    params.time_series.stop_timestamp = "2024-01-01 01:00:00"
+    params.generation.num_records = num_records
+    params.generation.patience = patience
+    metadata.timeseries_group_values = list(groups)
+    backend = create_timeseries_backend(params, metadata, workdir)
+    backend._group_order_rng = MagicMock(spec=random.Random)
+    backend.llm = MagicMock()
+    backend.llm.get_tokenizer.return_value = tokenizer
+
+    def generate(prompts, **kwargs):  # noqa: ARG001
+        outputs = []
+        for prompt in prompts:
+            group = re.findall(r"group_\w+", tokenizer.decode(prompt["prompt_token_ids"]))[-1]
+            text = "not-json" if group in bad_groups else f'value":0}}\n{_row(1, 1, group)}'
+            outputs.append(SimpleNamespace(outputs=[SimpleNamespace(finish_reason="stop", text=text, token_ids=[1])]))
+        return outputs
+
+    backend.llm.generate.side_effect = generate
+    return backend
+
+
+class TestGroupedRecordTarget:
+    """An explicit ``num_records`` generates whole, randomly drawn groups until their rows reach it."""
+
+    @pytest.mark.parametrize(
+        ("num_records", "expected_groups"),
+        [
+            pytest.param(3, ["group_A", "group_B"], id="overshoots-to-finish-last-group"),
+            pytest.param(4, ["group_A", "group_B"], id="exact-target"),
+            pytest.param(5, ["group_A", "group_B", "group_C"], id="needs-another-group"),
+        ],
+    )
+    def test_timeseries_backend_grouped_target_generates_whole_groups_until_reached(
+        self,
+        timeseries_base_params,
+        timeseries_model_metadata,
+        mock_workdir,
+        fixture_tokenizer,
+        num_records,
+        expected_groups,
+    ):
+        backend = _grouped_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            groups=["group_A", "group_B", "group_C", "group_D"],
+            num_records=num_records,
+        )
+
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            results = backend.generate()
+
+        generated = 2 * len(expected_groups)
+        assert results.status == GenerationStatus.COMPLETE
+        assert results.num_valid_records == generated
+        assert sorted(results.df["group_id"].unique()) == expected_groups
+        assert list(backend._sequence_group_states) == expected_groups
+        assert backend.llm.generate.call_count == 1
+        overall = _logged_table(mock_logger, "Overall Progress")
+        assert overall["target_records"] == num_records
+        assert overall["progress_fraction"] == round(generated / num_records, 4)
+        mock_logger.info.assert_any_call(
+            f"🎉 Generation complete 🎉 -> generated {generated} records for the {num_records} requested"
+        )
+
+    def test_timeseries_backend_grouped_target_replaces_failed_groups(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        backend = _grouped_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            groups=["group_A", "group_B", "group_C"],
+            num_records=4,
+            bad_groups={"group_B"},
+            patience=1,
+        )
+
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            results = backend.generate()
+
+        assert results.status == GenerationStatus.COMPLETE
+        assert results.num_valid_records == 4
+        assert sorted(results.df["group_id"].unique()) == ["group_A", "group_C"]
+        assert backend._sequence_group_states["group_B"].failed
+        assert backend.llm.generate.call_count == 2
+        mock_logger.warning.assert_called_once_with(
+            "Discarding rows from failed time-series groups.",
+            extra={"failed_groups": 1, "started_groups": 3, "failed_group_ordinals": [2]},
+        )
+
+    def test_timeseries_backend_grouped_progress_excludes_failed_group_rows(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir
+    ):
+        timeseries_base_params.generation.num_records = 4
+        backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+        completed = backend._init_group_state("group_A")
+        completed.completed, completed.total_valid_records = True, 1
+        failed = backend._init_group_state("group_B")
+        failed.failed, failed.total_valid_records = True, 3
+        backend._sequence_group_states = {"group_A": completed, "group_B": failed}
+        batches = MagicMock(spec=GenerationBatches, num_valid_records=4)
+
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            backend._log_parallel_batch_summary([], {}, batches, duration=1.0, effective_samples_per_prompt=5)
+
+        assert _logged_table(mock_logger, "Overall Progress")["progress_fraction"] == 0.25
+
+    def test_timeseries_backend_grouped_target_reports_shortfall_after_trying_every_group(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, fixture_tokenizer
+    ):
+        backend = _grouped_backend(
+            timeseries_base_params,
+            timeseries_model_metadata,
+            mock_workdir,
+            fixture_tokenizer,
+            groups=["group_A", "group_B"],
+            num_records=4,
+            bad_groups={"group_B"},
+            patience=1,
+        )
+
+        with patch("nemo_safe_synthesizer.generation.timeseries_backend.logger") as mock_logger:
+            results = backend.generate()
+
+        assert results.status == GenerationStatus.INCOMPLETE
+        assert results.num_valid_records == 2
+        mock_logger.warning.assert_any_call(
+            "😬 Generation incomplete -> generated 2 out of 4 requested records after trying all 2 groups "
+            "(1 completed, 1 failed)."
+        )
+
+    @pytest.mark.parametrize(("num_records", "expected"), [("auto", 8), (3, 3), (20, 8)])
+    def test_timeseries_backend_expected_output_records_are_capped_by_target(
+        self, timeseries_base_params, timeseries_model_metadata, mock_workdir, num_records, expected
+    ):
+        timeseries_base_params.generation.num_records = num_records
+        backend = create_timeseries_backend(timeseries_base_params, timeseries_model_metadata, mock_workdir)
+
+        assert backend._expected_output_records() == expected
 
 
 class TestGenerationMaxTokensPlumbing:

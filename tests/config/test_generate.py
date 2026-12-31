@@ -37,6 +37,20 @@ class TestResolveStructuredGenerationSchemaMethod:
 
 
 @pytest.mark.unit
+class TestNumRecords:
+    def test_defaults_to_auto(self) -> None:
+        assert GenerateParameters().num_records == "auto"
+
+    def test_accepts_positive_value(self) -> None:
+        assert GenerateParameters(num_records=1).num_records == 1
+
+    @pytest.mark.parametrize("num_records", [0, -1])
+    def test_rejects_non_positive_value(self, num_records: int) -> None:
+        with pytest.raises(ValidationError):
+            GenerateParameters(num_records=num_records)
+
+
+@pytest.mark.unit
 class TestStructuredGenerationParametersStructuralTagValidation:
     @staticmethod
     def _structured_generation_kwargs(

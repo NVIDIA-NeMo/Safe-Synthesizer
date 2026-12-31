@@ -3,7 +3,7 @@
 
 import re
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -20,6 +20,7 @@ from nemo_safe_synthesizer.config.replace_pii import (
     PiiSamplerConfig,
     ReplacePiiConfig,
 )
+from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.errors import ParameterError
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
 from nemo_safe_synthesizer.evaluation.report_data import build_report_data
@@ -864,3 +865,23 @@ class TestSaveResults:
 
         with pytest.raises(PermissionError, match="read-only"):
             nss.save_results()
+
+
+def test_generate_rejects_timeseries_num_records_above_cached_training_rows(monkeypatch):
+    monkeypatch.setenv("NSS_PHASE", "generate")
+    builder = SafeSynthesizer()
+    builder._nss_config = SafeSynthesizerParameters(
+        time_series=TimeSeriesParameters(is_timeseries=True, timestamp_interval_seconds=60),
+        generation=GenerateParameters(num_records=4),
+    )
+    builder._llm_metadata = MagicMock()
+    builder._workdir = MagicMock()
+    builder._original_training_df = _SMALL_DF
+
+    with (
+        patch("nemo_safe_synthesizer.generation.timeseries_backend.TimeseriesBackend") as backend_cls,
+        pytest.raises(ParameterError, match="num_records is 4, but the training data has 3 rows"),
+    ):
+        builder.generate()
+
+    backend_cls.assert_not_called()
