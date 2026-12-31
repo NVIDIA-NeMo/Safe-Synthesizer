@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from structlog.testing import capture_logs
 
 from nemo_safe_synthesizer.config import SafeSynthesizerParameters
 from nemo_safe_synthesizer.config.inference_environment import InferenceEnvironment
@@ -93,6 +94,19 @@ def test_plan_pii_replacement_delegates_full_input_without_pipeline_stages(tmp_p
     train.assert_not_called()
     generate.assert_not_called()
     evaluate.assert_not_called()
+
+
+def test_plan_pii_replacement_logs_duration_at_info(tmp_path: Path) -> None:
+    nss = SafeSynthesizer(save_path=tmp_path).with_data_source(pd.DataFrame({"row_id": [1, 2]}))
+    nss.with_replace_pii(replacement_plan={"columns_to_replace": []})
+    nss._ensure_observability()
+
+    with capture_logs() as logs:
+        nss.plan_pii_replacement()
+
+    (exit_event,) = [entry for entry in logs if entry["event"] == "Exiting SafeSynthesizer.plan_pii_replacement"]
+    assert exit_event["log_level"] == "info"
+    assert exit_event["extra"]["duration_ms"] >= 0
 
 
 def test_plan_pii_replacement_persists_when_output_path_is_supplied(tmp_path: Path) -> None:
