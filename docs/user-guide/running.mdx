@@ -1046,8 +1046,9 @@ data:
 See [Configuration Reference -- Time Series](/user-guide/configuration#time-series) for the full parameter table.
 See [Troubleshooting -- Time Series](/user-guide/troubleshooting#time-series) for common issues.
 In time-series mode, the HTML report also includes
-[Autocorrelation Similarity](/user-guide/time-series-metrics/autocorrelation-similarity).
-Set `evaluation.time_series.enabled: false` to skip it.
+[Autocorrelation Similarity](/user-guide/time-series-metrics/autocorrelation-similarity)
+and [Rolling Stats Similarity](/user-guide/time-series-metrics/rolling-stats-similarity).
+Set `evaluation.time_series.enabled: false` to skip them.
 The same setting also controls
 [Window Membership Inference Protection](/user-guide/time-series-metrics/window-membership-inference-protection),
 which appears in the report's Data Privacy section and needs grouped data and at least two holdout groups for a score

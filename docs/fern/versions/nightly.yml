@@ -85,6 +85,9 @@ navigation:
     - page: Autocorrelation Similarity
       path: ../../user-guide/time-series-metrics/autocorrelation-similarity.mdx
       slug: user-guide/time-series-metrics/autocorrelation-similarity
+    - page: Rolling Stats Similarity
+      path: ../../user-guide/time-series-metrics/rolling-stats-similarity.mdx
+      slug: user-guide/time-series-metrics/rolling-stats-similarity
     - page: Window Membership Inference Protection
       path: ../../user-guide/time-series-metrics/window-membership-inference-protection.mdx
       slug: user-guide/time-series-metrics/window-membership-inference-protection

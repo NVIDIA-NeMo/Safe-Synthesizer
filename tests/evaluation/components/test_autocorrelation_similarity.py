@@ -18,6 +18,7 @@ from nemo_safe_synthesizer.config.time_series import TimeSeriesParameters
 from nemo_safe_synthesizer.defaults import PSEUDO_GROUP_COLUMN
 from nemo_safe_synthesizer.evaluation.components.autocorrelation_similarity import AutocorrelationSimilarity
 from nemo_safe_synthesizer.evaluation.data_model.evaluation_datasets import EvaluationDatasets
+from nemo_safe_synthesizer.evaluation.report_data import _autocorrelation_metric
 from nemo_safe_synthesizer.training.timeseries_preprocessing import process_timeseries_data
 
 
@@ -439,6 +440,18 @@ def test_autocorrelation_similarity_group_cap_uses_seeded_selection():
     }
     assert first.score.notes is not None
     assert "Evaluated 2 of 6 shared groups" in first.score.notes
+
+
+def test_autocorrelation_similarity_saves_its_settings():
+    time = np.arange(60)
+    frame = pd.DataFrame({"time": time, "value": np.sin(time / 3)})
+    config = _config(AutocorrelationSimilarityParameters(max_lag=5, min_points=8))
+
+    component = AutocorrelationSimilarity.from_evaluation_datasets(_datasets(frame, frame.copy()), config)
+    details = _autocorrelation_metric(component).details
+
+    assert details is not None
+    assert (details.max_lag, details.min_points) == (5, 8)
 
 
 @pytest.mark.parametrize("points", [50, 1000])
